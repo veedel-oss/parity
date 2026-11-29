@@ -22,8 +22,22 @@ jobs:
       - name: Install Rust
         # The toolchain of rust-toolchain.toml.
         run: rustup toolchain install
+      - name: Cache cargo-mutants
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tools
+          key: cargo-mutants-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
+      - name: Install cargo-mutants
+        # The version pinned in tests/tools/Cargo.toml.
+        run: |
+          version=$(sed -n 's/^cargo-mutants = "=\([0-9.]*\)"$/\1/p' tests/tools/Cargo.toml)
+          root="target/tools/cargo-mutants-$version"
+          if [ ! -x "$root/bin/cargo-mutants" ]; then
+            cargo install --locked --quiet --root "$root" "cargo-mutants@$version"
+          fi
+          echo "$PWD/$root/bin" >> "$GITHUB_PATH"
       - name: cargo mutants
-        run: make mutants JOBS="$(nproc)"
+        run: cargo-mutants mutants --workspace --jobs "$(nproc)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

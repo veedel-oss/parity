@@ -86,11 +86,11 @@ jobs:
             diff <(echo "$linked") <(echo "$listed")
             exit 1
           fi
-      - name: Cache cargo tools
+      - name: Cache cargo-deny
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/tools
-          key: tools-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
+          key: cargo-deny-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
       - name: Install cargo-deny
         # The version pinned in tests/tools/Cargo.toml.
         run: |
