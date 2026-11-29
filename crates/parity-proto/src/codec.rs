@@ -2,7 +2,7 @@
 
 use crate::Error;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Encoder {
     buf: Vec<u8>,
 }
@@ -18,7 +18,7 @@ impl Encoder {
         self.buf.push(v);
     }
     pub fn bool(&mut self, v: bool) {
-        self.u8(v as u8);
+        self.u8(u8::from(v));
     }
     pub fn u32(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_be_bytes());
@@ -59,6 +59,7 @@ impl Encoder {
     }
 }
 
+#[derive(Debug)]
 pub struct Decoder<'a> {
     buf: &'a [u8],
 }
@@ -175,9 +176,9 @@ mod tests {
         assert_eq!(d.i64().unwrap(), -5);
         assert_eq!(d.bytes().unwrap(), b"\xff\x00");
         assert_eq!(d.str().unwrap(), "grüß");
-        assert_eq!(d.opt(|d| d.u32()).unwrap(), Some(3));
-        assert_eq!(d.opt(|d| d.u32()).unwrap(), None);
-        assert_eq!(d.list(8, |d| d.u64()).unwrap(), vec![1, 2]);
+        assert_eq!(d.opt(Decoder::u32).unwrap(), Some(3));
+        assert_eq!(d.opt(Decoder::u32).unwrap(), None);
+        assert_eq!(d.list(8, Decoder::u64).unwrap(), vec![1, 2]);
         d.finish().unwrap();
     }
 
@@ -186,7 +187,7 @@ mod tests {
         let mut d = Decoder::new(&[0xff, 0xff, 0xff, 0xff, 1, 2]);
         assert!(matches!(d.bytes(), Err(Error::ShortMessage)));
         let mut d = Decoder::new(&[0, 0, 0, 2, 1, 2, 3, 4]);
-        assert!(matches!(d.list(8, |d| d.u64()), Err(Error::ShortMessage)));
+        assert!(matches!(d.list(8, Decoder::u64), Err(Error::ShortMessage)));
     }
 
     #[test]

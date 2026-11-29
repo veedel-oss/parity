@@ -7,12 +7,13 @@
 
 use crate::path;
 
-pub struct Pattern {
+#[derive(Debug)]
+pub(crate) struct Pattern {
     components: Vec<Vec<u8>>,
 }
 
 impl Pattern {
-    pub fn new(p: &[u8]) -> Result<Self, String> {
+    pub(crate) fn new(p: &[u8]) -> Result<Self, String> {
         path::validate(p)?;
         Ok(Pattern {
             components: path::components(p).map(<[u8]>::to_vec).collect(),
@@ -20,7 +21,7 @@ impl Pattern {
     }
 
     // Components of the pattern, each of them may contain `*`.
-    pub fn components(&self) -> &[Vec<u8>] {
+    pub(crate) fn components(&self) -> &[Vec<u8>] {
         &self.components
     }
 
@@ -32,7 +33,7 @@ impl Pattern {
 }
 
 // Whether one of `patterns` covers `p`, a validated path.
-pub fn any_covers(patterns: &[Pattern], p: &[u8]) -> bool {
+pub(crate) fn any_covers(patterns: &[Pattern], p: &[u8]) -> bool {
     let comps: Vec<&[u8]> = path::components(p).collect();
     patterns.iter().any(|pat| pat.covers(&comps))
 }
@@ -40,7 +41,7 @@ pub fn any_covers(patterns: &[Pattern], p: &[u8]) -> bool {
 // Matches `name` against `pat`, where `*` matches any run of bytes. The
 // part before the first `*` is a prefix, the part after the last a suffix,
 // and each part between is taken where it first appears in what is left.
-pub fn glob(pat: &[u8], name: &[u8]) -> bool {
+pub(crate) fn glob(pat: &[u8], name: &[u8]) -> bool {
     let mut parts: Vec<&[u8]> = pat.split(|&b| b == b'*').collect();
     let last = parts.pop().expect("split yields at least one part");
     if parts.is_empty() {

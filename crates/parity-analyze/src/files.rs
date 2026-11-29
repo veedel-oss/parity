@@ -2,6 +2,7 @@
 //! Comparison.
 
 use std::cmp::Ordering;
+use std::fmt::Write as _;
 use std::sync::mpsc::{Receiver, sync_channel};
 
 use parity_proto::{
@@ -159,11 +160,12 @@ fn kind_name(k: FileKind) -> &'static str {
     }
 }
 
-fn opt<T: std::fmt::Display>(v: &Option<T>) -> String {
-    v.as_ref().map_or("-".into(), |v| v.to_string())
+fn opt<T: std::fmt::Display>(v: Option<&T>) -> String {
+    v.map_or("-".into(), ToString::to_string)
 }
 
 // Result of the metadata comparison, before contents are fetched.
+#[derive(Debug)]
 pub struct Merged {
     pub report: FileReport,
     // Indexes into `report.differences` whose content should be fetched.
@@ -254,22 +256,21 @@ fn compare_pair(
     push("gid", x.gid.to_string(), y.gid.to_string());
     let same_kind = x.kind == y.kind;
     if same_kind && x.kind == FileKind::Regular && x.size.is_some() && y.size.is_some() {
-        push("size", opt(&x.size), opt(&y.size));
+        push("size", opt(x.size.as_ref()), opt(y.size.as_ref()));
     }
     if same_kind
         && x.kind == FileKind::Symlink
         && x.link_target.is_some()
         && y.link_target.is_some()
     {
-        let t = |v: &Option<Vec<u8>>| v.as_deref().map(show).unwrap_or_default();
+        let t = |v: &Option<Vec<u8>>| v.as_deref().map_or_default(show);
         push("link target", t(&x.link_target), t(&y.link_target));
     }
     if same_kind && x.rdev.is_some() && y.rdev.is_some() {
-        push("device", opt(&x.rdev), opt(&y.rdev));
+        push("device", opt(x.rdev.as_ref()), opt(y.rdev.as_ref()));
     }
     if opts.compare_mtime && x.mtime.is_some() && y.mtime.is_some() && x.mtime != y.mtime {
-        let m =
-            |v: &Option<(i64, u32)>| v.map(|(s, ns)| format!("{s}.{ns:09}")).unwrap_or_default();
+        let m = |v: &Option<(i64, u32)>| v.map_or_default(|(s, ns)| format!("{s}.{ns:09}"));
         push("mtime", m(&x.mtime), m(&y.mtime));
     }
 
@@ -297,14 +298,14 @@ fn compare_pair(
                 }
             }
             (HashState::Withheld, _) | (_, HashState::Withheld) => {
-                skip_reason = Some("sensitive path, content not compared")
+                skip_reason = Some("sensitive path, content not compared");
             }
             (HashState::TooLarge, _) | (_, HashState::TooLarge) => {
-                skip_reason = Some("larger than the hash size limit, content not compared")
+                skip_reason = Some("larger than the hash size limit, content not compared");
             }
             (HashState::PseudoFs, _) | (_, HashState::PseudoFs) => {
                 skip_reason =
-                    Some("on a pseudo file system (proc, sysfs, ...), content not compared")
+                    Some("on a pseudo file system (proc, sysfs, ...), content not compared");
             }
             _ => {}
         }
@@ -346,7 +347,10 @@ fn compare_pair(
 }
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    b.iter().fold(String::new(), |mut s, x| {
+        let _ = write!(s, "{x:02x}");
+        s
+    })
 }
 
 fn is_text(b: &[u8]) -> bool {
@@ -584,7 +588,7 @@ mod tests {
         let t = || vec![d("/etc"), f("/etc/a"), f("/etc/b")];
         let m = run(t(), t(), &opts());
         assert!(!m.report.has_differences());
-        assert!(m.content_candidates.is_empty());
+        assert_eq!(m.content_candidates, Vec::<usize>::new());
     }
 
     #[test]
@@ -677,7 +681,7 @@ mod tests {
         let mut big2 = big.clone();
         big2.hash = HashState::Xxh3([4; 16]);
         let m = run(vec![x, big], vec![y, big2], &opts());
-        assert!(m.content_candidates.is_empty());
+        assert_eq!(m.content_candidates, Vec::<usize>::new());
         assert_eq!(m.report.differences[0].content, Some(Content::Sensitive));
         assert_eq!(m.report.differences[1].content, Some(Content::TooLarge));
     }
@@ -727,13 +731,13 @@ mod tests {
         let mut y = x.clone();
         y.size = Some(2);
         y.link_target = Some(b"y".to_vec());
-        let mut c = e("/etc/c", FileKind::CharDevice);
-        c.rdev = Some(1);
-        let mut b = e("/etc/c", FileKind::BlockDevice);
-        b.rdev = Some(2);
+        let mut chr = e("/etc/c", FileKind::CharDevice);
+        chr.rdev = Some(1);
+        let mut blk = e("/etc/c", FileKind::BlockDevice);
+        blk.rdev = Some(2);
         let mut t = f("/etc/t");
         t.mtime = Some((2, 0));
-        let m = run(vec![x, c, t], vec![y, b, f("/etc/t")], &opts());
+        let m = run(vec![x, chr, t], vec![y, blk, f("/etc/t")], &opts());
         assert_eq!(fields(&m), ["type"]);
     }
 
@@ -742,7 +746,7 @@ mod tests {
         let mut x = f("/etc/a");
         x.hash = HashState::Error("I/O error".into());
         let m = run(vec![x], vec![d("/etc/a")], &opts());
-        assert!(m.report.errors.is_empty());
+        assert_eq!(m.report.errors, Vec::<FileError>::new());
         assert_eq!(fields(&m), ["type"]);
     }
 
@@ -771,7 +775,7 @@ mod tests {
         let mut y = x.clone();
         y.size = Some(2);
         let m = run(vec![x], vec![y], &opts());
-        assert!(m.report.skipped.is_empty());
+        assert_eq!(m.report.skipped, Vec::<Skipped>::new());
     }
 
     #[test]
@@ -781,7 +785,7 @@ mod tests {
         let mut o = opts();
         o.content = false;
         let m = run(vec![x.clone()], vec![f("/etc/a")], &o);
-        assert!(m.content_candidates.is_empty());
+        assert_eq!(m.content_candidates, Vec::<usize>::new());
         assert_eq!(m.report.differences[0].content, None);
 
         // One side sensitive or too large is enough.

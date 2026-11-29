@@ -20,7 +20,7 @@ fn open_path_dir(p: &[u8]) -> io::Result<OwnedFd> {
 }
 
 // Opens a validated absolute path as a readable directory.
-pub fn open_dir(p: &[u8]) -> io::Result<OwnedFd> {
+pub(crate) fn open_dir(p: &[u8]) -> io::Result<OwnedFd> {
     if p == b"/" {
         return sys::open(c"/", sys::DIR_FLAGS);
     }
@@ -30,14 +30,14 @@ pub fn open_dir(p: &[u8]) -> io::Result<OwnedFd> {
 
 // Opens the parent directory of a validated path other than `/` (as
 // `O_PATH`), and returns it with the last component.
-pub fn open_parent(p: &[u8]) -> io::Result<(OwnedFd, CString)> {
+pub(crate) fn open_parent(p: &[u8]) -> io::Result<(OwnedFd, CString)> {
     let cut = p.iter().rposition(|&b| b == b'/').expect("absolute path");
     let parent = if cut == 0 { &b"/"[..] } else { &p[..cut] };
     let name = sys::cstring(&p[cut + 1..])?;
     Ok((open_path_dir(parent)?, name))
 }
 
-pub enum OpenError {
+pub(crate) enum OpenError {
     Io(io::Error),
     NotRegular,
     TooLarge(u64),
@@ -54,7 +54,7 @@ impl From<io::Error> for OpenError {
 // Opens a regular file relative to `dir` without following symlinks and
 // checks its size against `max`. Files on pseudo file systems are refused:
 // reading them can block (`/proc/kmsg`) or have side effects.
-pub fn open_regular_at(
+pub(crate) fn open_regular_at(
     dir: &OwnedFd,
     name: &CString,
     max: u64,
@@ -71,7 +71,7 @@ pub fn open_regular_at(
     if sys::is_pseudo_fs_type(sys::fs_type(fd.as_raw_fd())?) {
         return Err(OpenError::PseudoFs);
     }
-    let size = st.st_size as u64;
+    let size = st.st_size.cast_unsigned();
     if size > max {
         return Err(OpenError::TooLarge(size));
     }
@@ -79,7 +79,7 @@ pub fn open_regular_at(
 }
 
 // Opens a regular file by validated absolute path.
-pub fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::stat), OpenError> {
+pub(crate) fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::stat), OpenError> {
     let (dir, name) = match open_parent(p) {
         Ok(x) => x,
         Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
@@ -93,7 +93,7 @@ pub fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::stat), O
 // Reads a file in chunks, stopping with an error if it grows beyond `max`
 // while being read. The outer error comes from `sink`, the inner one from
 // reading the file.
-pub fn read_chunks(
+pub(crate) fn read_chunks(
     file: &mut impl Read,
     max: u64,
     chunk: usize,

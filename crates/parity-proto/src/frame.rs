@@ -7,7 +7,9 @@ pub fn write_frame<W: Write + ?Sized>(w: &mut W, payload: &[u8]) -> Result<(), E
     if payload.len() > crate::MAX_FRAME {
         return Err(Error::FrameTooLarge(payload.len()));
     }
-    let len = (payload.len() as u32).to_be_bytes();
+    let len = u32::try_from(payload.len())
+        .expect("MAX_FRAME fits in 32 bits")
+        .to_be_bytes();
     w.write_all(&len)?;
     w.write_all(payload)?;
     w.flush()?;

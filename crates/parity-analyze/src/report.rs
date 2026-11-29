@@ -53,7 +53,7 @@ impl Report {
             return EXIT_ERROR;
         }
         let pkgs = self.packages.as_ref().is_some_and(|p| !p.is_empty());
-        let files = self.files.as_ref().is_some_and(|f| f.has_differences());
+        let files = self.files.as_ref().is_some_and(FileReport::has_differences);
         if pkgs || files {
             EXIT_DIFFERENT
         } else {
@@ -115,18 +115,18 @@ fn table(o: &mut String, rows: &[Vec<String>]) {
     }
 }
 
-fn text_packages(o: &mut String, p: &PackageDiff, a: &str, b: &str) {
-    let n = p.only_a.len() + p.only_b.len() + p.changed.len();
+fn text_packages(out: &mut String, p: &PackageDiff, a: &str, b: &str) {
+    let count = p.only_a.len() + p.only_b.len() + p.changed.len();
     let _ = writeln!(
-        o,
+        out,
         "\nPackages: {}",
-        if n == 0 {
+        if count == 0 {
             "identical".into()
         } else {
-            plural(n, "difference", "differences")
+            plural(count, "difference", "differences")
         }
     );
-    if n == 0 {
+    if count == 0 {
         return;
     }
     let mut rows = vec![vec![
@@ -137,7 +137,7 @@ fn text_packages(o: &mut String, p: &PackageDiff, a: &str, b: &str) {
     ]];
     let show = |version: &str, status: &crate::packages::Status| match status.note() {
         None => version.to_string(),
-        Some(n) => format!("{version} ({n})"),
+        Some(count) => format!("{version} ({count})"),
     };
     for x in &p.only_a {
         rows.push(vec![
@@ -164,7 +164,7 @@ fn text_packages(o: &mut String, p: &PackageDiff, a: &str, b: &str) {
         ]);
     }
     rows[1..].sort();
-    table(o, &rows);
+    table(out, &rows);
 }
 
 fn parent(p: &str) -> &str {
@@ -175,23 +175,23 @@ fn parent(p: &str) -> &str {
     }
 }
 
-fn text_files(o: &mut String, f: &FileReport, a: &str, b: &str) {
-    let n = f.differences.len();
+fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
+    let count = f.differences.len();
     let _ = writeln!(
-        o,
+        out,
         "\nFiles below {}: {}",
         f.roots.join(", "),
-        if n == 0 {
+        if count == 0 {
             "identical".into()
         } else {
-            plural(n, "difference", "differences")
+            plural(count, "difference", "differences")
         }
     );
     let mut dir = None;
     for d in &f.differences {
         let p = parent(&d.path);
         if dir != Some(p) {
-            let _ = writeln!(o, "{p}");
+            let _ = writeln!(out, "{p}");
             dir = Some(p);
         }
         let name = if d.path == "/" {
@@ -213,47 +213,47 @@ fn text_files(o: &mut String, f: &FileReport, a: &str, b: &str) {
             let _ = write!(
                 line,
                 " (and {} below)",
-                plural(k as usize, "entry", "entries")
+                plural(usize::try_from(k).unwrap_or(usize::MAX), "entry", "entries")
             );
         }
-        let _ = writeln!(o, "{}", line.trim_end());
+        let _ = writeln!(out, "{}", line.trim_end());
         for c in &d.changes {
-            let _ = writeln!(o, "      {}: {} -> {}", c.field, c.a, c.b);
+            let _ = writeln!(out, "      {}: {} -> {}", c.field, c.a, c.b);
         }
         match &d.content {
             Some(Content::Diff { diff }) => {
                 for l in diff.lines() {
-                    let _ = writeln!(o, "      {l}");
+                    let _ = writeln!(out, "      {l}");
                 }
             }
             Some(Content::Binary) => {
-                let _ = writeln!(o, "      binary files differ");
+                let _ = writeln!(out, "      binary files differ");
             }
             Some(Content::TooLarge) => {
-                let _ = writeln!(o, "      content differs, too large for a diff");
+                let _ = writeln!(out, "      content differs, too large for a diff");
             }
             Some(Content::Sensitive) => {
-                let _ = writeln!(o, "      content differs, sensitive path: no diff");
+                let _ = writeln!(out, "      content differs, sensitive path: no diff");
             }
             Some(Content::Unavailable { reason }) => {
-                let _ = writeln!(o, "      content differs, no diff: {reason}");
+                let _ = writeln!(out, "      content differs, no diff: {reason}");
             }
             None => {}
         }
     }
     if !f.skipped.is_empty() {
-        let _ = writeln!(o, "\nSkipped on purpose ({}):", f.skipped.len());
+        let _ = writeln!(out, "\nSkipped on purpose ({}):", f.skipped.len());
         for s in &f.skipped {
-            let _ = writeln!(o, "  {}: {}", s.path, s.reason);
+            let _ = writeln!(out, "  {}: {}", s.path, s.reason);
         }
     }
     if !f.excludes.is_empty() {
-        let _ = writeln!(o, "\nExcluded: {}", f.excludes.join(", "));
+        let _ = writeln!(out, "\nExcluded: {}", f.excludes.join(", "));
     }
     if !f.errors.is_empty() {
-        let _ = writeln!(o, "\nErrors ({}):", f.errors.len());
+        let _ = writeln!(out, "\nErrors ({}):", f.errors.len());
         for e in &f.errors {
-            let _ = writeln!(o, "  [{}] {}: {}", e.target, e.path, e.message);
+            let _ = writeln!(out, "  [{}] {}: {}", e.target, e.path, e.message);
         }
     }
 }

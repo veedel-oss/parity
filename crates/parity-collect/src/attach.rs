@@ -84,18 +84,19 @@ struct Ids {
 // Not unit tested: needs root and the holder process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
 fn open_as(ids: &Ids, pid: u32) -> Result<[OwnedFd; 3], String> {
-    // SAFETY: plain system calls; we are root, so switching back succeeds.
-    unsafe {
-        if libc::setresgid(ids.gid, ids.gid, 0) != 0 {
-            return Err(format!("setresgid: {}", io::Error::last_os_error()));
+    // SAFETY: a plain system call.
+    if unsafe { libc::setresgid(ids.gid, ids.gid, 0) } != 0 {
+        return Err(format!("setresgid: {}", io::Error::last_os_error()));
+    }
+    // SAFETY: a plain system call.
+    if unsafe { libc::setresuid(ids.uid, ids.uid, 0) } != 0 {
+        let e = io::Error::last_os_error();
+        // SAFETY: a plain system call; we are root, so switching back
+        // succeeds.
+        if unsafe { libc::setresgid(0, 0, 0) } != 0 {
+            exit_now(1);
         }
-        if libc::setresuid(ids.uid, ids.uid, 0) != 0 {
-            let e = io::Error::last_os_error();
-            if libc::setresgid(0, 0, 0) != 0 {
-                libc::_exit(1);
-            }
-            return Err(format!("setresuid: {e}"));
-        }
+        return Err(format!("setresuid: {e}"));
     }
     let open = |n: u32, flags: libc::c_int| {
         let p = sys::cstring(format!("/proc/{pid}/fd/{n}").as_bytes()).expect("no NUL");
@@ -109,14 +110,22 @@ fn open_as(ids: &Ids, pid: u32) -> Result<[OwnedFd; 3], String> {
             open(2, libc::O_WRONLY)?,
         ])
     })();
+    // Never carry on with mixed credentials.
     // SAFETY: switching back to root, which the saved UID allows.
-    unsafe {
-        if libc::setresuid(0, 0, 0) != 0 || libc::setresgid(0, 0, 0) != 0 {
-            // Never carry on with mixed credentials.
-            libc::_exit(1);
-        }
+    if unsafe { libc::setresuid(0, 0, 0) } != 0 {
+        exit_now(1);
+    }
+    // SAFETY: as above, now as root.
+    if unsafe { libc::setresgid(0, 0, 0) } != 0 {
+        exit_now(1);
     }
     fds
+}
+
+// Ends the process at once, without unwinding or running destructors.
+fn exit_now(code: libc::c_int) -> ! {
+    // SAFETY: _exit has no preconditions.
+    unsafe { libc::_exit(code) }
 }
 
 // Attaches to the holder and makes its descriptors stdin, stdout and
@@ -124,7 +133,7 @@ fn open_as(ids: &Ids, pid: u32) -> Result<[OwnedFd; 3], String> {
 // ends sudo or su and the terminal session.
 // Not unit tested: needs root and the holder process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-pub fn attach(args: &[OsString]) -> Result<(), String> {
+pub(crate) fn attach(args: &[OsString]) -> Result<(), String> {
     let (pid, nonce) = match args {
         [pid, nonce] => (pid.to_str(), nonce.to_str()),
         _ => return Err("usage: parity collect --attach <pid> <nonce>".into()),
@@ -157,21 +166,23 @@ pub fn attach(args: &[OsString]) -> Result<(), String> {
     // The holder must still be the same process now that the files are open.
     check()?;
 
-    // SAFETY: single-threaded at this point; standard daemon steps. SIGHUP is
-    // ignored before the fork so the hangup of the terminal session cannot
-    // reach the child before it has its own session.
-    unsafe {
-        libc::signal(libc::SIGHUP, libc::SIG_IGN);
-        match libc::fork() {
-            -1 => return Err(format!("fork: {}", io::Error::last_os_error())),
-            0 => {}
-            _ => libc::_exit(0),
-        }
-        libc::setsid();
-        for (i, fd) in fds.iter().enumerate() {
-            if libc::dup2(fd.as_raw_fd(), i as libc::c_int) == -1 {
-                libc::_exit(1);
-            }
+    // Standard daemon steps. SIGHUP is ignored before the fork so the hangup
+    // of the terminal session cannot reach the child before it has its own
+    // session.
+    // SAFETY: SIG_IGN installs no handler.
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+    // SAFETY: single-threaded at this point, so the child can carry on.
+    match unsafe { libc::fork() } {
+        -1 => return Err(format!("fork: {}", io::Error::last_os_error())),
+        0 => {}
+        _ => exit_now(0),
+    }
+    // SAFETY: a plain system call.
+    unsafe { libc::setsid() };
+    for (fd, target) in fds.iter().zip([0, 1, 2]) {
+        // SAFETY: both are descriptors of this process.
+        if unsafe { libc::dup2(fd.as_raw_fd(), target) } == -1 {
+            exit_now(1);
         }
     }
     drop(fds);

@@ -271,7 +271,7 @@ fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Compare(a) => compare(a),
+        Cmd::Compare(a) => compare(&a),
         Cmd::Completion { shell } => {
             let mut stdout = std::io::stdout().lock();
             stdout
@@ -334,8 +334,8 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
     }))
 }
 
-fn compare(a: CompareArgs) -> Result<i32> {
-    let file_opts = file_options(&a)?;
+fn compare(a: &CompareArgs) -> Result<i32> {
+    let file_opts = file_options(a)?;
     let opts = a.conn.options();
     for t in [&a.target_a, &a.target_b] {
         ssh::validate_target(t)?;
@@ -416,7 +416,7 @@ mod tests {
             panic!()
         };
         assert!(
-            compare(a)
+            compare(&a)
                 .unwrap_err()
                 .0
                 .contains("must not start with '-'")
@@ -430,7 +430,7 @@ mod tests {
         };
         let o = file_options(&a).unwrap().unwrap();
         assert_eq!(o.roots, vec![b"/etc".to_vec(), b"/usr/local/etc".to_vec()]);
-        assert!(o.excludes.is_empty());
+        assert_eq!(o.excludes, Vec::<Vec<u8>>::new());
 
         let Cmd::Compare(a) = parse(&[
             "compare",
@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn collect_and_hold_are_not_commands() {
         let cmd = Cli::command();
-        let names: Vec<&str> = cmd.get_subcommands().map(|s| s.get_name()).collect();
+        let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
         assert_eq!(names, ["compare", "packages", "ping", "completion"]);
     }
 

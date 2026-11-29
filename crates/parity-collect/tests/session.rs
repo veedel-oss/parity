@@ -109,7 +109,7 @@ fn end_of_input_ends_session() {
     assert_eq!(resp, vec![Response::Pong { nonce: 1 }]);
     let (r, _, resp) = session_with(None, &[]);
     assert_eq!(r, Ok(End::Eof));
-    assert!(resp.is_empty());
+    assert_eq!(resp, Vec::<Response>::new());
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn version_mismatch() {
         e.contains("9.9.9") && e.contains(env!("CARGO_PKG_VERSION")),
         "{e}"
     );
-    assert!(resp.is_empty());
+    assert_eq!(resp, Vec::<Response>::new());
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn invalid_request_ends_session() {
 #[test]
 fn oversized_request_is_rejected() {
     let mut buf = frames(Some(Hello::current()), &[]);
-    buf.extend_from_slice(&((MAX_REQUEST_FRAME as u32) + 1).to_be_bytes());
+    buf.extend_from_slice(&(u32::try_from(MAX_REQUEST_FRAME).unwrap() + 1).to_be_bytes());
     let mut output = Vec::new();
     assert!(session::run(&mut Cursor::new(buf), &mut output, &config()).is_err());
 }
@@ -221,7 +221,9 @@ fn fixture(name: &str) -> TempDir {
 }
 
 #[test]
+#[expect(clippy::unreadable_literal, reason = "as xxhsum -H2 prints it")]
 fn walk_reports_metadata_hashes_and_links() {
+    use std::os::unix::fs::MetadataExt;
     let t = fixture("walk");
     let (entries, errors, _) = walk(WalkRequest {
         roots: vec![t.bytes("")],
@@ -248,7 +250,6 @@ fn walk_reports_metadata_hashes_and_links() {
         HashState::Xxh3(0x06b05ab6733a618578af5f94892f3950u128.to_be_bytes()),
         "XXH3-128 of abc, as xxhsum -H2 prints it"
     );
-    use std::os::unix::fs::MetadataExt;
     assert_eq!(
         a.uid,
         std::fs::metadata(t.path("sub/a.conf")).unwrap().uid()
@@ -387,10 +388,13 @@ fn walk_sensitive_metadata_opt_in() {
 
 // Content of `n` bytes, the same as the files that gave the expected hashes.
 fn pattern(n: usize) -> Vec<u8> {
-    (0..n).map(|i| ((i * 31 + 7) % 251) as u8).collect()
+    (0..n)
+        .map(|i| u8::try_from((i * 31 + 7) % 251).unwrap())
+        .collect()
 }
 
 #[test]
+#[expect(clippy::unreadable_literal, reason = "as xxhsum -H2 prints them")]
 fn walk_hashes_match_xxhsum() {
     // XXH3-128 as `xxhsum -H2` (xxHash 0.8.4) prints it for pattern(n). The
     // sizes cover each code path of XXH3-128 (up to 16, 128 and 240 bytes,
@@ -439,7 +443,7 @@ fn walk_root_through_symlink_is_refused() {
         ],
         ..Default::default()
     });
-    assert!(entries.is_empty());
+    assert_eq!(entries, Vec::<Entry>::new());
     assert_eq!(
         errors,
         [(
@@ -542,7 +546,9 @@ fn read_file_never_follows_symlinks() {
 #[test]
 fn read_file_large_content_is_chunked() {
     let t = TempDir::new("chunks");
-    let data: Vec<u8> = (0..(CHUNK_SIZE * 2 + 17)).map(|i| i as u8).collect();
+    let data: Vec<u8> = (0..(CHUNK_SIZE * 2 + 17))
+        .map(|i| u8::try_from(i % 256).unwrap())
+        .collect();
     std::fs::write(t.path("f"), &data).unwrap();
     assert_eq!(read(t.bytes("f"), u64::MAX, vec![], false), Ok(data));
 }
@@ -634,7 +640,7 @@ fn access_times_never_change() {
     let t = fixture("atime");
     // An access time a year in the past: with relatime, any plain read
     // would update it.
-    let old = SystemTime::now() - Duration::from_secs(365 * 24 * 3600);
+    let old = SystemTime::now() - Duration::from_hours(8760);
     let paths = ["", "sub", "sub/a.conf", "big", "secret/key"];
     for p in paths {
         let f = std::fs::File::open(if p.is_empty() { t.0.clone() } else { t.path(p) }).unwrap();

@@ -43,6 +43,7 @@ pub fn builtin() -> Vec<Vec<u8>> {
     BUILTIN.iter().map(|p| p.as_bytes().to_vec()).collect()
 }
 
+#[derive(Debug)]
 pub struct Sensitive {
     patterns: Vec<Pattern>,
     // Device and inode of sensitive regular files with more than one link.

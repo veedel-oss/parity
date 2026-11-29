@@ -19,6 +19,7 @@ pub const DPKG_STATUS: &[u8] = b"/var/lib/dpkg/status";
 
 // What collect mode reads that no request names. Fixed on a target
 // ([`Config::target`]); tests pass their own.
+#[derive(Debug)]
 pub struct Config {
     pub dpkg_status: Vec<u8>,
     pub sensitive: Vec<Vec<u8>>,

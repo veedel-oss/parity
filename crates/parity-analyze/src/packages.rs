@@ -181,7 +181,7 @@ pub fn compare(a: &[Package], b: &[Package]) -> PackageDiff {
                         version: pb.version.clone(),
                         status: pb.status.clone(),
                     },
-                })
+                });
             }
             Some(_) => {}
         }

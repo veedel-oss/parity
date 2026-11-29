@@ -12,20 +12,20 @@ use crate::pattern::{self, Pattern};
 use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
-pub const MAX_ROOTS: usize = 64;
-pub const MAX_EXCLUDES: usize = 4096;
-pub const MAX_BATCH: u32 = 1000;
-pub const DEFAULT_BATCH: u32 = 500;
+pub(crate) const MAX_ROOTS: usize = 64;
+pub(crate) const MAX_EXCLUDES: usize = 4096;
+pub(crate) const MAX_BATCH: u32 = 1000;
+pub(crate) const DEFAULT_BATCH: u32 = 500;
 
-pub type Sink<'a> = dyn FnMut(Response) -> io::Result<()> + 'a;
+pub(crate) type Sink<'a> = dyn FnMut(Response) -> io::Result<()> + 'a;
 
 // Returns only write errors and `closed`; problems with the request or the
 // file system are reported over `out`.
-pub fn walk(
+pub(crate) fn walk(
     req: &WalkRequest,
     sensitive: &Sensitive,
     closed: fn() -> bool,
-    out: &mut Sink,
+    out: &mut Sink<'_>,
 ) -> io::Result<()> {
     let excludes = match check(req) {
         Ok(x) => x,
@@ -208,7 +208,7 @@ impl Walker<'_, '_> {
                 // hash of a short secret could give the secret away.
                 if sensitive {
                     HashState::Withheld
-                } else if st.st_size as u64 > self.req.max_hash_size {
+                } else if st.st_size.cast_unsigned() > self.req.max_hash_size {
                     HashState::TooLarge
                 } else {
                     hash_file(dir, name, self.req.max_hash_size, self.closed)
@@ -221,8 +221,8 @@ impl Walker<'_, '_> {
             mode: st.st_mode & 0o7777,
             uid: st.st_uid,
             gid: st.st_gid,
-            size: reveal.then_some(st.st_size as u64),
-            mtime: reveal.then_some((st.st_mtime, st.st_mtime_nsec as u32)),
+            size: reveal.then_some(st.st_size.cast_unsigned()),
+            mtime: reveal.then_some((st.st_mtime, u32::try_from(st.st_mtime_nsec).unwrap_or(0))),
             link_target,
             rdev: (reveal && matches!(kind, FileKind::CharDevice | FileKind::BlockDevice))
                 .then_some(st.st_rdev),

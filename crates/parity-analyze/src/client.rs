@@ -15,6 +15,7 @@ const MAX_JOURNAL_ENTRY: u64 = 64 * 1024 * 1024;
 // File content, or the error collect mode reported for it.
 pub type FileResult = std::result::Result<Vec<u8>, (ErrorKind, String)>;
 
+#[derive(Debug)]
 pub enum WalkItem {
     Entries(Vec<Entry>),
     Error { path: Vec<u8>, message: String },
@@ -154,6 +155,7 @@ pub mod fake {
     type Answer = Box<dyn FnMut(&Request) -> Vec<Response> + Send>;
 
     // Answers each request with what `answer` returns and keeps the requests.
+    #[expect(missing_debug_implementations, reason = "holds a closure")]
     pub struct FakeConnection {
         target: String,
         answer: Answer,
@@ -290,7 +292,7 @@ mod tests {
                 WalkItem::Error { path, message } => {
                     format!("{}: {message}", String::from_utf8_lossy(&path))
                 }
-            })
+            });
         })
         .unwrap();
         assert_eq!(got, ["1 entries", "/y: denied"]);

@@ -2,6 +2,7 @@
 //! `docs/architecture.md`, Connection model.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::Write;
 
 use crate::attach::valid_nonce;
@@ -31,7 +32,10 @@ pub fn main(args: &[OsString]) -> i32 {
         return 3;
     }
     let exe = std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str()).to_vec();
-    let hex: String = exe.iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = exe.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    });
     let line = format!(
         "{PREFIX} {} {} {} {hex}\n",
         parity_proto::PROTOCOL_VERSION,
@@ -41,7 +45,7 @@ pub fn main(args: &[OsString]) -> i32 {
     let mut out = std::io::stdout().lock();
     if out
         .write_all(line.as_bytes())
-        .and_then(|_| out.flush())
+        .and_then(|()| out.flush())
         .is_err()
     {
         return 1;

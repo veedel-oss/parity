@@ -58,7 +58,7 @@ fn run(args: &[OsString], euid: u32) -> Result<(), String> {
         }
     }
     sys::raise_fd_limit();
-    let dup = |fd: std::os::fd::BorrowedFd| -> Result<OwnedFd, String> {
+    let dup = |fd: std::os::fd::BorrowedFd<'_>| -> Result<OwnedFd, String> {
         fd.try_clone_to_owned().map_err(|e| e.to_string())
     };
     let stdin = dup(std::io::stdin().as_fd())?;

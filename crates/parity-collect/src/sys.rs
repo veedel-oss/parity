@@ -7,15 +7,15 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use libc::{O_CLOEXEC, O_DIRECTORY, O_NOATIME, O_NOCTTY, O_NOFOLLOW, O_NONBLOCK, O_PATH};
 
-pub const DIR_FLAGS: libc::c_int =
+pub(crate) const DIR_FLAGS: libc::c_int =
     flags(&[O_DIRECTORY, O_NOFOLLOW, O_NOATIME, O_CLOEXEC, O_NOCTTY]);
 
 // For directories that are only passed through, never read.
-pub const PATH_FLAGS: libc::c_int = flags(&[O_PATH, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC]);
+pub(crate) const PATH_FLAGS: libc::c_int = flags(&[O_PATH, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC]);
 
 // `O_NONBLOCK` so that a file replaced by a FIFO between `stat` and `open`
 // cannot block the walk. Regular files ignore it.
-pub const FILE_FLAGS: libc::c_int =
+pub(crate) const FILE_FLAGS: libc::c_int =
     flags(&[O_NOFOLLOW, O_NOATIME, O_CLOEXEC, O_NOCTTY, O_NONBLOCK]);
 
 // Read only (O_RDONLY is 0) with all of `all`. Not unit tested on its own:
@@ -33,12 +33,12 @@ const fn flags(all: &[libc::c_int]) -> libc::c_int {
 
 // Not unit tested: depends on the user running the tests.
 #[cfg_attr(test, mutants::skip)]
-pub fn euid() -> u32 {
+pub(crate) fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
 
-pub fn cstring(name: &[u8]) -> io::Result<CString> {
+pub(crate) fn cstring(name: &[u8]) -> io::Result<CString> {
     CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
 }
 
@@ -57,21 +57,21 @@ fn retry<T: PartialOrd + Default>(mut f: impl FnMut() -> T) -> io::Result<T> {
     }
 }
 
-pub fn open(path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+pub(crate) fn open(path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
     // SAFETY: path is a valid C string; the returned fd is owned by us.
     let fd = retry(|| unsafe { libc::open(path.as_ptr(), flags) })?;
     // SAFETY: fd is a freshly opened descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-pub fn openat(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+pub(crate) fn openat(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
     // SAFETY: name is a valid C string; the returned fd is owned by us.
     let fd = retry(|| unsafe { libc::openat(dir, name.as_ptr(), flags) })?;
     // SAFETY: fd is a freshly opened descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-pub fn fstatat(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
+pub(crate) fn fstatat(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
     let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: st points to writable memory of the right size.
     retry(|| unsafe {
@@ -86,7 +86,7 @@ pub fn fstatat(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
     Ok(unsafe { st.assume_init() })
 }
 
-pub fn fstat(fd: RawFd) -> io::Result<libc::stat> {
+pub(crate) fn fstat(fd: RawFd) -> io::Result<libc::stat> {
     let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: st points to writable memory of the right size.
     retry(|| unsafe { libc::fstat(fd, st.as_mut_ptr()) })?;
@@ -94,14 +94,16 @@ pub fn fstat(fd: RawFd) -> io::Result<libc::stat> {
     Ok(unsafe { st.assume_init() })
 }
 
-pub fn readlinkat(dir: RawFd, name: &CStr) -> io::Result<Vec<u8>> {
+pub(crate) fn readlinkat(dir: RawFd, name: &CStr) -> io::Result<Vec<u8>> {
     // Linux limits link targets to PATH_MAX; a longer one is refused so a
     // batch of entries always fits in a frame.
     let mut buf = vec![0u8; 4097];
     // SAFETY: buf is writable for buf.len() bytes.
     let n = retry(|| unsafe {
         libc::readlinkat(dir, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
-    })? as usize;
+    })?
+    // retry returns no negative result.
+    .cast_unsigned();
     if n == buf.len() {
         return Err(io::Error::other("link target too long"));
     }
@@ -110,7 +112,7 @@ pub fn readlinkat(dir: RawFd, name: &CStr) -> io::Result<Vec<u8>> {
 }
 
 // Names in a directory, without `.` and `..`, sorted bytewise.
-pub fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
+pub(crate) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
     // SAFETY: dup of a valid fd; fdopendir takes ownership of the duplicate.
     let dup = retry(|| unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
     // SAFETY: dup is a valid directory fd we own.
@@ -123,22 +125,23 @@ pub fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
     }
     let mut names = Vec::new();
     let result = loop {
-        // SAFETY: errno is thread-local; resetting it lets us tell the end
-        // of the directory from an error.
-        unsafe { *errno_location() = 0 };
+        // Lets us tell the end of the directory from an error.
+        set_errno(0);
         // SAFETY: d is a valid DIR*.
         let ent = unsafe { libc::readdir(d) };
         if ent.is_null() {
-            // SAFETY: reading thread-local errno.
-            let errno = unsafe { *errno_location() };
-            break if errno == 0 {
+            let e = io::Error::last_os_error();
+            break if e.raw_os_error() == Some(0) {
                 Ok(())
             } else {
-                Err(io::Error::from_raw_os_error(errno))
+                Err(e)
             };
         }
+        // SAFETY: readdir returned a dirent that stays valid until the next
+        // readdir or closedir.
+        let ent = unsafe { &*ent };
         // SAFETY: d_name is a NUL-terminated string inside the dirent.
-        let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
+        let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) }.to_bytes();
         if name != b"." && name != b".." {
             names.push(name.to_vec());
         }
@@ -150,26 +153,30 @@ pub fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
     Ok(names)
 }
 
-unsafe fn errno_location() -> *mut libc::c_int {
-    // SAFETY: provided by both glibc and musl.
-    unsafe { libc::__errno_location() }
+fn set_errno(v: libc::c_int) {
+    // SAFETY: provided by both glibc and musl, always returns the valid
+    // address of this thread's errno.
+    let errno = unsafe { libc::__errno_location() };
+    // SAFETY: see above.
+    unsafe { *errno = v };
 }
 
 // To the hard limit, so deep trees can be walked with one descriptor per
 // level.
 // Not unit tested: depends on the limits of the system.
 #[cfg_attr(test, mutants::skip)]
-pub fn raise_fd_limit() {
+pub(crate) fn raise_fd_limit() {
     let mut lim = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     // SAFETY: lim is valid writable memory.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } == 0 && lim.rlim_cur < lim.rlim_max
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut lim) } == 0
+        && lim.rlim_cur < lim.rlim_max
     {
         lim.rlim_cur = lim.rlim_max;
         // SAFETY: lim is a valid rlimit.
-        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) };
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const lim) };
     }
 }
 
@@ -199,35 +206,40 @@ const PSEUDO_FS: &[u32] = &[
 // The file system type (`f_type` of `statfs`) of an open file.
 // Not unit tested: depends on the file systems of the system.
 #[cfg_attr(test, mutants::skip)]
-pub fn fs_type(fd: RawFd) -> io::Result<u32> {
+pub(crate) fn fs_type(fd: RawFd) -> io::Result<u32> {
     let mut st = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: st points to writable memory of the right size.
     retry(|| unsafe { libc::fstatfs(fd, st.as_mut_ptr()) })?;
     // SAFETY: fstatfs succeeded and filled st.
-    Ok(unsafe { st.assume_init() }.f_type as u32)
+    let t = unsafe { st.assume_init() }.f_type;
+    // Magic numbers are 32 bits; f_type is wider, and signed on some targets.
+    let low = i128::from(t) & 0xffff_ffff;
+    Ok(u32::try_from(low).expect("masked to 32 bits"))
 }
 
 // Whether a file system type is a pseudo file system.
-pub fn is_pseudo_fs_type(t: u32) -> bool {
+pub(crate) fn is_pseudo_fs_type(t: u32) -> bool {
     PSEUDO_FS.contains(&t)
 }
 
 // Whether nobody reads stdout any more (the SSH session has ended).
 // Not unit tested: needs a real stdout whose reader goes away, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-pub fn output_closed() -> bool {
+pub(crate) fn output_closed() -> bool {
     let mut fd = libc::pollfd {
         fd: 1,
         events: 0,
         revents: 0,
     };
     // SAFETY: fd is a valid pollfd; timeout 0 does not block.
-    let r = unsafe { libc::poll(&mut fd, 1, 0) };
+    let r = unsafe { libc::poll(&raw mut fd, 1, 0) };
     r > 0 && fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
 }
 
-pub fn file_kind(mode: libc::mode_t) -> parity_proto::FileKind {
-    use parity_proto::FileKind::*;
+pub(crate) fn file_kind(mode: libc::mode_t) -> parity_proto::FileKind {
+    use parity_proto::FileKind::{
+        BlockDevice, CharDevice, Directory, Fifo, Regular, Socket, Symlink, Unknown,
+    };
     match mode & libc::S_IFMT {
         libc::S_IFREG => Regular,
         libc::S_IFDIR => Directory,
@@ -250,8 +262,7 @@ mod tests {
         let r = retry(|| {
             calls += 1;
             assert_eq!(calls, 1, "retried an error other than EINTR");
-            // SAFETY: errno is thread-local and always writable.
-            unsafe { *libc::__errno_location() = libc::EACCES };
+            set_errno(libc::EACCES);
             -1
         });
         assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::EACCES));
@@ -271,7 +282,7 @@ mod tests {
             libc::BPF_FS_MAGIC,
             libc::DEVPTS_SUPER_MAGIC,
         ] {
-            assert!(is_pseudo_fs_type(t as u32), "{t:#x}");
+            assert!(is_pseudo_fs_type(u32::try_from(t).unwrap()), "{t:#x}");
         }
         // File systems with data.
         for t in [
@@ -282,7 +293,7 @@ mod tests {
             libc::NFS_SUPER_MAGIC,
             libc::OVERLAYFS_SUPER_MAGIC,
         ] {
-            assert!(!is_pseudo_fs_type(t as u32), "{t:#x}");
+            assert!(!is_pseudo_fs_type(u32::try_from(t).unwrap()), "{t:#x}");
         }
     }
 

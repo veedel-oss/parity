@@ -69,7 +69,7 @@ pub fn validate_target(t: &str) -> Result<()> {
 }
 
 fn validate_parity_path(p: &str) -> Result<()> {
-    if p.is_empty() || p.starts_with('-') || p.chars().any(|c| c.is_control()) {
+    if p.is_empty() || p.starts_with('-') || p.chars().any(char::is_control) {
         bail!("invalid --parity-path {p:?}");
     }
     Ok(())
@@ -107,6 +107,7 @@ pub fn ssh_args(opts: &SshOptions, extra: &[&OsStr], target: &str, remote: &str)
 
 // Keeps the last lines of the remote stderr for error messages while
 // forwarding all of it to the local stderr.
+#[derive(Debug)]
 struct StderrForward {
     lines: Arc<Mutex<Vec<String>>>,
     thread: Option<JoinHandle<()>>,
@@ -144,6 +145,7 @@ impl StderrForward {
 }
 
 // Control socket of one connection, removed again at the end.
+#[derive(Debug)]
 struct ControlPath {
     path: PathBuf,
     dir: Option<PathBuf>,
@@ -155,7 +157,7 @@ impl ControlPath {
         // A Unix socket path is limited to about 100 bytes.
         if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") {
             let p = PathBuf::from(run).join(format!("{tag}.sock"));
-            if p.as_os_str().len() < 90 && p.parent().is_some_and(|d| d.is_dir()) {
+            if p.as_os_str().len() < 90 && p.parent().is_some_and(std::path::Path::is_dir) {
                 return Ok(ControlPath { path: p, dir: None });
             }
         }
@@ -202,6 +204,7 @@ pub fn random_token(n: usize) -> Result<String> {
 }
 
 // A running collect mode on one target.
+#[derive(Debug)]
 pub struct Connection {
     pub target: String,
     child: Child,
@@ -630,7 +633,10 @@ mod tests {
 
     #[test]
     fn stderr_keeps_the_last_lines() {
-        let text: String = (0..25).map(|i| format!("line {i}  \n")).collect();
+        let text = (0..25)
+            .map(|i| format!("line {i}  \n"))
+            .collect::<Vec<_>>()
+            .concat();
         let mut f = StderrForward::start("t", std::io::Cursor::new(text.into_bytes()));
         let want: Vec<String> = (5..25).map(|i| format!("line {i}")).collect();
         assert_eq!(f.finish(), want);
@@ -672,8 +678,8 @@ mod tests {
 
     #[test]
     fn exit_classification() {
-        let o = SshOptions::default();
         use std::os::unix::process::ExitStatusExt;
+        let o = SshOptions::default();
         let st = |c: i32| Some(ExitStatus::from_raw(c << 8));
         assert!(
             classify_exit("h", &o, st(127), &[])

@@ -203,8 +203,8 @@ impl Request {
             2 => Request::End,
             3 => Request::DpkgStatus,
             4 => Request::Walk(WalkRequest {
-                roots: d.list(4, |d| d.bytes())?,
-                excludes: d.list(4, |d| d.bytes())?,
+                roots: d.list(4, Decoder::bytes)?,
+                excludes: d.list(4, Decoder::bytes)?,
                 hash: d.bool()?,
                 max_hash_size: d.u64()?,
                 sensitive: decode_policy(&mut d)?,
@@ -232,9 +232,9 @@ fn encode_policy(e: &mut Encoder, p: &SensitivePolicy) {
     e.bool(p.metadata);
 }
 
-fn decode_policy(d: &mut Decoder) -> Result<SensitivePolicy, Error> {
+fn decode_policy(d: &mut Decoder<'_>) -> Result<SensitivePolicy, Error> {
     Ok(SensitivePolicy {
-        extra: d.list(4, |d| d.bytes())?,
+        extra: d.list(4, Decoder::bytes)?,
         metadata: d.bool()?,
     })
 }
@@ -391,17 +391,17 @@ fn encode_entry(e: &mut Encoder, x: &Entry) {
     e.bool(x.sensitive);
 }
 
-fn decode_entry(d: &mut Decoder) -> Result<Entry, Error> {
+fn decode_entry(d: &mut Decoder<'_>) -> Result<Entry, Error> {
     Ok(Entry {
         path: d.bytes()?,
         kind: kind_from_tag(d.u8()?)?,
         mode: d.u32()?,
         uid: d.u32()?,
         gid: d.u32()?,
-        size: d.opt(|d| d.u64())?,
+        size: d.opt(Decoder::u64)?,
         mtime: d.opt(|d| Ok((d.i64()?, d.u32()?)))?,
-        link_target: d.opt(|d| d.bytes())?,
-        rdev: d.opt(|d| d.u64())?,
+        link_target: d.opt(Decoder::bytes)?,
+        rdev: d.opt(Decoder::u64)?,
         hash: match d.u8()? {
             0 => HashState::None,
             1 => HashState::Xxh3(d.raw(16)?.try_into().expect("length checked")),

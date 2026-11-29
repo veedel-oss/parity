@@ -1,14 +1,14 @@
 //! Validation of paths received from the CLI.
 
-pub const MAX_PATH: usize = 4096;
+pub(crate) const MAX_PATH: usize = 4096;
 
-pub fn too_long(p: &[u8]) -> bool {
+pub(crate) fn too_long(p: &[u8]) -> bool {
     p.len() > MAX_PATH
 }
 
 // Accepts only absolute, normalised paths: no empty, `.` or `..`
 // components, no trailing slash (except for `/` itself), no NUL bytes.
-pub fn validate(p: &[u8]) -> Result<(), String> {
+pub(crate) fn validate(p: &[u8]) -> Result<(), String> {
     let show = String::from_utf8_lossy(p);
     if too_long(p) {
         return Err(format!("path too long: {show}"));
@@ -31,11 +31,11 @@ pub fn validate(p: &[u8]) -> Result<(), String> {
 }
 
 // Components of a validated path; empty for `/`.
-pub fn components(p: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn components(p: &[u8]) -> impl Iterator<Item = &[u8]> {
     p[1..].split(|&b| b == b'/').filter(|c| !c.is_empty())
 }
 
-pub fn join(parent: &[u8], name: &[u8]) -> Vec<u8> {
+pub(crate) fn join(parent: &[u8], name: &[u8]) -> Vec<u8> {
     let mut p = Vec::with_capacity(parent.len() + 1 + name.len());
     p.extend_from_slice(parent);
     if parent != b"/" {
