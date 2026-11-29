@@ -94,7 +94,7 @@ pub fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::stat), O
 // while being read. The outer error comes from `sink`, the inner one from
 // reading the file.
 pub fn read_chunks(
-    file: &mut std::fs::File,
+    file: &mut impl Read,
     max: u64,
     chunk: usize,
     mut sink: impl FnMut(&[u8]) -> io::Result<()>,
@@ -113,5 +113,59 @@ pub fn read_chunks(
             return Ok(Err(OpenError::TooLarge(total)));
         }
         sink(&buf[..n])?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Hands out its reads one by one, then the end of the file.
+    struct Reads(Vec<io::Result<&'static [u8]>>);
+
+    impl Read for Reads {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            let b = self.0.remove(0)?;
+            buf[..b.len()].copy_from_slice(b);
+            Ok(b.len())
+        }
+    }
+
+    fn read_all(
+        reads: Vec<io::Result<&'static [u8]>>,
+        max: u64,
+    ) -> (Vec<u8>, Result<(), OpenError>) {
+        let mut got = Vec::new();
+        let r = read_chunks(&mut Reads(reads), max, 8, |b| {
+            got.extend_from_slice(b);
+            Ok(())
+        });
+        (got, r.unwrap())
+    }
+
+    #[test]
+    fn interrupted_reads_are_retried() {
+        let interrupted = io::Error::from(io::ErrorKind::Interrupted);
+        let (got, r) = read_all(vec![Ok(b"ab"), Err(interrupted), Ok(b"cd")], 4);
+        assert_eq!(got, b"abcd");
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn other_read_errors_end_the_file() {
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let (got, r) = read_all(vec![Ok(b"ab"), Err(denied), Ok(b"cd")], 4);
+        assert_eq!(got, b"ab");
+        assert!(matches!(r, Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied));
+    }
+
+    #[test]
+    fn growing_beyond_max_is_too_large() {
+        let (got, r) = read_all(vec![Ok(b"ab"), Ok(b"cd"), Ok(b"e")], 4);
+        assert_eq!(got, b"abcd");
+        assert!(matches!(r, Err(OpenError::TooLarge(5))));
     }
 }
