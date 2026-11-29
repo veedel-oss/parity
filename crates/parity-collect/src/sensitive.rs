@@ -120,12 +120,20 @@ impl Sensitive {
     }
 }
 
-// Notes hard-linked regular files at and below `p`.
-fn note_tree(p: &[u8], linked: &mut HashSet<(u64, u64)>, budget: &mut usize) {
+// Whether `p` may be looked at, which costs one from `budget`.
+fn take_budget(p: &[u8], budget: &mut usize) -> bool {
     if *budget == 0 || p.len() > path::MAX_PATH {
-        return;
+        return false;
     }
     *budget -= 1;
+    true
+}
+
+// Notes hard-linked regular files at and below `p`.
+fn note_tree(p: &[u8], linked: &mut HashSet<(u64, u64)>, budget: &mut usize) {
+    if !take_budget(p, budget) {
+        return;
+    }
     let Ok((dir, name)) = fs::open_parent(p) else {
         return;
     };
@@ -154,6 +162,23 @@ fn note_tree(p: &[u8], linked: &mut HashSet<(u64, u64)>, budget: &mut usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn budget_per_path() {
+        let mut budget = 2;
+        assert!(take_budget(b"/a", &mut budget));
+        assert!(take_budget(b"/b", &mut budget));
+        assert!(!take_budget(b"/c", &mut budget));
+        assert_eq!(budget, 0);
+    }
+
+    #[test]
+    fn budget_up_to_the_longest_path() {
+        let mut budget = 5;
+        assert!(take_budget(&[b'/'; path::MAX_PATH], &mut budget));
+        assert!(!take_budget(&[b'/'; path::MAX_PATH + 1], &mut budget));
+        assert_eq!(budget, 4);
+    }
 
     #[test]
     fn builtin_patterns() {
