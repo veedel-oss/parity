@@ -738,6 +738,38 @@ fn walk_hashes_files_of_many_chunks() {
 }
 
 #[test]
+fn walk_hash_checks_the_session_every_256_chunks() {
+    // One check per entry, and one per 256 chunks of 64 KiB while hashing:
+    // the root and two files, of 255 and 256 chunks.
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = TempDir::new("closedchecks");
+    for (name, chunks) in [("a", 255), ("b", 256)] {
+        let f = std::fs::File::create(t.path(name)).unwrap();
+        f.set_len(chunks << 16).unwrap();
+    }
+    let counting = Config {
+        output_closed: || {
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        ..config()
+    };
+    let req = WalkRequest {
+        roots: vec![t.bytes("")],
+        hash: true,
+        max_hash_size: u64::MAX,
+        ..Default::default()
+    };
+    let (r, _, _) = session_in(
+        &counting,
+        Some(Hello::current()),
+        &[Request::Walk(req), Request::End],
+    );
+    assert!(r.is_ok());
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 4);
+}
+
+#[test]
 fn read_file_limits_and_errors() {
     let t = fixture("readlimits");
     assert_eq!(
