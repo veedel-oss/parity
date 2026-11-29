@@ -37,26 +37,30 @@ pub fn any_covers(patterns: &[Pattern], p: &[u8]) -> bool {
     patterns.iter().any(|pat| pat.covers(&comps))
 }
 
-// Matches `name` against `pat`, where `*` matches any run of bytes.
+// Matches `name` against `pat`, where `*` matches any run of bytes. The
+// part before the first `*` is a prefix, the part after the last a suffix,
+// and each part between is taken where it first appears in what is left.
 pub fn glob(pat: &[u8], name: &[u8]) -> bool {
-    let (mut p, mut n) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while n < name.len() {
-        if p < pat.len() && pat[p] == b'*' {
-            star = Some((p, n));
-            p += 1;
-        } else if p < pat.len() && pat[p] == name[n] {
-            p += 1;
-            n += 1;
-        } else if let Some((sp, sn)) = star {
-            // Back to the star, which then takes one more byte.
-            p = sp;
-            n = sn + 1;
-        } else {
-            return false;
-        }
+    let mut parts: Vec<&[u8]> = pat.split(|&b| b == b'*').collect();
+    let last = parts.pop().expect("split yields at least one part");
+    if parts.is_empty() {
+        return name == last;
     }
-    pat[p..].iter().all(|&b| b == b'*')
+    let Some(mut rest) = name.strip_prefix(parts[0]) else {
+        return false;
+    };
+    for part in &parts[1..] {
+        let Some(i) = find(rest, part) else {
+            return false;
+        };
+        rest = &rest[i + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+// Where `needle` first appears in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    (0..=hay.len().checked_sub(needle.len())?).find(|&i| hay[i..].starts_with(needle))
 }
 
 #[cfg(test)]
@@ -72,6 +76,27 @@ mod tests {
         assert!(!glob(b"a*b*c", b"aXXbYY"));
         assert!(glob(b"exact", b"exact"));
         assert!(!glob(b"exact", b"exactly"));
+        assert!(!glob(b"exact", b"exac"));
+        assert!(glob(b"*key", b"host_key"));
+        assert!(glob(b"key*", b"key_old"));
+        assert!(!glob(b"key*", b"old_key"));
+        assert!(glob(b"a**b", b"aXb"));
+        // The suffix cannot reuse bytes the prefix or a middle part took.
+        assert!(!glob(b"ab*ba", b"aba"));
+        assert!(!glob(b"a*bc*cd", b"abcd"));
+        assert!(glob(b"a*bc*cd", b"abccd"));
+        // A middle part is taken where it first appears.
+        assert!(glob(b"*x*y", b"axbxcy"));
+        assert!(!glob(b"*xy*z", b"xyx"));
+    }
+
+    #[test]
+    fn finding() {
+        assert_eq!(find(b"abcabc", b"bc"), Some(1));
+        assert_eq!(find(b"abc", b"abc"), Some(0));
+        assert_eq!(find(b"abc", b""), Some(0));
+        assert_eq!(find(b"ab", b"abc"), None);
+        assert_eq!(find(b"abc", b"x"), None);
     }
 
     fn covers(pattern: &str, p: &str) -> bool {
