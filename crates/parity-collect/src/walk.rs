@@ -134,21 +134,22 @@ impl Walker<'_, '_> {
         }
         match fs::open_parent(root) {
             Ok((dir, name)) => self.visit(&dir, &name, root.to_vec()),
-            // A missing root shows up as missing in the comparison.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
-                self.error(root, "a path component is a symlink or not a directory")
-            }
-            Err(e) => self.error(root, e),
+            Err(e) => match root_error(e) {
+                Some(m) => self.error(root, m),
+                None => Ok(()),
+            },
         }
     }
 
     fn visit(&mut self, dir: &OwnedFd, name: &CStr, p: Vec<u8>) -> io::Result<()> {
         let st = match sys::fstatat(dir.as_raw_fd(), name) {
             Ok(st) => st,
-            // Vanished since the directory was read.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return self.error(&p, e),
+            Err(e) => {
+                return match unless_vanished(e) {
+                    Some(e) => self.error(&p, e),
+                    None => Ok(()),
+                };
+            }
         };
         let e = self.entry(Some((dir, name)), p, &st);
         let is_dir = e.kind == FileKind::Directory;
@@ -157,8 +158,11 @@ impl Walker<'_, '_> {
         if is_dir {
             match sys::openat(dir.as_raw_fd(), name, sys::DIR_FLAGS) {
                 Ok(fd) => self.descend(&fd, &p)?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => self.error(&p, e)?,
+                Err(e) => {
+                    if let Some(e) = unless_vanished(e) {
+                        self.error(&p, e)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -229,6 +233,23 @@ impl Walker<'_, '_> {
     }
 }
 
+// `None` for a path that vanished since its directory was read.
+fn unless_vanished(e: io::Error) -> Option<io::Error> {
+    (e.kind() != io::ErrorKind::NotFound).then_some(e)
+}
+
+// The message for a root that cannot be reached, `None` for a missing root,
+// which shows up as missing in the comparison.
+fn root_error(e: io::Error) -> Option<String> {
+    let e = unless_vanished(e)?;
+    Some(match e.raw_os_error() {
+        Some(libc::ELOOP | libc::ENOTDIR) => {
+            "a path component is a symlink or not a directory".into()
+        }
+        _ => e.to_string(),
+    })
+}
+
 fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, closed: fn() -> bool) -> HashState {
     let name = name.to_owned();
     let (mut file, _) = match fs::open_regular_at(dir, &name, max) {
@@ -261,6 +282,26 @@ fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, closed: fn() -> bool) -> Hash
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vanished_paths_are_no_error() {
+        assert!(unless_vanished(io::Error::from(io::ErrorKind::NotFound)).is_none());
+        let e = unless_vanished(io::Error::from(io::ErrorKind::PermissionDenied)).unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn root_errors() {
+        let os = io::Error::from_raw_os_error;
+        assert_eq!(root_error(os(libc::ENOENT)), None);
+        let symlink = "a path component is a symlink or not a directory";
+        assert_eq!(root_error(os(libc::ELOOP)).unwrap(), symlink);
+        assert_eq!(root_error(os(libc::ENOTDIR)).unwrap(), symlink);
+        assert_eq!(
+            root_error(os(libc::EACCES)).unwrap(),
+            os(libc::EACCES).to_string()
+        );
+    }
 
     #[test]
     fn limits() {
