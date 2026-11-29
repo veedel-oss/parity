@@ -245,6 +245,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retry_returns_errors_other_than_eintr() {
+        let mut calls = 0;
+        let r = retry(|| {
+            calls += 1;
+            assert_eq!(calls, 1, "retried an error other than EINTR");
+            // SAFETY: errno is thread-local and always writable.
+            unsafe { *libc::__errno_location() = libc::EACCES };
+            -1
+        });
+        assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::EACCES));
+    }
+
+    #[test]
     fn pseudo_fs_types() {
         // The kernel's magic numbers (linux/magic.h), as libc names them.
         for t in [
