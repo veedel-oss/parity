@@ -122,7 +122,7 @@ impl Sensitive {
 
 // Whether `p` may be looked at, which costs one from `budget`.
 fn take_budget(p: &[u8], budget: &mut usize) -> bool {
-    if *budget == 0 || p.len() > path::MAX_PATH {
+    if *budget == 0 || path::too_long(p) {
         return false;
     }
     *budget -= 1;

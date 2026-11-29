@@ -174,7 +174,7 @@ impl Walker<'_, '_> {
             if self.excluded(&child) {
                 continue;
             }
-            if child.len() > path::MAX_PATH {
+            if path::too_long(&child) {
                 self.error(&child, "path too long")?;
                 continue;
             }

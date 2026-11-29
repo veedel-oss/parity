@@ -2,11 +2,15 @@
 
 pub const MAX_PATH: usize = 4096;
 
+pub fn too_long(p: &[u8]) -> bool {
+    p.len() > MAX_PATH
+}
+
 // Accepts only absolute, normalised paths: no empty, `.` or `..`
 // components, no trailing slash (except for `/` itself), no NUL bytes.
 pub fn validate(p: &[u8]) -> Result<(), String> {
     let show = String::from_utf8_lossy(p);
-    if p.len() > MAX_PATH {
+    if too_long(p) {
         return Err(format!("path too long: {show}"));
     }
     if p.first() != Some(&b'/') {
@@ -50,8 +54,10 @@ mod tests {
         let mut p = vec![b'a'; MAX_PATH];
         p[0] = b'/';
         assert!(validate(&p).is_ok());
+        assert!(!too_long(&p));
         p.push(b'a');
         assert!(validate(&p).is_err());
+        assert!(too_long(&p));
     }
 
     #[test]
