@@ -1,5 +1,7 @@
 //! Protocol shared by collect mode and the CLI side: `docs/protocol.md`.
 
+#![forbid(unsafe_code)]
+
 pub mod codec;
 mod frame;
 mod message;

@@ -1,6 +1,8 @@
 //! CLI side: SSH, privilege escalation, comparison and reports, without
 //! special privileges. The command line: `docs/architecture.md`, Command line.
 
+#![forbid(unsafe_code)]
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;

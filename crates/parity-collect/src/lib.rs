@@ -1,6 +1,14 @@
 //! Collect mode: runs as root on the target, reads requests from stdin,
 //! answers on stdout, logs to stderr and exits. Read-only (AGENTS.md).
 
+// docs/maintaining.md, Lints.
+#![deny(
+    clippy::exit,
+    clippy::multiple_unsafe_ops_per_block,
+    clippy::print_stdout,
+    clippy::unwrap_used
+)]
+
 use std::ffi::OsString;
 use std::io::{BufReader, BufWriter};
 use std::os::fd::{AsFd, OwnedFd};

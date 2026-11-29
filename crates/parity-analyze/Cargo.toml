@@ -24,3 +24,6 @@ rand = { version = "0.10", default-features = false, features = ["std_rng", "sys
 [dev-dependencies]
 # For #[cfg_attr(test, mutants::skip)]: docs/maintaining.md, Mutation testing.
 mutants = "0.0.4"
+
+[lints]
+workspace = true

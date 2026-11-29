@@ -1,6 +1,8 @@
 //! Hands `collect` and `hold` to collect mode before any argument parsing, so
 //! no CLI code runs as root.
 
+#![forbid(unsafe_code)]
+
 use std::ffi::OsString;
 use std::process::exit;
 

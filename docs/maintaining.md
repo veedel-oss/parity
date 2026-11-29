@@ -65,6 +65,21 @@ The maintainer publishes the draft. The provenance can be checked with `gh attes
 
 `packaging/deb/copyright`, in Debian's machine-readable format, names everything linked into the static binary with its copyright holders and license: Parity (AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have), every crate from crates.io, the Rust standard library, LLVM's libunwind and musl. CI checks that it lists exactly the crates of `cargo tree -p parity --target x86_64-unknown-linux-musl -e normal,no-proc-macro`.
 
+## Lints
+
+CI runs clippy with `-D warnings`, so every warning fails. The lints are set in `[workspace.lints]` of `Cargo.toml` and apply to every crate:
+
+- clippy's pedantic group, except the lints for API documentation and `#[must_use]`: nothing outside the workspace uses these crates.
+- rustc lints for unreachable `pub`, missing `Debug`, trivial casts, unused qualifications and lifetimes, and an `unsafe` operation in an `unsafe fn` outside an `unsafe` block.
+- `todo!`, `unimplemented!` and `dbg!`, an `unsafe` block without a `// SAFETY:` comment, and `#[allow]`: an exception is `#[expect(lint, reason = "...")]`, which fails once it is no longer needed.
+
+The crate roots add their own:
+
+- parity-analyze, parity-proto and the binary forbid unsafe code, so all of it is in parity-collect.
+- parity-collect denies `unwrap`, `std::process::exit` and printing to stdout, which carries the protocol, and allows only one unsafe operation per `unsafe` block, each with its own reason: a panic or an early exit as root ends the session without an answer. `expect` stays allowed, with a message that names the invariant. `clippy.toml` allows `unwrap` in tests.
+
+A cast that can lose information is a conversion with `try_from` instead. Clippy runs for the build machine's target in CI; the lints also pass for the musl target, where some libc types differ.
+
 ## Tools
 
 The cargo tools that `make` runs, cargo-deny and cargo-mutants, are pinned to exact versions in `tests/tools/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make` installs each into `target/tools` on first use with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. CI caches `target/tools`.
