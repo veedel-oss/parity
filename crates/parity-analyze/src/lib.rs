@@ -16,6 +16,7 @@ pub mod packages;
 pub mod report;
 pub mod ssh;
 
+use client::Client;
 use error::{Error, Result};
 use files::FileOptions;
 use report::{EXIT_ERROR, Report};

@@ -9,9 +9,8 @@ use parity_proto::{
 };
 use serde::Serialize;
 
-use crate::client::{FileResult, WalkItem};
+use crate::client::{Client, FileResult, WalkItem};
 use crate::error::{Error, Result};
-use crate::ssh::Connection;
 
 #[derive(Debug, Clone)]
 pub struct FileOptions {
@@ -400,7 +399,7 @@ impl Iterator for Stream {
 
 // Walks both targets in parallel and compares, then fetches the contents of
 // differing text files.
-pub fn compare(conns: [&mut Connection; 2], opts: &FileOptions) -> Result<FileReport> {
+pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Result<FileReport> {
     let req = WalkRequest {
         roots: opts.roots.clone(),
         excludes: opts.excludes.clone(),
@@ -409,12 +408,12 @@ pub fn compare(conns: [&mut Connection; 2], opts: &FileOptions) -> Result<FileRe
         sensitive: opts.sensitive.clone(),
         batch_size: 0,
     };
-    let targets = [conns[0].target.clone(), conns[1].target.clone()];
+    let targets = [conns[0].target().to_string(), conns[1].target().to_string()];
     let [ca, cb] = conns;
     let mut merged = std::thread::scope(|s| -> Result<Merged> {
         let mut streams = Vec::new();
         let mut handles = Vec::new();
-        for (c, t) in [ca as &mut Connection, cb].into_iter().zip(&targets) {
+        for (c, t) in [&mut *ca, &mut *cb].into_iter().zip(&targets) {
             let (tx, rx) = sync_channel(16);
             let req = req.clone();
             handles.push(s.spawn(move || {
@@ -445,9 +444,9 @@ pub fn compare(conns: [&mut Connection; 2], opts: &FileOptions) -> Result<FileRe
     Ok(merged.report)
 }
 
-fn fetch_contents(
+fn fetch_contents<C: Client + Send>(
     m: &mut Merged,
-    conns: [&mut Connection; 2],
+    conns: [&mut C; 2],
     opts: &FileOptions,
     targets: &[String; 2],
 ) -> Result<()> {
@@ -458,7 +457,7 @@ fn fetch_contents(
             .iter()
             .map(|&i| m.report.differences[i].raw_path.clone())
             .collect();
-        let fetch = |c: &mut Connection| -> Result<Vec<FileResult>> {
+        let fetch = |c: &mut C| -> Result<Vec<FileResult>> {
             paths
                 .iter()
                 .map(|p| {
@@ -796,5 +795,63 @@ mod tests {
         assert_eq!(m.report.differences[0].content, Some(Content::Sensitive));
         let m = run(vec![big], vec![f("/etc/a")], &opts());
         assert_eq!(m.report.differences[0].content, Some(Content::TooLarge));
+    }
+
+    #[test]
+    fn compare_fetches_differing_contents() {
+        use parity_proto::{Request, Response};
+
+        use crate::client::fake::FakeConnection;
+
+        // Each side has its own hashes and contents of /etc/a and /etc/s.
+        let side = |target: &str, hash: u8, text: &'static str, walk_error: bool| {
+            FakeConnection::new(target, move |r| match r {
+                Request::Walk(_) => {
+                    let mut a = f("/etc/a");
+                    a.hash = HashState::Xxh3([hash; 16]);
+                    let mut s = f("/etc/s");
+                    s.hash = HashState::Xxh3([hash; 16]);
+                    let mut v = vec![Response::Entries(vec![d("/etc"), a, s])];
+                    if walk_error {
+                        v.push(Response::WalkError {
+                            path: b"/etc/x".to_vec(),
+                            message: "denied".into(),
+                        });
+                    }
+                    v.push(Response::WalkEnd);
+                    v
+                }
+                Request::ReadFile(r) if r.path == b"/etc/a" => {
+                    vec![Response::Chunk(text.into()), Response::ChunkEnd]
+                }
+                Request::ReadFile(r) if r.path == b"/etc/s" => vec![Response::Error {
+                    kind: ErrorKind::Sensitive,
+                    message: "sensitive".into(),
+                }],
+                other => panic!("unexpected request {other:?}"),
+            })
+        };
+        let (mut a, mut b) = (side("a", 1, "one\n", true), side("b", 2, "two\n", false));
+        let r = compare([&mut a, &mut b], &opts()).unwrap();
+
+        let contents: Vec<_> = r
+            .differences
+            .iter()
+            .map(|d| (d.path.as_str(), d.content.as_ref()))
+            .collect();
+        let diff = "--- a:/etc/a\n+++ b:/etc/a\n@@ -1 +1 @@\n-one\n+two\n".to_string();
+        assert_eq!(
+            contents,
+            [
+                ("/etc/a", Some(&Content::Diff { diff })),
+                ("/etc/s", Some(&Content::Sensitive)),
+            ]
+        );
+        let errors: Vec<_> = r
+            .errors
+            .iter()
+            .map(|e| (e.target.as_str(), e.path.as_str(), e.message.as_str()))
+            .collect();
+        assert_eq!(errors, [("a", "/etc/x", "denied")]);
     }
 }

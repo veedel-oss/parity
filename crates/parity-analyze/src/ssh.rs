@@ -13,6 +13,7 @@ use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
 
+use crate::client::Transport;
 use crate::error::{Error, Result, bail};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,10 +184,17 @@ impl Drop for ControlPath {
     }
 }
 
+fn system_rng() -> Result<StdRng> {
+    StdRng::try_from_rng(&mut SysRng)
+        .map_err(|e| Error(format!("cannot get random numbers from the system: {e}")))
+}
+
+pub fn random_nonce() -> Result<u64> {
+    Ok(system_rng()?.random())
+}
+
 pub fn random_token(n: usize) -> Result<String> {
-    let rng = StdRng::try_from_rng(&mut SysRng)
-        .map_err(|e| Error(format!("cannot get random numbers from the system: {e}")))?;
-    Ok(rng
+    Ok(system_rng()?
         .sample_iter(Alphanumeric)
         .take(n)
         .map(char::from)
@@ -455,21 +463,6 @@ impl Connection {
         Ok(())
     }
 
-    // Not unit tested: talks to a real ssh process, e2e tests.
-    #[cfg_attr(test, mutants::skip)]
-    pub fn send(&mut self, r: &Request) -> Result<()> {
-        self.write(&r.encode())
-    }
-
-    pub fn recv(&mut self) -> Result<Response> {
-        match read_frame(&mut self.stdout, MAX_FRAME) {
-            Ok(Some(f)) => Response::decode(&f)
-                .map_err(|e| Error(format!("invalid answer from {}: {e}", self.target))),
-            Ok(None) | Err(parity_proto::Error::Truncated) => Err(self.ended_early()),
-            Err(e) => bail!("cannot read from {}: {e}", self.target),
-        }
-    }
-
     // Ends the session cleanly and waits for ssh to exit.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
@@ -486,6 +479,27 @@ impl Connection {
         let _ = self.child.wait();
         self.stderr.finish();
         Ok(())
+    }
+}
+
+// Not unit tested: talks to a real ssh process, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+impl Transport for Connection {
+    fn target(&self) -> &str {
+        &self.target
+    }
+
+    fn send(&mut self, r: &Request) -> Result<()> {
+        self.write(&r.encode())
+    }
+
+    fn recv(&mut self) -> Result<Response> {
+        match read_frame(&mut self.stdout, MAX_FRAME) {
+            Ok(Some(f)) => Response::decode(&f)
+                .map_err(|e| Error(format!("invalid answer from {}: {e}", self.target))),
+            Ok(None) | Err(parity_proto::Error::Truncated) => Err(self.ended_early()),
+            Err(e) => bail!("cannot read from {}: {e}", self.target),
+        }
     }
 }
 
@@ -644,6 +658,11 @@ mod tests {
         assert_eq!(t.len(), 32);
         assert!(t.bytes().all(|b| b.is_ascii_alphanumeric()));
         assert!(parity_collect_nonce_rules(&t));
+    }
+
+    #[test]
+    fn nonces_differ() {
+        assert_ne!(random_nonce().unwrap(), random_nonce().unwrap());
     }
 
     // Same rule as collect mode (16 to 64 alphanumeric characters).
