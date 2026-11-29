@@ -23,6 +23,7 @@ One binary, `parity`, with the CLI commands `compare`, `packages`, `ping` and `c
 - `crates/parity-collect`: collect mode, runs as root on the target
 - `crates/parity-analyze`: CLI side: SSH, escalation, comparison, reports
 - `crates/parity-proto`: shared protocol types
+- `fuzz/`: the fuzz targets, a workspace of their own, never part of the binary (`docs/maintaining.md`, Fuzzing)
 
 `parity-collect` and `parity-analyze` never depend on each other. The binary hands over to `parity-collect` before any other argument parsing, so no CLI code runs as root.
 

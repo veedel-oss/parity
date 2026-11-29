@@ -1,0 +1,123 @@
+# Mutation testing and fuzzing, once a week: docs/maintaining.md, Mutation
+# testing and Fuzzing.
+name: weekly
+
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants:
+    name: cargo-mutants
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        # The toolchain of rust-toolchain.toml for cargo-mutants itself, and
+        # the current nightly for the builds and tests it runs.
+        run: |
+          rustup toolchain install
+          rustup toolchain install nightly --profile minimal
+      - name: Cache cargo-mutants
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tools
+          key: cargo-mutants-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
+      - name: Install cargo-mutants
+        # The version pinned in tests/tools/Cargo.toml.
+        run: |
+          version=$(sed -n 's/^cargo-mutants = "=\([0-9.]*\)"$/\1/p' tests/tools/Cargo.toml)
+          root="target/tools/cargo-mutants-$version"
+          if [ ! -x "$root/bin/cargo-mutants" ]; then
+            cargo install --locked --quiet --root "$root" "cargo-mutants@$version"
+          fi
+          echo "$PWD/$root/bin" >> "$GITHUB_PATH"
+      - name: cargo mutants
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: cargo-mutants mutants --workspace --jobs "$(nproc)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants.out
+          path: target/mutants.out
+          if-no-files-found: ignore
+
+  fuzz:
+    name: cargo-fuzz
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      # To download the corpus of the last run.
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        # The toolchain of rust-toolchain.toml for cargo-fuzz itself, and the
+        # current nightly for the fuzz targets, which libFuzzer needs.
+        run: |
+          rustup toolchain install
+          rustup toolchain install nightly --profile minimal
+      - name: Cache cargo-fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tools
+          key: cargo-fuzz-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
+      - name: Install cargo-fuzz
+        # The version pinned in tests/tools/Cargo.toml.
+        run: |
+          version=$(sed -n 's/^cargo-fuzz = "=\([0-9.]*\)"$/\1/p' tests/tools/Cargo.toml)
+          root="target/tools/cargo-fuzz-$version"
+          if [ ! -x "$root/bin/cargo-fuzz" ]; then
+            cargo install --locked --quiet --root "$root" "cargo-fuzz@$version"
+          fi
+          echo "$PWD/$root/bin" >> "$GITHUB_PATH"
+      - name: Download the corpus
+        # Of the last run, so each run starts where the last one stopped. An
+        # artifact, as a cache unused for 7 days expires.
+        id: corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=fuzz-corpus" \
+            --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+          if [ -n "$run" ]; then
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name fuzz-corpus --dir fuzz/corpus
+          fi
+      - name: cargo fuzz
+        # Five minutes per target; a failing target does not stop the others.
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: |
+          targets=$(cargo fuzz list)
+          failed=
+          for t in $targets; do
+            cargo fuzz run "$t" -- -max_total_time=300 || failed="$failed $t"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::These fuzz targets failed:$failed"
+            exit 1
+          fi
+      - name: Upload the corpus
+        # Only on top of the last one, so a failed download does not replace it.
+        if: always() && steps.corpus.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus
+          path: fuzz/corpus
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore

@@ -12,6 +12,7 @@ path = "lib.rs"
 [dependencies]
 # Always an exact version: make refuses anything else.
 cargo-deny = "=0.22.2"
+cargo-fuzz = "=0.13.2"
 cargo-mutants = "=27.1.0"
 
 # A workspace of its own, not a member of the one at the root.

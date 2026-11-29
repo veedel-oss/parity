@@ -3,4 +3,7 @@
 # The tests of other crates cover much of a crate, for example the session
 # tests of parity-collect cover parity-proto.
 test_workspace = true
+# Not into the build directories: what git ignores, such as the build output
+# and corpus of fuzz/.
+gitignore = true
 output = "target"

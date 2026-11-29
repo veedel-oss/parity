@@ -4,7 +4,10 @@ Toolchain, builds, releases and the settings on GitHub, for the maintainer. How 
 
 ## Toolchain
 
-`rust-toolchain.toml` pins one Rust version, with rustfmt, clippy and the musl target, for every build: CI, the e2e tests, releases and local development. It is the only supported Rust version. It changes only with a commit, and Dependabot proposes updates after a 7-day wait. So the release binary is built with the toolchain the e2e tests ran with.
+`rust-toolchain.toml` pins one Rust version, with rustfmt, clippy and the musl target, for every build: CI, the e2e tests, releases and local development. It is the only supported Rust version.
+It changes only with a commit, and Dependabot proposes updates after a 7-day wait. So the release binary is built with the toolchain the e2e tests ran with.
+
+Only mutation testing and the fuzz targets use the current nightly. 
 
 ## Static release build
 
@@ -82,7 +85,7 @@ A cast that can lose information is a conversion with `try_from` instead. Clippy
 
 ## Tools
 
-The cargo tools that `make` runs, cargo-deny and cargo-mutants, are pinned to exact versions in `tests/tools/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make` installs each into `target/tools` on first use with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. CI caches `target/tools`.
+The cargo tools that `make` runs, cargo-deny, cargo-fuzz and cargo-mutants, are pinned to exact versions in `tests/tools/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make` installs each into `target/tools` on first use with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. CI caches `target/tools`.
 
 ## Dependencies
 
@@ -90,11 +93,19 @@ The cargo tools that `make` runs, cargo-deny and cargo-mutants, are pinned to ex
 
 ## Mutation testing
 
-`make mutants` runs [cargo-mutants](https://mutants.rs) over the workspace. It changes the code in small ways, one change at a time, and runs all tests for each. A change that no test notices, a missed mutant, is a gap in the tests. The settings are in `.cargo/mutants.toml`, the report goes to `target/mutants.out`.
+`make mutants` runs [cargo-mutants](https://mutants.rs) over the workspace. It changes the code in small ways, one change at a time, and runs all tests for each. A change that no test notices, a missed mutant, is a gap in the tests. It builds and tests with the current nightly, as fuzzing does: `RUSTUP_TOOLCHAIN=nightly` selects it over `rust-toolchain.toml`. The settings are in `.cargo/mutants.toml`, the report goes to `target/mutants.out`.
 
-`.github/workflows/mutants.yml` runs it every Monday and keeps the report as an artifact. A full run takes too long for every pull request.
+`.github/workflows/weekly.yml` runs it every Monday and keeps the report as an artifact. A full run takes too long for every pull request. A new nightly can make the run fail without a change in the repository.
 
 A function that only the e2e tests can exercise is marked `#[cfg_attr(test, mutants::skip)]`, with the reason in a comment above it. The attribute exists only in test builds, so `mutants` is a dev-dependency and not part of the binary.
+
+## Fuzzing
+
+`fuzz/` holds [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets for what Parity reads from the other side: the requests, responses, hellos and frames of `docs/protocol.md`, and on the CLI side the holder's line and the dpkg database. A decoded message must encode back to the same message; the other targets must not panic. `fuzz/` is a workspace of its own with its own `Cargo.lock`, so no other build compiles libFuzzer, `make deny` does not check it, and it is never part of a release. Dependabot proposes updates to `fuzz/Cargo.lock` with the same waits as for the workspace. `make lint` and CI check the formatting of the fuzz targets, but run no clippy on them.
+
+libFuzzer needs a nightly compiler, so fuzzing uses the current nightly, selected with `RUSTUP_TOOLCHAIN=nightly` as for mutation testing. `make fuzz` and `make mutants` install or update it first; offline, they use the installed one.
+
+`make fuzz` runs each target for `FUZZ_TIME` seconds. `.github/workflows/weekly.yml` runs each for five minutes every Monday. It keeps the corpus as an artifact, which the next run starts from, and any crash input as an artifact; GitHub keeps artifacts for 90 days. A new nightly can make the run fail without a change in the repository. A crash input is saved in `fuzz/artifacts/<target>/`; `RUSTUP_TOOLCHAIN=nightly target/tools/cargo-fuzz-<version>/bin/cargo-fuzz fuzz run <target> <file>` runs it again.
 
 ## Settings on GitHub
 

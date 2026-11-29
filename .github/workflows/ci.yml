@@ -61,7 +61,10 @@ jobs:
         # The version, components and targets from rust-toolchain.toml.
         run: rustup toolchain install
       - name: cargo fmt
-        run: cargo fmt --all --check
+        # fuzz/ is a workspace of its own.
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path fuzz/Cargo.toml --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: check crate boundaries

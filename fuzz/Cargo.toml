@@ -1,0 +1,59 @@
+# Fuzz targets for cargo-fuzz, a workspace of their own and never part of a
+# build or release: docs/maintaining.md, Fuzzing.
+[package]
+name = "parity-fuzz"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+parity-analyze = { path = "../crates/parity-analyze" }
+parity-proto = { path = "../crates/parity-proto" }
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "response"
+path = "fuzz_targets/response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hello"
+path = "fuzz_targets/hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hold_line"
+path = "fuzz_targets/hold_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dpkg_database"
+path = "fuzz_targets/dpkg_database.rs"
+test = false
+doc = false
+bench = false

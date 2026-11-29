@@ -26,9 +26,12 @@ install = @[[ -n "$(call tool_version,$(1))" ]] || \
 	[[ -x $(call tool,$(1)) ]] || cargo install --locked --quiet \
 		--root target/tools/$(1)-$(call tool_version,$(1)) $(1)@$(call tool_version,$(1))
 JOBS ?= 4
+FUZZ_TIME ?= 60
+# Installs or updates the nightly; offline, the installed one stays.
+nightly = rustup toolchain install nightly --profile minimal || rustup run nightly rustc --version
 
 .PHONY: help fmt lint lint-rust lint-shell lint-python lint-docker lint-deps deny \
-	build test static build-deb e2e mutants check clean
+	build test static build-deb e2e mutants fuzz check clean
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z0-9-]+:.*## / { printf "  %-12s %s\n", $$1, $$2 }' \
@@ -36,12 +39,14 @@ help: ## List the targets
 
 fmt: ## Format the Rust and Python code
 	cargo fmt --all
+	cargo fmt --manifest-path fuzz/Cargo.toml
 	$(call each,*.py) ruff format
 
 lint: lint-rust lint-shell lint-python lint-docker lint-deps deny ## Run all lint checks
 
 lint-rust: ## Check the Rust formatting, run clippy
 	cargo fmt --all --check
+	cargo fmt --manifest-path fuzz/Cargo.toml --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 
 lint-shell: ## Run shellcheck on every *.sh file
@@ -111,9 +116,25 @@ deny: ## Check the dependencies for advisories, licenses, duplicates and sources
 	$(call install,cargo-deny)
 	$(call tool,cargo-deny) --locked check
 
+# With the current nightly, as fuzz.
 mutants: ## Run mutation testing over the workspace (make mutants JOBS=8)
 	$(call install,cargo-mutants)
-	$(call tool,cargo-mutants) mutants --workspace --jobs $(JOBS)
+	$(nightly)
+	RUSTUP_TOOLCHAIN=nightly $(call tool,cargo-mutants) mutants --workspace --jobs $(JOBS)
+
+# libFuzzer needs a nightly.
+fuzz: ## Run each fuzz target for FUZZ_TIME seconds (make fuzz FUZZ_TIME=600)
+	$(call install,cargo-fuzz)
+	$(nightly)
+	@targets=$$($(call tool,cargo-fuzz) fuzz list); failed=; \
+	for t in $$targets; do \
+		RUSTUP_TOOLCHAIN=nightly $(call tool,cargo-fuzz) fuzz run "$$t" \
+			-- -max_total_time=$(FUZZ_TIME) || failed="$$failed $$t"; \
+	done; \
+	if [[ -n "$$failed" ]]; then \
+		echo "error: these fuzz targets failed:$$failed" >&2; \
+		exit 1; \
+	fi
 
 # Prerequisites inherit the variable.
 check: export CARGO_BUILD_WARNINGS := deny
