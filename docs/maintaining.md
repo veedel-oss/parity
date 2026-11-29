@@ -65,11 +65,19 @@ The maintainer publishes the draft. The provenance can be checked with `gh attes
 
 `packaging/deb/copyright`, in Debian's machine-readable format, names everything linked into the static binary with its copyright holders and license: Parity (AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have), every crate from crates.io, the Rust standard library, LLVM's libunwind and musl. CI checks that it lists exactly the crates of `cargo tree -p parity --target x86_64-unknown-linux-musl -e normal,no-proc-macro`.
 
+## Tools
+
+The cargo tools that `make` runs, cargo-deny and cargo-mutants, are pinned to exact versions in `tests/tools/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make` installs each into `target/tools` on first use with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. CI caches `target/tools`.
+
+## Dependencies
+
+`make deny` runs [cargo-deny](https://embarkstudios.github.io/cargo-deny/) with `deny.toml`, in CI on every push and pull request. It fails on a RustSec advisory, including unmaintained crates, on a yanked release, on a license not compatible with AGPL-3.0-or-later, on two versions of one crate, and on a crate from anywhere but crates.io. It checks the dependencies of the musl target and of the build machine. A new advisory can make CI fail without a change in the repository.
+
 ## Mutation testing
 
 `make mutants` runs [cargo-mutants](https://mutants.rs) over the workspace. It changes the code in small ways, one change at a time, and runs all tests for each. A change that no test notices, a missed mutant, is a gap in the tests. The settings are in `.cargo/mutants.toml`, the report goes to `target/mutants.out`.
 
-The version is pinned in `tests/mutants/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make mutants` installs that version into `target/tools` with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. `.github/workflows/mutants.yml` runs it every Monday and keeps the report as an artifact. A full run takes too long for every pull request.
+`.github/workflows/mutants.yml` runs it every Monday and keeps the report as an artifact. A full run takes too long for every pull request.
 
 A function that only the e2e tests can exercise is marked `#[cfg_attr(test, mutants::skip)]`, with the reason in a comment above it. The attribute exists only in test builds, so `mutants` is a dev-dependency and not part of the binary.
 

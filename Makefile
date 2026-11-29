@@ -17,11 +17,17 @@ each = git ls-files -z --cached --others --exclude-standard '$(1)' | xargs -0 -r
 
 DOCKERFILES := :(glob)**/Dockerfile
 
-MUTANTS_VERSION = $(shell sed -n 's/^cargo-mutants = "=\([0-9.]*\)"$$/\1/p' tests/mutants/Cargo.toml)
-MUTANTS_ROOT = target/tools/cargo-mutants-$(MUTANTS_VERSION)
+# Cargo tools in the version pinned in tests/tools/Cargo.toml, installed into
+# target/tools: $(call install,NAME) as a recipe line, then $(call tool,NAME).
+tool_version = $(shell sed -n 's/^$(1) = "=\([0-9.]*\)"$$/\1/p' tests/tools/Cargo.toml)
+tool = target/tools/$(1)-$(call tool_version,$(1))/bin/$(1)
+install = @[[ -n "$(call tool_version,$(1))" ]] || \
+		{ echo "error: tests/tools/Cargo.toml must pin $(1) to an exact version" >&2; exit 1; }; \
+	[[ -x $(call tool,$(1)) ]] || cargo install --locked --quiet \
+		--root target/tools/$(1)-$(call tool_version,$(1)) $(1)@$(call tool_version,$(1))
 JOBS ?= 4
 
-.PHONY: help fmt lint lint-rust lint-shell lint-python lint-docker lint-deps \
+.PHONY: help fmt lint lint-rust lint-shell lint-python lint-docker lint-deps deny \
 	build test static build-deb e2e mutants check clean
 
 help: ## List the targets
@@ -32,7 +38,7 @@ fmt: ## Format the Rust and Python code
 	cargo fmt --all
 	$(call each,*.py) ruff format
 
-lint: lint-rust lint-shell lint-python lint-docker lint-deps ## Run all lint checks
+lint: lint-rust lint-shell lint-python lint-docker lint-deps deny ## Run all lint checks
 
 lint-rust: ## Check the Rust formatting, run clippy
 	cargo fmt --all --check
@@ -101,13 +107,13 @@ build-deb: static ## Build the Debian package in target/, with dpkg-deb from doc
 e2e: ## Run the e2e tests on VMs with OS (make e2e OS=debian-10)
 	tests/e2e/run.sh $(OS)
 
-# The cargo-mutants pinned in tests/mutants/Cargo.toml, installed into
-# target/tools.
+deny: ## Check the dependencies for advisories, licenses, duplicates and sources
+	$(call install,cargo-deny)
+	$(call tool,cargo-deny) --locked check
+
 mutants: ## Run mutation testing over the workspace (make mutants JOBS=8)
-	@[[ -n "$(MUTANTS_VERSION)" ]] || { echo "error: tests/mutants/Cargo.toml must pin cargo-mutants to an exact version" >&2; exit 1; }
-	[[ -x $(MUTANTS_ROOT)/bin/cargo-mutants ]] || \
-		cargo install --locked --quiet --root $(MUTANTS_ROOT) cargo-mutants@$(MUTANTS_VERSION)
-	$(MUTANTS_ROOT)/bin/cargo-mutants mutants --workspace --jobs $(JOBS)
+	$(call install,cargo-mutants)
+	$(call tool,cargo-mutants) mutants --workspace --jobs $(JOBS)
 
 # Prerequisites inherit the variable.
 check: export CARGO_BUILD_WARNINGS := deny

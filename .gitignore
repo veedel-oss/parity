@@ -1,5 +1,5 @@
 /target
-# tests/mutants/Cargo.toml only pins cargo-mutants.
-/tests/mutants/Cargo.lock
+# tests/tools/Cargo.toml only pins tools.
+/tests/tools/Cargo.lock
 # python
 .ruff_cache

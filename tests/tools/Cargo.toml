@@ -1,5 +1,5 @@
-# Never built. Pins cargo-mutants for make mutants and the weekly workflow,
-# where Dependabot updates it: docs/maintaining.md, Mutation testing.
+# Never built. Pins the cargo tools that make installs into target/tools, so
+# that Dependabot updates them: docs/maintaining.md, Tools.
 [package]
 name = "parity-tools"
 version = "0.0.0"
@@ -10,7 +10,8 @@ publish = false
 path = "lib.rs"
 
 [dependencies]
-# Always an exact version: make mutants refuses anything else.
+# Always an exact version: make refuses anything else.
+cargo-deny = "=0.22.2"
 cargo-mutants = "=27.1.0"
 
 # A workspace of its own, not a member of the one at the root.
