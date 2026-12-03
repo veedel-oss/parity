@@ -115,6 +115,12 @@ if [[ ${side} == b ]]; then
     printf 'MODE=custom\n' >/etc/default/parity-scenario-conf
 fi
 
+# Removed on one side, which keeps its conffile: state config-files (rc).
+install_package parity-scenario-rc 1.0 /etc/default/parity-scenario-rc 'KEPT=yes'
+if [[ ${side} == b ]]; then
+    dpkg --remove parity-scenario-rc >/dev/null
+fi
+
 # Changes in /etc.
 if [[ ${side} == b ]]; then
     printf 'ENABLED=yes\nINTERVAL=60\n' >/etc/default/parity-scenario

@@ -38,6 +38,26 @@
             "state": "installed"
           }
         }
+      },
+      {
+        "name": "parity-scenario-rc",
+        "arch": "all",
+        "a": {
+          "version": "1.0",
+          "status": {
+            "want": "install",
+            "flag": "ok",
+            "state": "installed"
+          }
+        },
+        "b": {
+          "version": "1.0",
+          "status": {
+            "want": "deinstall",
+            "flag": "ok",
+            "state": "config-files"
+          }
+        }
       }
     ]
   },
