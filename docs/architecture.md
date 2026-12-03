@@ -158,7 +158,7 @@ An error for a single path, for example while hashing, is listed and makes the e
 
 Reports and messages name a target without its user name (see [decisions.md](decisions.md#output-name-and-distribution)).
 
-The report for people is grouped by directory. `--format json` is for scripts.
+The report for people is grouped by directory: the entries of a directory, then its subdirectories, each under one heading. `--format json` is for scripts, with the entries in the order of the walk.
 
 Paths from a target, and the names, versions, architectures and status words of its packages, are quoted as git quotes paths, in the report for people, in JSON and in messages. A path stays as it is unless it contains a control character, `"`, `\`, bytes that are not UTF-8, or a mark that changes the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), or a name in it starts or ends with a space. Then it is put in double quotes, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"` and `\\`, and octal `\NNN` for each byte of any other such character. Other UTF-8 is shown as it is, as with git's `core.quotePath=false`. The text report quotes the directory and the name it shows separately. Lines of content diffs and the stderr lines of collect mode are shown as they are, as `diff` shows content.
 

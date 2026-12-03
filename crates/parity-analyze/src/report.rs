@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::files::{Content, FileReport, Presence, show};
+use crate::files::{Content, FileReport, Presence, path_cmp, show};
 use crate::packages::{Package, PackageDiff};
 
 #[derive(Debug, Serialize)]
@@ -195,8 +195,11 @@ fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
         .map(|d| d.kind.len())
         .max()
         .unwrap_or(0);
+    // Grouped by directory, so that each heading appears once.
+    let mut sorted: Vec<_> = f.differences.iter().collect();
+    sorted.sort_by(|x, y| path_cmp(split(&x.raw_path).0, split(&y.raw_path).0));
     let mut dir = None;
-    for d in &f.differences {
+    for d in sorted {
         let (p, name) = split(&d.raw_path);
         if dir != Some(p) {
             let _ = writeln!(out, "{}", show(p));
@@ -458,6 +461,33 @@ Result: differences found
         assert_eq!(split(b"/etc"), (&b"/"[..], &b"etc"[..]));
         assert_eq!(split(b"/etc/a/b"), (&b"/etc/a"[..], &b"b"[..]));
         assert_eq!(split(b"rel"), (&b"rel"[..], &b"rel"[..]));
+    }
+
+    #[test]
+    fn text_shows_each_directory_once() {
+        let r = Report::new(
+            t(),
+            None,
+            Some(files(
+                vec![
+                    diff("/etc/a"),
+                    diff("/etc/a/x"),
+                    diff("/etc/b"),
+                    diff("/etc-x/c"),
+                ],
+                vec![],
+            )),
+            vec![],
+        );
+        let s = r.text();
+        let headings: Vec<&str> = s.lines().filter(|l| l.starts_with('/')).collect();
+        assert_eq!(headings, ["/etc", "/etc/a", "/etc-x"], "{s}");
+        let names: Vec<&str> = s
+            .lines()
+            .filter(|l| l.starts_with("  changed"))
+            .filter_map(|l| l.split_whitespace().last())
+            .collect();
+        assert_eq!(names, ["a", "b", "x", "c"], "{s}");
     }
 
     #[test]

@@ -31,14 +31,6 @@ Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_k
       +MODE=custom
 /etc/ssl/private
   only on vm2  file         scenario.key
-/scenario/app
-  changed      file         app.conf
-      content: bfb1ccbe9628 -> 7f70cf1a0cc5
-      --- vm1:/scenario/app/app.conf
-      +++ vm2:/scenario/app/app.conf
-      @@ -1 +1 @@
-      -version 1.0
-      +version 1.1
 /scenario
   changed      file         big.log
       size: 2292 -> 2294
@@ -47,6 +39,30 @@ Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_k
   changed      file         blob.bin
       content: e3b55f57945a -> 239bee2fb30c
       binary files differ
+  changed      symlink      link
+      link target: etc/app/app.conf -> etc/motd
+  only on vm2  file         new file.conf
+  only on vm1  directory    old (and 2 entries below)
+  changed      file         owned
+      uid: 0 -> 1000
+      gid: 0 -> 1000
+  only on vm2  directory    pkg (and 1 entry below)
+  changed      file         secret.key
+      mode: 0600 -> 0640
+  changed      file         thing
+      type: file -> directory
+      mode: 0644 -> 0755
+/scenario/app
+  changed      file         app.conf
+      content: bfb1ccbe9628 -> 7f70cf1a0cc5
+      --- vm1:/scenario/app/app.conf
+      +++ vm2:/scenario/app/app.conf
+      @@ -1 +1 @@
+      -version 1.0
+      +version 1.1
+/scenario/etc
+  changed      file         motd
+      mode: 0644 -> 0600
 /scenario/etc/app
   changed      file         app.conf
       content: 19aed07ca018 -> 28172ee61865
@@ -57,12 +73,6 @@ Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_k
       -workers 4
       +workers 8
        log info
-/scenario/etc
-  changed      file         motd
-      mode: 0644 -> 0600
-/scenario
-  changed      symlink      link
-      link target: etc/app/app.conf -> etc/motd
 /scenario/names
   changed      file         " space"
       content: 5c73e7e3dcbb -> ccd433e50931
@@ -106,15 +116,6 @@ Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_k
       @@ -1 +1 @@
       -a
       +b
-/scenario
-  only on vm2  file         new file.conf
-  only on vm1  directory    old (and 2 entries below)
-  changed      file         owned
-      uid: 0 -> 1000
-      gid: 0 -> 1000
-  only on vm2  directory    pkg (and 1 entry below)
-  changed      file         secret.key
-      mode: 0600 -> 0640
 /scenario/special
   changed      symlink      broken
       link target: /nowhere -> /nowhere/else
@@ -166,10 +167,6 @@ Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_k
       size: 292 -> 293
       content: e1cd70dee393 -> 1955019375fb
       binary files differ
-/scenario
-  changed      file         thing
-      type: file -> directory
-      mode: 0644 -> 0755
 
 Skipped on purpose (6):
   /etc/shadow: sensitive path, content not compared
