@@ -1,0 +1,20 @@
+Comparing vm1 (a) with vm2 (b)
+
+Files below /scenario/symlink-test/link, /scenario/symlink-test/link-or-dir, /scenario/symlink-test/missing, /scenario/symlink-test/only, /scenario/symlink-test/via/app: 5 differences
+/scenario/symlink-test
+  changed      symlink    link
+      link target: /scenario/text -> /scenario/etc
+  changed      symlink    link-or-dir
+      type: symlink -> directory
+      mode: 0777 -> 0755
+/scenario/symlink-test/link-or-dir
+  only on vm2  file       file
+/scenario/symlink-test
+  only on vm2  directory  only (and 1 entry below)
+/scenario/symlink-test/via
+  only on vm2  directory  app (and 1 entry below)
+
+Errors (1):
+  [vm1] /scenario/symlink-test/via/app: a path component is a symlink or not a directory
+
+Result: comparison incomplete, see the errors above

@@ -443,7 +443,7 @@ vroot vm2 'bash -s b' <"${here}/scenario.sh"
 scenario_dirs=/scenario,/etc/default,/etc/cron.d,/etc/shadow,/etc/ssh/ssh_host_scenario_key,/etc/ssl/private,/root/.ssh
 scenario=(
     --become none --etc-dirs "${scenario_dirs}"
-    --exclude /scenario/cache --sensitive /scenario/secret.key
+    --exclude /scenario/cache --exclude /scenario/symlink-test --sensitive /scenario/secret.key
     --max-diff-size 1024
 )
 check_expected "expected report text" 1 "${here}/expected/report.txt" \
@@ -452,6 +452,12 @@ check_expected "expected report json" 1 "${here}/expected/report.json" \
     -- compare "${scenario[@]}" --format json root@vm1 root@vm2
 check_expected "expected report sensitive metadata" 1 "${here}/expected/report-sensitive-metadata.txt" \
     -- compare "${scenario[@]}" --reveal-sensitive-metadata root@vm1 root@vm2
+# Paths given to --etc-dirs that are symlinks, on one side only or below a
+# symlink (an error).
+check_expected "expected report symlink-test" 2 "${here}/expected/report-symlink-test.txt" \
+    -- compare --become none --check etc \
+    --etc-dirs /scenario/symlink-test/link,/scenario/symlink-test/link-or-dir,/scenario/symlink-test/missing,/scenario/symlink-test/only,/scenario/symlink-test/via/app \
+    root@vm1 root@vm2
 if grep -l SECRET "${work}"/*.out; then
     fail "sensitive content in a report"
 else

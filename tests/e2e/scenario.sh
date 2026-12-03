@@ -173,6 +173,22 @@ else
     chmod 4755 special/setuid
 fi
 
+# Given to --etc-dirs in run.sh, none of them followed: a symlink on both
+# sides with another target, a symlink against a directory, a path on one
+# side only, and a path below a symlink, which is an error.
+mkdir symlink-test
+if [[ ${side} == b ]]; then
+    ln -s /scenario/etc symlink-test/link
+    mkdir symlink-test/link-or-dir symlink-test/only symlink-test/via symlink-test/via/app
+    printf 'only\n' >symlink-test/only/file
+    printf 'app\n' >symlink-test/via/app/file
+    printf 'dir\n' >symlink-test/link-or-dir/file
+else
+    ln -s /scenario/text symlink-test/link
+    ln -s /scenario/etc symlink-test/link-or-dir
+    ln -s /scenario/etc symlink-test/via
+fi
+
 # Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
 # an escape sequence, a leading - and a leading space. On both sides with a
 # different content, so each also gets a diff header.

@@ -14,7 +14,11 @@ The static binary is installed in `/usr/local/bin` on both VMs and tested over r
 - `ping`, `packages` and `compare` with sudo, with su and as root
 - escalation and connection errors, and the checks of the installed binary
 - two fresh installs compare as identical, and changes made to one show up
-- the whole report, as text and as JSON, for one of each kind of difference, changes in `/etc`, a package installed on one side and a package in another version on each side ([scenario.sh](scenario.sh)), against the files in [expected/](expected/)
+- the whole report, as text and as JSON, against the files in [expected/](expected/), for a scenario ([scenario.sh](scenario.sh)) with:
+  - one of each kind of difference
+  - changes in `/etc`
+  - a package installed on one side, and a package in another version on each side
+  - paths given to `--etc-dirs` that are symlinks, on one side only, or below a symlink (an error, exit code 2)
 - no report shows the content of a sensitive path, built in or added, or of a hard link to one, also with `--reveal-sensitive-metadata`
 - dpkg's journal
 - access times on ext4
