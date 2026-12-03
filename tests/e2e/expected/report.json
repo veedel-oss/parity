@@ -1,0 +1,272 @@
+{
+  "targets": [
+    "vm1",
+    "vm2"
+  ],
+  "result": "different",
+  "packages": {
+    "only_a": [],
+    "only_b": [
+      {
+        "name": "parity-scenario",
+        "arch": "all",
+        "version": "1.0",
+        "status": {
+          "want": "install",
+          "flag": "ok",
+          "state": "installed"
+        }
+      }
+    ],
+    "changed": [
+      {
+        "name": "parity-scenario-app",
+        "arch": "all",
+        "a": {
+          "version": "1.0",
+          "status": {
+            "want": "install",
+            "flag": "ok",
+            "state": "installed"
+          }
+        },
+        "b": {
+          "version": "1.1",
+          "status": {
+            "want": "install",
+            "flag": "ok",
+            "state": "installed"
+          }
+        }
+      }
+    ]
+  },
+  "files": {
+    "roots": [
+      "/etc/cron.d",
+      "/etc/default",
+      "/etc/shadow",
+      "/etc/ssh/ssh_host_scenario_key",
+      "/etc/ssl/private",
+      "/root/.ssh",
+      "/scenario"
+    ],
+    "excludes": [
+      "/scenario/cache"
+    ],
+    "differences": [
+      {
+        "path": "/etc/cron.d/parity-scenario",
+        "presence": "only_b",
+        "type": "file"
+      },
+      {
+        "path": "/etc/default/parity-scenario",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "23",
+            "b": "24"
+          },
+          {
+            "field": "content",
+            "a": "47b9f4b2d189",
+            "b": "9bce8b3affab"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/etc/default/parity-scenario\n+++ vm2:/etc/default/parity-scenario\n@@ -1,2 +1,2 @@\n-ENABLED=no\n+ENABLED=yes\n INTERVAL=60\n"
+        }
+      },
+      {
+        "path": "/etc/ssl/private/scenario.key",
+        "presence": "only_b",
+        "type": "file"
+      },
+      {
+        "path": "/scenario/app/app.conf",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "bfb1ccbe9628",
+            "b": "7f70cf1a0cc5"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/scenario/app/app.conf\n+++ vm2:/scenario/app/app.conf\n@@ -1 +1 @@\n-version 1.0\n+version 1.1\n"
+        }
+      },
+      {
+        "path": "/scenario/big.log",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "2292",
+            "b": "2294"
+          },
+          {
+            "field": "content",
+            "a": "b38c268bb9de",
+            "b": "00f2225bf95d"
+          }
+        ],
+        "content": {
+          "status": "too_large"
+        }
+      },
+      {
+        "path": "/scenario/blob.bin",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "e3b55f57945a",
+            "b": "239bee2fb30c"
+          }
+        ],
+        "content": {
+          "status": "binary"
+        }
+      },
+      {
+        "path": "/scenario/etc/app/app.conf",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "19aed07ca018",
+            "b": "28172ee61865"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/scenario/etc/app/app.conf\n+++ vm2:/scenario/etc/app/app.conf\n@@ -1,3 +1,3 @@\n listen 80\n-workers 4\n+workers 8\n log info\n"
+        }
+      },
+      {
+        "path": "/scenario/etc/motd",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "mode",
+            "a": "0644",
+            "b": "0600"
+          }
+        ]
+      },
+      {
+        "path": "/scenario/link",
+        "presence": "both",
+        "type": "symlink",
+        "changes": [
+          {
+            "field": "link target",
+            "a": "etc/app/app.conf",
+            "b": "etc/motd"
+          }
+        ]
+      },
+      {
+        "path": "/scenario/new file.conf",
+        "presence": "only_b",
+        "type": "file"
+      },
+      {
+        "path": "/scenario/old",
+        "presence": "only_a",
+        "type": "directory",
+        "entries_below": 2
+      },
+      {
+        "path": "/scenario/owned",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "uid",
+            "a": "0",
+            "b": "1000"
+          },
+          {
+            "field": "gid",
+            "a": "0",
+            "b": "1000"
+          }
+        ]
+      },
+      {
+        "path": "/scenario/pkg",
+        "presence": "only_b",
+        "type": "directory",
+        "entries_below": 1
+      },
+      {
+        "path": "/scenario/secret.key",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "mode",
+            "a": "0600",
+            "b": "0640"
+          }
+        ]
+      },
+      {
+        "path": "/scenario/thing",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "type",
+            "a": "file",
+            "b": "directory"
+          },
+          {
+            "field": "mode",
+            "a": "0644",
+            "b": "0755"
+          }
+        ]
+      }
+    ],
+    "skipped": [
+      {
+        "path": "/etc/shadow",
+        "reason": "sensitive path, content not compared"
+      },
+      {
+        "path": "/etc/ssh/ssh_host_scenario_key",
+        "reason": "sensitive path, content not compared"
+      },
+      {
+        "path": "/root/.ssh/authorized_keys",
+        "reason": "sensitive path, content not compared"
+      },
+      {
+        "path": "/root/.ssh/id_scenario",
+        "reason": "sensitive path, content not compared"
+      },
+      {
+        "path": "/scenario/hardlink.key",
+        "reason": "sensitive path, content not compared"
+      },
+      {
+        "path": "/scenario/secret.key",
+        "reason": "sensitive path, content not compared"
+      }
+    ],
+    "errors": []
+  }
+}

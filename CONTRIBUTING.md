@@ -74,6 +74,8 @@ tests/e2e/run.sh debian-12     # or debian-10, debian-11, debian-13
 
 They need docker with access to `/dev/kvm`, plus `ssh`, `ssh-keygen`, `curl` and `python3`. The images are downloaded once and cached in `~/.cache/parity-vm`. CI runs them for all four releases on every pull request. If you cannot run them locally, say so in the pull request.
 
+A change to the report also changes the expected reports in `tests/e2e/expected/`. `UPDATE_EXPECTED=1 tests/e2e/run.sh debian-13` writes them anew; check their diff before you commit it.
+
 Shell scripts must pass `shellcheck` without findings, with all optional checks enabled (`.shellcheckrc`, which shellcheck reads by itself); CI checks every `*.sh` file in the repository, so give shell scripts that extension. Disable a check only where the code is intended, on that line and with the reason, for example `# shellcheck disable=SC2016 # expands on the VM`.
 
 Python scripts must pass `ruff check` with its default rules and `ruff format --check`, in the ruff version that `.github/workflows/ci.yml` installs, since the default rules change between ruff releases. CI checks every `*.py` file in the repository. Disable a rule only where the code is intended, on that line and with the reason, for example `# noqa: S602 # the test passes a shell command`.

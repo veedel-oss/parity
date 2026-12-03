@@ -206,6 +206,32 @@ check() {
     fi
 }
 
+# check_expected NAME EXIT FILE -- SUBCOMMAND [ARG]...
+#
+# Passes if the exit code is EXIT and stdout is the content of FILE. Runs
+# without a terminal, so only for commands that ask for no password. Keeps
+# stdout in $work/FILENAME.out. With UPDATE_EXPECTED=1 it writes stdout to
+# FILE first.
+check_expected() {
+    local name=$1 want=$2 file=$3
+    shift 4
+    local subcommand=$1
+    shift
+    local out rc=0
+    out=$(timeout 600 "${bin}" "${subcommand}" --ssh-config "${work}/ssh_config" "$@") || rc=$?
+    printf '%s\n' "${out}" >"${work}/${file##*/}.out"
+    if [[ -n ${UPDATE_EXPECTED:-} ]]; then
+        printf '%s\n' "${out}" >"${file}"
+    fi
+    if [[ ${rc} == "${want}" ]] &&
+        diff -u "${file}" <(printf '%s\n' "${out}") >"${work}/expected.diff"; then
+        ok "${name}"
+    else
+        fail "${name}: exit ${rc} (want ${want}), output differs from ${file#"${root}"/}"
+        head -60 "${work}/expected.diff" | indent
+    fi
+}
+
 check_no_processes_left() {
     local vm
     for vm in "${vms[@]}"; do
@@ -403,6 +429,40 @@ check "filesystem new tree" 1 "only on vm2 +directory +app \(and 2 entries below
     --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2
 check "filesystem owner change" 1 "uid: 0 -> 1000" \
     --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2
+
+# ---------------------------------------------------------------------------
+# Expected reports
+# ---------------------------------------------------------------------------
+
+# The whole report, as text and as JSON, for one of each kind of difference
+# (scenario.sh). Only the packages and the paths the scenario touches are
+# compared, so the reports are the same on every OS. /etc/shadow differs
+# anyway, by the salts of the passwords.
+vroot vm1 'bash -s a' <"${here}/scenario.sh"
+vroot vm2 'bash -s b' <"${here}/scenario.sh"
+scenario_dirs=/scenario,/etc/default,/etc/cron.d,/etc/shadow,/etc/ssh/ssh_host_scenario_key,/etc/ssl/private,/root/.ssh
+scenario=(
+    --become none --etc-dirs "${scenario_dirs}"
+    --exclude /scenario/cache --sensitive /scenario/secret.key
+    --max-diff-size 1024
+)
+check_expected "expected report text" 1 "${here}/expected/report.txt" \
+    -- compare "${scenario[@]}" root@vm1 root@vm2
+check_expected "expected report json" 1 "${here}/expected/report.json" \
+    -- compare "${scenario[@]}" --format json root@vm1 root@vm2
+check_expected "expected report sensitive metadata" 1 "${here}/expected/report-sensitive-metadata.txt" \
+    -- compare "${scenario[@]}" --reveal-sensitive-metadata root@vm1 root@vm2
+if grep -l SECRET "${work}"/*.out; then
+    fail "sensitive content in a report"
+else
+    ok "no sensitive content in the reports"
+fi
+for vm in "${vms[@]}"; do
+    vroot "${vm}" 'rm -rf /scenario /etc/default/parity-scenario /etc/cron.d/parity-scenario \
+        /etc/ssh/ssh_host_scenario_key /root/.ssh/id_scenario /etc/ssl/private/scenario.key'
+done
+vroot vm1 'dpkg --purge parity-scenario-app >/dev/null'
+vroot vm2 'dpkg --purge parity-scenario parity-scenario-app >/dev/null'
 
 # ---------------------------------------------------------------------------
 # Access times

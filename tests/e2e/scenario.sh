@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+#
+# Usage: scenario.sh a|b
+#
+# Builds /scenario on a VM and adds files to /etc and /root/.ssh, run as
+# root: the same on both sides, apart from one of each kind of difference a
+# report shows. run.sh compares the report with the files in expected/.
+# Sensitive files hold SECRET, which no report may show.
+
+set -euo pipefail
+
+side=$1
+dir=/scenario
+
+umask 022
+rm -rf "${dir}"
+mkdir -p "${dir}/etc/app" "${dir}/cache"
+cd "${dir}"
+
+printf 'listen 80\n' >etc/app/same.conf
+
+if [[ ${side} == b ]]; then
+    printf 'listen 80\nworkers 8\nlog info\n' >etc/app/app.conf
+else
+    printf 'listen 80\nworkers 4\nlog info\n' >etc/app/app.conf
+fi
+
+printf 'welcome\n' >etc/motd
+if [[ ${side} == b ]]; then
+    chmod 0600 etc/motd
+fi
+
+printf 'data\n' >owned
+if [[ ${side} == b ]]; then
+    chown 1000:1000 owned
+fi
+
+if [[ ${side} == b ]]; then
+    ln -s etc/motd link
+else
+    ln -s etc/app/app.conf link
+fi
+
+if [[ ${side} == b ]]; then
+    printf '\0\1\3' >blob.bin
+else
+    printf '\0\1\2' >blob.bin
+fi
+
+# Larger than run.sh's --max-diff-size.
+if [[ ${side} == b ]]; then
+    seq 2 601 >big.log
+else
+    seq 1 600 >big.log
+fi
+
+# Sensitive in run.sh: only its type, mode, owner and group are compared.
+printf 'SECRET-%s\n' "${side}" >secret.key
+chmod 0600 secret.key
+if [[ ${side} == b ]]; then
+    chmod 0640 secret.key
+fi
+
+if [[ ${side} == b ]]; then
+    mkdir thing
+else
+    printf 'file\n' >thing
+fi
+
+if [[ ${side} == b ]]; then
+    printf 'new\n' >'new file.conf'
+else
+    mkdir old
+    printf 'one\n' >old/one
+    printf 'two\n' >old/two
+fi
+
+# install_package NAME VERSION FILE CONTENT
+#
+# Builds and installs a package of our own, so its version is the same on
+# every OS. FILE, below /scenario, shows up as a difference too.
+install_package() {
+    local name=$1 version=$2 file=${dir}/$3 content=$4 pkg
+    pkg=$(mktemp -d)
+    # The package's root directory: never 0700 as from mktemp.
+    chmod 0755 "${pkg}"
+    mkdir -p "${pkg}/DEBIAN" "${pkg}${file%/*}"
+    printf '%s\n' "${content}" >"${pkg}${file}"
+    cat >"${pkg}/DEBIAN/control" <<EOS
+Package: ${name}
+Version: ${version}
+Architecture: all
+Maintainer: Parity e2e tests <tests@example.com>
+Description: package of the e2e scenario
+EOS
+    dpkg-deb --build "${pkg}" "${pkg}.deb" >/dev/null
+    dpkg -i "${pkg}.deb" >/dev/null
+    rm -r "${pkg}" "${pkg}.deb"
+}
+
+# Installed on one side, and in another version on each side.
+if [[ ${side} == b ]]; then
+    install_package parity-scenario 1.0 pkg/installed.conf 'from the package'
+    install_package parity-scenario-app 1.1 app/app.conf 'version 1.1'
+else
+    install_package parity-scenario-app 1.0 app/app.conf 'version 1.0'
+fi
+
+# Changes in /etc.
+if [[ ${side} == b ]]; then
+    printf 'ENABLED=yes\nINTERVAL=60\n' >/etc/default/parity-scenario
+    printf '0 * * * * root true\n' >/etc/cron.d/parity-scenario
+else
+    printf 'ENABLED=no\nINTERVAL=60\n' >/etc/default/parity-scenario
+fi
+
+# Sensitive by the built-in list, with a different content and size on each
+# side. The hard link in /scenario is sensitive too.
+if [[ ${side} == b ]]; then
+    printf 'SECRET-b-longer\n' >/etc/ssh/ssh_host_scenario_key
+else
+    printf 'SECRET-a\n' >/etc/ssh/ssh_host_scenario_key
+fi
+chmod 0600 /etc/ssh/ssh_host_scenario_key
+ln /etc/ssh/ssh_host_scenario_key hardlink.key
+printf 'SECRET-%s\n' "${side}" >/root/.ssh/id_scenario
+mkdir -p /etc/ssl/private
+if [[ ${side} == b ]]; then
+    printf 'SECRET-%s\n' "${side}" >/etc/ssl/private/scenario.key
+fi
+
+# Excluded in run.sh.
+printf '%s\n' "${side}" >cache/state
