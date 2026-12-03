@@ -146,6 +146,33 @@ else
     seq 1 100 >text/nul
 fi
 
+# Special files, none of which may be opened or followed: opening a FIFO
+# blocks, following link-to-root would walk the whole file system, and
+# link-to-shadow points to a secret.
+mkdir special
+mkfifo special/fifo
+ln -s / special/link-to-root
+ln -s /etc/shadow special/link-to-shadow
+ln -s loop special/loop
+if [[ ${side} == b ]]; then
+    printf 'file\n' >special/fifo-or-file
+    mknod special/device c 1 5
+    ln -s /nowhere/else special/broken
+    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' special/socket
+    mkdir -m 0777 special/sticky
+    mkdir -m 0755 special/setgid
+    printf 'x\n' >special/setuid
+    chmod 0755 special/setuid
+else
+    mkfifo special/fifo-or-file
+    mknod special/device c 1 3
+    ln -s /nowhere special/broken
+    mkdir -m 1777 special/sticky
+    mkdir -m 2755 special/setgid
+    printf 'x\n' >special/setuid
+    chmod 4755 special/setuid
+fi
+
 # Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
 # an escape sequence, a leading - and a leading space. On both sides with a
 # different content, so each also gets a diff header.

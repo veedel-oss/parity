@@ -218,6 +218,13 @@ fn kind_name(k: FileKind) -> &'static str {
     }
 }
 
+// major:minor of a Linux device number, as `lsblk` shows it.
+fn device(rdev: u64) -> String {
+    let major = ((rdev >> 8) & 0xfff) + ((rdev >> 32) & 0xffff_f000);
+    let minor = (rdev & 0xff) + ((rdev >> 12) & 0xffff_ff00);
+    format!("{major}:{minor}")
+}
+
 fn opt<T: std::fmt::Display>(v: Option<&T>) -> String {
     v.map_or("-".into(), ToString::to_string)
 }
@@ -325,7 +332,8 @@ fn compare_pair(
         push("link target", t(&x.link_target), t(&y.link_target));
     }
     if same_kind && x.rdev.is_some() && y.rdev.is_some() {
-        push("device", opt(x.rdev.as_ref()), opt(y.rdev.as_ref()));
+        let n = |v: &Option<u64>| v.map_or_default(device);
+        push("device", n(&x.rdev), n(&y.rdev));
     }
     if opts.compare_mtime && x.mtime.is_some() && y.mtime.is_some() && x.mtime != y.mtime {
         let m = |v: &Option<(i64, u32)>| v.map_or_default(|(s, ns)| format!("{s}.{ns:09}"));
@@ -830,6 +838,22 @@ mod tests {
         t.mtime = Some((2, 0));
         let m = run(vec![x, chr, t], vec![y, blk, f("/etc/t")], &opts());
         assert_eq!(fields(&m), ["type"]);
+    }
+
+    #[test]
+    fn devices_show_major_and_minor() {
+        assert_eq!(device(0x0103), "1:3");
+        assert_eq!(device(0x0000_1234_5678_9abc), "6298:591751100");
+        let mut x = e("/dev/a", FileKind::CharDevice);
+        x.rdev = Some(0x0103);
+        let mut y = x.clone();
+        y.rdev = Some(0x0105);
+        let m = run(vec![x], vec![y], &opts());
+        let c = &m.report.differences[0].changes[0];
+        assert_eq!(
+            (c.field, c.a.as_str(), c.b.as_str()),
+            ("device", "1:3", "1:5")
+        );
     }
 
     #[test]

@@ -135,7 +135,7 @@ Compared for each path:
 | What | When |
 | --- | --- |
 | type, mode with setuid, setgid and sticky, UID, GID | always |
-| link target, device number | for symlinks and devices |
+| link target, device number (shown as major:minor) | for symlinks and devices |
 | size | for regular files; directory sizes never |
 | content hash | for regular files up to `--max-hash-size`, hashed while walking; larger ones are compared by metadata and listed as skipped |
 | modification time | only with `--with-mtime`, since it differs between any two installations |

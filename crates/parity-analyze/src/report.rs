@@ -189,6 +189,12 @@ fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
             plural(count, "difference", "differences")
         }
     );
+    let kw = f
+        .differences
+        .iter()
+        .map(|d| d.kind.len())
+        .max()
+        .unwrap_or(0);
     let mut dir = None;
     for d in &f.differences {
         let (p, name) = split(&d.raw_path);
@@ -203,7 +209,7 @@ fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
             Presence::Both => "changed".into(),
         };
         let mut line = format!(
-            "  {what:<w$}  {:<9}  {name}",
+            "  {what:<w$}  {:<kw$}  {name}",
             d.kind,
             w = a.len().max(b.len()) + 8
         );
@@ -461,9 +467,24 @@ Result: differences found
         d.path = show(&d.raw_path);
         let s = Report::new(t(), None, Some(files(vec![d], vec![])), vec![]).text();
         assert!(
-            s.contains("\"/etc/new\\nline\"\n  changed         file       \" lead\"\n"),
+            s.contains("\"/etc/new\\nline\"\n  changed         file  \" lead\"\n"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn text_kind_column_fits_the_widest() {
+        let mut dev = diff("/dev/b");
+        dev.kind = "char device";
+        let s = Report::new(
+            t(),
+            None,
+            Some(files(vec![diff("/dev/a"), dev], vec![])),
+            vec![],
+        )
+        .text();
+        assert!(s.contains("\n  changed         file         a\n"), "{s}");
+        assert!(s.contains("\n  changed         char device  b\n"), "{s}");
     }
 
     #[test]
