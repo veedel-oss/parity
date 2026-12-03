@@ -452,6 +452,8 @@ check_expected "expected report text" 1 "${here}/expected/report.txt" \
     -- compare "${scenario[@]}" root@vm1 root@vm2
 check_expected "expected report json" 1 "${here}/expected/report.json" \
     -- compare "${scenario[@]}" --format json root@vm1 root@vm2
+check_expected "expected report reverse" 1 "${here}/expected/report-reverse.txt" \
+    -- compare "${scenario[@]}" root@vm2 root@vm1
 check_expected "expected report sensitive metadata" 1 "${here}/expected/report-sensitive-metadata.txt" \
     -- compare "${scenario[@]}" --reveal-sensitive-metadata root@vm1 root@vm2
 # Paths given to --etc-dirs that are symlinks, on one side only or below a
