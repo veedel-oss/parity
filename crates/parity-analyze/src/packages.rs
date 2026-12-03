@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::files::show;
+
 // The `Status` field of a package: what is wanted, an error flag and the
 // current state, for example `install ok installed` or `hold ok installed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -14,8 +16,11 @@ pub struct Status {
 }
 
 impl Status {
-    fn parse(value: &str) -> Status {
-        let mut w = value.split_whitespace().map(str::to_string);
+    fn parse(value: &[u8]) -> Status {
+        let mut w = value
+            .split(u8::is_ascii_whitespace)
+            .filter(|w| !w.is_empty())
+            .map(show);
         Status {
             want: w.next().unwrap_or_default(),
             flag: w.next().unwrap_or_default(),
@@ -98,37 +103,43 @@ pub fn parse_database(status: &[u8], updates: &[Vec<u8>]) -> Vec<Package> {
         .collect()
 }
 
+// Field values come from the target and are quoted as paths are
+// (`files::show`).
 fn parse_records(data: &[u8]) -> Vec<Package> {
-    let text = String::from_utf8_lossy(data);
     let mut out = Vec::new();
-    for stanza in text.split("\n\n") {
-        let mut name = None;
-        let mut arch = String::new();
-        let mut version = String::new();
-        let mut status = Status::parse("");
-        for line in stanza.lines() {
-            if line.starts_with([' ', '\t']) {
-                continue;
+    let mut name = None;
+    let mut arch = String::new();
+    let mut version = String::new();
+    let mut status = Status::parse(b"");
+    // An empty line ends a record; the one added at the end ends the last.
+    for line in data.split(|&c| c == b'\n').chain([&b""[..]]) {
+        if line.is_empty() {
+            let arch = std::mem::take(&mut arch);
+            let version = std::mem::take(&mut version);
+            let status = std::mem::replace(&mut status, Status::parse(b""));
+            if let Some(name) = name.take() {
+                out.push(Package {
+                    name,
+                    arch,
+                    version,
+                    status,
+                });
             }
-            let Some((key, value)) = line.split_once(':') else {
-                continue;
-            };
-            let value = value.trim();
-            match key {
-                "Package" => name = Some(value.to_string()),
-                "Architecture" => arch = value.to_string(),
-                "Version" => version = value.to_string(),
-                "Status" => status = Status::parse(value),
-                _ => {}
-            }
+            continue;
         }
-        if let Some(name) = name {
-            out.push(Package {
-                name,
-                arch,
-                version,
-                status,
-            });
+        if line.starts_with(b" ") || line.starts_with(b"\t") {
+            continue;
+        }
+        let Some(i) = line.iter().position(|&c| c == b':') else {
+            continue;
+        };
+        let value = line[i + 1..].trim_ascii();
+        match &line[..i] {
+            b"Package" => name = Some(show(value)),
+            b"Architecture" => arch = show(value),
+            b"Version" => version = show(value),
+            b"Status" => status = Status::parse(value),
+            _ => {}
         }
     }
     out
@@ -235,7 +246,7 @@ Architecture: all
             name: name.into(),
             arch: arch.into(),
             version: version.into(),
-            status: Status::parse(status),
+            status: Status::parse(status.as_bytes()),
         }
     }
 
@@ -272,6 +283,28 @@ Architecture: all
     }
 
     #[test]
+    fn quotes_fields() {
+        let db = b"Package: evil\x1b[2J\nArchitecture: am\"d64\nVersion: 1.0\xe9\nStatus: install ok \x1binstalled\n\nArchitecture: none\n\nPackage: plain\nVersion: 2\nStatus: install ok installed\n";
+        let p = parse_database(db, &[]);
+        assert_eq!(
+            p,
+            vec![
+                Package {
+                    name: r#""evil\033[2J""#.into(),
+                    arch: r#""am\"d64""#.into(),
+                    version: r#""1.0\351""#.into(),
+                    status: Status {
+                        want: "install".into(),
+                        flag: "ok".into(),
+                        state: r#""\033installed""#.into(),
+                    },
+                },
+                pkg("plain", "", "2", OK),
+            ]
+        );
+    }
+
+    #[test]
     fn journal_entry_names() {
         assert!(is_journal_entry(b"0000"));
         assert!(is_journal_entry(b"0123"));
@@ -282,7 +315,7 @@ Architecture: all
 
     #[test]
     fn status_note_and_abbrev() {
-        let s = |v| Status::parse(v);
+        let s = |v: &str| Status::parse(v.as_bytes());
         assert_eq!(s(OK).note(), None);
         assert_eq!(s(OK).abbrev(), "ii");
         assert_eq!(s("hold ok installed").note().as_deref(), Some("hold"));
