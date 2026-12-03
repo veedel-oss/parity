@@ -40,6 +40,46 @@
         }
       },
       {
+        "name": "parity-scenario-half",
+        "arch": "all",
+        "a": {
+          "version": "1.0",
+          "status": {
+            "want": "install",
+            "flag": "ok",
+            "state": "installed"
+          }
+        },
+        "b": {
+          "version": "1.0",
+          "status": {
+            "want": "install",
+            "flag": "ok",
+            "state": "half-configured"
+          }
+        }
+      },
+      {
+        "name": "parity-scenario-hold",
+        "arch": "all",
+        "a": {
+          "version": "1.0",
+          "status": {
+            "want": "install",
+            "flag": "ok",
+            "state": "installed"
+          }
+        },
+        "b": {
+          "version": "1.0",
+          "status": {
+            "want": "hold",
+            "flag": "ok",
+            "state": "installed"
+          }
+        }
+      },
+      {
         "name": "parity-scenario-rc",
         "arch": "all",
         "a": {

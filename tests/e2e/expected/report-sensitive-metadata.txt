@@ -1,10 +1,12 @@
 Comparing vm1 (a) with vm2 (b)
 
-Packages: 3 differences
-  PACKAGE              ARCH  vm1 (a)  vm2 (b)
-  parity-scenario      all   -        1.0
-  parity-scenario-app  all   1.0      1.1
-  parity-scenario-rc   all   1.0      1.0 (deinstall, config-files)
+Packages: 5 differences
+  PACKAGE               ARCH  vm1 (a)  vm2 (b)
+  parity-scenario       all   -        1.0
+  parity-scenario-app   all   1.0      1.1
+  parity-scenario-half  all   1.0      1.0 (half-configured)
+  parity-scenario-hold  all   1.0      1.0 (hold)
+  parity-scenario-rc    all   1.0      1.0 (deinstall, config-files)
 
 Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 36 differences
 /etc/cron.d

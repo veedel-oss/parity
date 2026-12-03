@@ -75,12 +75,12 @@ else
     printf 'two\n' >old/two
 fi
 
-# install_package NAME VERSION FILE CONTENT
+# install_package NAME VERSION FILE CONTENT [POSTINST]
 #
 # Builds and installs a package of our own, so its version is the same on
 # every OS. FILE is an absolute path; below /etc it is a conffile.
 install_package() {
-    local name=$1 version=$2 file=$3 content=$4 pkg
+    local name=$1 version=$2 file=$3 content=$4 postinst=${5:-} pkg
     pkg=$(mktemp -d)
     # The package's root directory: never 0700 as from mktemp.
     chmod 0755 "${pkg}"
@@ -96,8 +96,17 @@ EOS
     if [[ ${file} == /etc/* ]]; then
         printf '%s\n' "${file}" >"${pkg}/DEBIAN/conffiles"
     fi
+    if [[ -n ${postinst} ]]; then
+        printf '#!/bin/sh\n%s\n' "${postinst}" >"${pkg}/DEBIAN/postinst"
+        chmod 0755 "${pkg}/DEBIAN/postinst"
+    fi
     dpkg-deb --build "${pkg}" "${pkg}.deb" >/dev/null
-    dpkg -i "${pkg}.deb" >/dev/null
+    if [[ -n ${postinst} ]]; then
+        # A postinst that fails on purpose leaves the package half-configured.
+        dpkg -i "${pkg}.deb" >/dev/null 2>&1 || true
+    else
+        dpkg -i "${pkg}.deb" >/dev/null
+    fi
     rm -r "${pkg}" "${pkg}.deb"
 }
 
@@ -119,6 +128,15 @@ fi
 install_package parity-scenario-rc 1.0 /etc/default/parity-scenario-rc 'KEPT=yes'
 if [[ ${side} == b ]]; then
     dpkg --remove parity-scenario-rc >/dev/null
+fi
+
+# On hold on one side, and half-configured by a failing postinst on one side.
+install_package parity-scenario-hold 1.0 "${dir}/pkg-hold/file" 'hold'
+if [[ ${side} == b ]]; then
+    echo 'parity-scenario-hold hold' | dpkg --set-selections
+    install_package parity-scenario-half 1.0 "${dir}/pkg-half/file" 'half' 'exit 1'
+else
+    install_package parity-scenario-half 1.0 "${dir}/pkg-half/file" 'half'
 fi
 
 # Changes in /etc.

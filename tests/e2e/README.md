@@ -17,7 +17,13 @@ The static binary is installed in `/usr/local/bin` on both VMs and tested over r
 - the whole report, as text and as JSON, against the files in [expected/](expected/), for a scenario ([scenario.sh](scenario.sh)) with:
   - one of each kind of difference
   - changes in `/etc`
-  - a package installed on one side, a package in another version on each side, a package removed on one side with its conffile kept (`rc`), and a conffile changed by hand
+  - packages:
+    - installed on one side
+    - in another version on each side
+    - removed on one side with its conffile kept (`rc`)
+    - on hold
+    - half-configured
+    - with a conffile changed by hand
   - paths given to `--etc-dirs` that are symlinks, on one side only, or below a symlink (an error, exit code 2)
 - no report shows the content of a sensitive path, built in or added, or of a hard link to one, also with `--reveal-sensitive-metadata`
 - dpkg's journal

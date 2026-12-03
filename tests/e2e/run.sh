@@ -467,8 +467,10 @@ for vm in "${vms[@]}"; do
     vroot "${vm}" 'rm -rf /scenario /etc/default/parity-scenario /etc/cron.d/parity-scenario \
         /etc/ssh/ssh_host_scenario_key /root/.ssh/id_scenario /etc/ssl/private/scenario.key'
 done
-vroot vm1 'dpkg --purge parity-scenario-app parity-scenario-conf parity-scenario-rc >/dev/null'
-vroot vm2 'dpkg --purge parity-scenario parity-scenario-app parity-scenario-conf parity-scenario-rc >/dev/null'
+vroot vm1 'dpkg --purge parity-scenario-app parity-scenario-conf parity-scenario-rc \
+    parity-scenario-hold parity-scenario-half >/dev/null'
+vroot vm2 'dpkg --purge parity-scenario parity-scenario-app parity-scenario-conf parity-scenario-rc \
+    parity-scenario-hold parity-scenario-half >/dev/null'
 
 # ---------------------------------------------------------------------------
 # Access times
