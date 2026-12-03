@@ -78,9 +78,9 @@ fi
 # install_package NAME VERSION FILE CONTENT
 #
 # Builds and installs a package of our own, so its version is the same on
-# every OS. FILE, below /scenario, shows up as a difference too.
+# every OS. FILE is an absolute path; below /etc it is a conffile.
 install_package() {
-    local name=$1 version=$2 file=${dir}/$3 content=$4 pkg
+    local name=$1 version=$2 file=$3 content=$4 pkg
     pkg=$(mktemp -d)
     # The package's root directory: never 0700 as from mktemp.
     chmod 0755 "${pkg}"
@@ -93,6 +93,9 @@ Architecture: all
 Maintainer: Parity e2e tests <tests@example.com>
 Description: package of the e2e scenario
 EOS
+    if [[ ${file} == /etc/* ]]; then
+        printf '%s\n' "${file}" >"${pkg}/DEBIAN/conffiles"
+    fi
     dpkg-deb --build "${pkg}" "${pkg}.deb" >/dev/null
     dpkg -i "${pkg}.deb" >/dev/null
     rm -r "${pkg}" "${pkg}.deb"
@@ -100,10 +103,16 @@ EOS
 
 # Installed on one side, and in another version on each side.
 if [[ ${side} == b ]]; then
-    install_package parity-scenario 1.0 pkg/installed.conf 'from the package'
-    install_package parity-scenario-app 1.1 app/app.conf 'version 1.1'
+    install_package parity-scenario 1.0 "${dir}/pkg/installed.conf" 'from the package'
+    install_package parity-scenario-app 1.1 "${dir}/app/app.conf" 'version 1.1'
 else
-    install_package parity-scenario-app 1.0 app/app.conf 'version 1.0'
+    install_package parity-scenario-app 1.0 "${dir}/app/app.conf" 'version 1.0'
+fi
+
+# The same version on both sides, with its conffile changed by hand on one.
+install_package parity-scenario-conf 1.0 /etc/default/parity-scenario-conf 'MODE=default'
+if [[ ${side} == b ]]; then
+    printf 'MODE=custom\n' >/etc/default/parity-scenario-conf
 fi
 
 # Changes in /etc.

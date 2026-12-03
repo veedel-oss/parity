@@ -83,6 +83,27 @@
         }
       },
       {
+        "path": "/etc/default/parity-scenario-conf",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "13",
+            "b": "12"
+          },
+          {
+            "field": "content",
+            "a": "ded05289a946",
+            "b": "5108e187f9d8"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/etc/default/parity-scenario-conf\n+++ vm2:/etc/default/parity-scenario-conf\n@@ -1 +1 @@\n-MODE=default\n+MODE=custom\n"
+        }
+      },
+      {
         "path": "/etc/ssl/private/scenario.key",
         "presence": "only_b",
         "type": "file"

@@ -5,7 +5,7 @@ Packages: 2 differences
   parity-scenario      all   -        1.0
   parity-scenario-app  all   1.0      1.1
 
-Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 33 differences
+Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 34 differences
 /etc/cron.d
   only on vm2  file         parity-scenario
 /etc/default
@@ -18,6 +18,14 @@ Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_k
       -ENABLED=no
       +ENABLED=yes
        INTERVAL=60
+  changed      file         parity-scenario-conf
+      size: 13 -> 12
+      content: ded05289a946 -> 5108e187f9d8
+      --- vm1:/etc/default/parity-scenario-conf
+      +++ vm2:/etc/default/parity-scenario-conf
+      @@ -1 +1 @@
+      -MODE=default
+      +MODE=custom
 /etc/ssl/private
   only on vm2  file         scenario.key
 /scenario/app
