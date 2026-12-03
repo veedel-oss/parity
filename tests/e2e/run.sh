@@ -443,7 +443,8 @@ vroot vm2 'bash -s b' <"${here}/scenario.sh"
 scenario_dirs=/scenario,/etc/default,/etc/cron.d,/etc/shadow,/etc/ssh/ssh_host_scenario_key,/etc/ssl/private,/root/.ssh
 scenario=(
     --become none --etc-dirs "${scenario_dirs}"
-    --exclude /scenario/cache --exclude /scenario/hash --exclude /scenario/symlink-test
+    --exclude /scenario/cache --exclude /scenario/hash --exclude /scenario/patterns
+    --exclude /scenario/symlink-test
     --sensitive /scenario/secret.key
     --max-diff-size 1024
 )
@@ -464,6 +465,12 @@ check_expected "expected report mtime" 1 "${here}/expected/report-mtime.txt" \
     root@vm1 root@vm2
 check_expected "expected report max-hash-size" 1 "${here}/expected/report-max-hash-size.txt" \
     -- compare --become none --check etc --etc-dirs /scenario/hash --max-hash-size 100 \
+    root@vm1 root@vm2
+check_expected "expected report patterns" 1 "${here}/expected/report-patterns.txt" \
+    -- compare --become none --check etc --etc-dirs /scenario/patterns \
+    --exclude '/scenario/patterns/*.tmp' --exclude '/scenario/patterns/*/cache' \
+    --exclude '/scenario/patterns/log-*-old' \
+    --sensitive /scenario/patterns/secrets --sensitive '/scenario/patterns/*.pem' \
     root@vm1 root@vm2
 if grep -l SECRET "${work}"/*.out; then
     fail "sensitive content in a report"

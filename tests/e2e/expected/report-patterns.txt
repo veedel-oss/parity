@@ -1,0 +1,40 @@
+Comparing vm1 (a) with vm2 (b)
+
+Files below /scenario/patterns: 5 differences
+/scenario/patterns
+  changed      file  cert.pem
+      mode: 0644 -> 0600
+  changed      file  keep
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- vm1:/scenario/patterns/keep
+      +++ vm2:/scenario/patterns/keep
+      @@ -1 +1 @@
+      -a
+      +b
+  changed      file  log-2020-new
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- vm1:/scenario/patterns/log-2020-new
+      +++ vm2:/scenario/patterns/log-2020-new
+      @@ -1 +1 @@
+      -a
+      +b
+/scenario/patterns/one/two/cache
+  changed      file  state
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- vm1:/scenario/patterns/one/two/cache/state
+      +++ vm2:/scenario/patterns/one/two/cache/state
+      @@ -1 +1 @@
+      -a
+      +b
+/scenario/patterns/secrets/sub
+  changed      file  key
+      mode: 0644 -> 0600
+
+Skipped on purpose (3):
+  /scenario/patterns/cert.pem: sensitive path, content not compared
+  /scenario/patterns/secrets/key: sensitive path, content not compared
+  /scenario/patterns/secrets/sub/key: sensitive path, content not compared
+
+Excluded: /scenario/patterns/*.tmp, /scenario/patterns/*/cache, /scenario/patterns/log-*-old
+
+Result: differences found

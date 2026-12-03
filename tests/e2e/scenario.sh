@@ -246,6 +246,19 @@ else
     head -c 200 /dev/zero | tr '\0' x >hash/other-size
 fi
 
+# Compared with --exclude and --sensitive patterns in run.sh: everything
+# differs, so only what the patterns leave out or hide is missing.
+mkdir -p patterns/one/cache patterns/one/two/cache patterns/secrets/sub
+for f in a.tmp keep one/cache/state one/two/cache/state log-2020-old log-2020-new; do
+    printf '%s\n' "${side}" >"patterns/${f}"
+done
+for f in secrets/key secrets/sub/key cert.pem; do
+    printf 'SECRET-%s\n' "${side}" >"patterns/${f}"
+done
+if [[ ${side} == b ]]; then
+    chmod 0600 patterns/secrets/sub/key patterns/cert.pem
+fi
+
 # Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
 # an escape sequence, a leading - and a leading space. On both sides with a
 # different content, so each also gets a diff header.

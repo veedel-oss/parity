@@ -114,6 +114,7 @@
     "excludes": [
       "/scenario/cache",
       "/scenario/hash",
+      "/scenario/patterns",
       "/scenario/symlink-test"
     ],
     "differences": [

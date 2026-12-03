@@ -182,6 +182,6 @@ Skipped on purpose (4):
   /root/.ssh/id_scenario: sensitive path, content not compared
   /scenario/secret.key: sensitive path, content not compared
 
-Excluded: /scenario/cache, /scenario/hash, /scenario/symlink-test
+Excluded: /scenario/cache, /scenario/hash, /scenario/patterns, /scenario/symlink-test
 
 Result: differences found
