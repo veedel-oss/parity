@@ -222,6 +222,17 @@ else
     ln -s /scenario/etc symlink-test/via
 fi
 
+# Compared with --with-mtime in run.sh: fixed times, one of them different.
+mkdir mtime
+printf 'same\n' >mtime/same
+printf 'touched\n' >mtime/touched
+ln -s same mtime/link
+touch -h -d '2020-01-01 00:00:00 UTC' mtime/same mtime/touched mtime/link
+if [[ ${side} == b ]]; then
+    touch -d '2021-06-15 12:30:00.5 UTC' mtime/touched
+fi
+touch -d '2020-01-01 00:00:00 UTC' mtime
+
 # Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
 # an escape sequence, a leading - and a leading space. On both sides with a
 # different content, so each also gets a diff header.

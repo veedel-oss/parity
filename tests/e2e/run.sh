@@ -458,6 +458,9 @@ check_expected "expected report symlink-test" 2 "${here}/expected/report-symlink
     -- compare --become none --check etc \
     --etc-dirs /scenario/symlink-test/link,/scenario/symlink-test/link-or-dir,/scenario/symlink-test/missing,/scenario/symlink-test/only,/scenario/symlink-test/via/app \
     root@vm1 root@vm2
+check_expected "expected report mtime" 1 "${here}/expected/report-mtime.txt" \
+    -- compare --become none --check etc --etc-dirs /scenario/mtime --with-mtime \
+    root@vm1 root@vm2
 if grep -l SECRET "${work}"/*.out; then
     fail "sensitive content in a report"
 else
