@@ -23,7 +23,7 @@ pub enum WalkItem {
 
 // One message at a time over a session with collect mode.
 pub trait Transport {
-    fn target(&self) -> &str;
+    fn hostname(&self) -> &str;
     fn send(&mut self, r: &Request) -> Result<()>;
     fn recv(&mut self) -> Result<Response>;
 }
@@ -36,7 +36,7 @@ pub trait Client: Transport {
             Response::Pong { nonce: n } if n == nonce => Ok(()),
             other => bail!(
                 "unexpected answer from {} to ping: {other:?}",
-                self.target()
+                self.hostname()
             ),
         }
     }
@@ -50,12 +50,12 @@ pub trait Client: Transport {
                 Response::Chunk(b) => {
                     data.extend_from_slice(&b);
                     if data.len() as u64 > max {
-                        bail!("{} sent more data than requested", self.target());
+                        bail!("{} sent more data than requested", self.hostname());
                     }
                 }
                 Response::ChunkEnd => return Ok(Ok(data)),
                 Response::Error { kind, message } => return Ok(Err((kind, message))),
-                other => bail!("unexpected answer from {}: {other:?}", self.target()),
+                other => bail!("unexpected answer from {}: {other:?}", self.hostname()),
             }
         }
     }
@@ -66,7 +66,7 @@ pub trait Client: Transport {
         let status = match self.chunks(u64::MAX)? {
             Ok(d) => d,
             Err((ErrorKind::NotFound, _)) => return Ok(None),
-            Err((_, m)) => bail!("cannot read the dpkg database on {}: {m}", self.target()),
+            Err((_, m)) => bail!("cannot read the dpkg database on {}: {m}", self.hostname()),
         };
 
         let mut names = Vec::new();
@@ -93,7 +93,7 @@ pub trait Client: Transport {
             }
         })?;
         if let Some(e) = error {
-            bail!("cannot read the dpkg journal on {}: {e}", self.target());
+            bail!("cannot read the dpkg journal on {}: {e}", self.hostname());
         }
         names.sort();
 
@@ -111,7 +111,7 @@ pub trait Client: Transport {
                 Err((_, m)) => bail!(
                     "cannot read the dpkg journal entry {} on {}: {m}",
                     String::from_utf8_lossy(&path),
-                    self.target()
+                    self.hostname()
                 ),
             }
         }
@@ -133,9 +133,9 @@ pub trait Client: Transport {
                 Response::WalkError { path, message } => sink(WalkItem::Error { path, message }),
                 Response::WalkEnd => return Ok(()),
                 Response::Error { message, .. } => {
-                    bail!("{} refused the request: {message}", self.target())
+                    bail!("{} refused the request: {message}", self.hostname())
                 }
-                other => bail!("unexpected answer from {}: {other:?}", self.target()),
+                other => bail!("unexpected answer from {}: {other:?}", self.hostname()),
             }
         }
     }
@@ -157,7 +157,7 @@ pub mod fake {
     // Answers each request with what `answer` returns and keeps the requests.
     #[expect(missing_debug_implementations, reason = "holds a closure")]
     pub struct FakeConnection {
-        target: String,
+        hostname: String,
         answer: Answer,
         queue: VecDeque<Response>,
         pub sent: Vec<Request>,
@@ -165,11 +165,11 @@ pub mod fake {
 
     impl FakeConnection {
         pub fn new(
-            target: &str,
+            hostname: &str,
             answer: impl FnMut(&Request) -> Vec<Response> + Send + 'static,
         ) -> FakeConnection {
             FakeConnection {
-                target: target.to_string(),
+                hostname: hostname.to_string(),
                 answer: Box::new(answer),
                 queue: VecDeque::new(),
                 sent: Vec::new(),
@@ -178,8 +178,8 @@ pub mod fake {
     }
 
     impl Transport for FakeConnection {
-        fn target(&self) -> &str {
-            &self.target
+        fn hostname(&self) -> &str {
+            &self.hostname
         }
 
         fn send(&mut self, r: &Request) -> Result<()> {

@@ -156,6 +156,8 @@ Only regular files get a content diff: those whose hashes differ, that are not s
 
 An error for a single path, for example while hashing, is listed and makes the exit code 2, since the comparison is then incomplete. Files that vanish during the walk are ignored.
 
+Reports and messages name a target without its user name (see [decisions.md](decisions.md#output-name-and-distribution)).
+
 The report for people is grouped by directory. `--format json` is for scripts; it converts paths to UTF-8, lossily.
 
 ## Command line

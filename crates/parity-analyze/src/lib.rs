@@ -243,8 +243,8 @@ fn run(cli: Cli) -> Result<i32> {
             let mut c = Connection::open(&target, &conn.options())?;
             c.ping()?;
             println!(
-                "{target}: collect mode running, parity {} (protocol {})",
-                c.remote.version, c.remote.protocol
+                "{}: collect mode running, parity {} (protocol {})",
+                c.hostname, c.remote.version, c.remote.protocol
             );
             c.close()?;
             Ok(0)
@@ -256,10 +256,11 @@ fn run(cli: Cli) -> Result<i32> {
         } => {
             let mut c = Connection::open(&target, &conn.options())?;
             let list = c.dpkg_packages()?;
+            let hostname = c.hostname.clone();
             c.close()?;
             let Some(list) = list else {
                 return Err(Error(format!(
-                    "{target} has no dpkg database; package collection supports Debian-based systems only"
+                    "{hostname} has no dpkg database; package collection supports Debian-based systems only"
                 )));
             };
             match format {
@@ -343,7 +344,7 @@ fn compare(a: &CompareArgs) -> Result<i32> {
     // One after the other, so password prompts do not mix.
     let mut ca = Connection::open(&a.target_a, &opts)?;
     let mut cb = Connection::open(&a.target_b, &opts)?;
-    let targets = [a.target_a.clone(), a.target_b.clone()];
+    let targets = [ca.hostname.clone(), cb.hostname.clone()];
     let mut notes = Vec::new();
 
     let packages = if a.check.contains(&Check::Packages) {

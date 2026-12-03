@@ -300,7 +300,8 @@ check "ping sudo" 0 "collect mode running" \
     --password testerpw -- ping vm1
 check "ping su" 0 "collect mode running" \
     --password rootpw -- ping --become su vm1
-check "ping none as root" 0 "collect mode running" \
+# The user name of the target is not shown.
+check "ping none as root" 0 "^vm1: collect mode running" \
     -- ping --become none root@vm1
 check "packages" 0 "^ *ii +bash +amd64" \
     --password testerpw -- packages vm1

@@ -68,6 +68,17 @@ pub fn validate_target(t: &str) -> Result<()> {
     Ok(())
 }
 
+// The target as reports and messages show it: without the user name, which
+// is the operator's login, not part of the machine. See docs/decisions.md.
+pub fn hostname(target: &str) -> String {
+    let (scheme, rest) = match target.strip_prefix("ssh://") {
+        Some(r) => ("ssh://", r),
+        None => ("", target),
+    };
+    let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    format!("{scheme}{host}")
+}
+
 fn validate_parity_path(p: &str) -> Result<()> {
     if p.is_empty() || p.starts_with('-') || p.chars().any(char::is_control) {
         bail!("invalid --parity-path {p:?}");
@@ -114,15 +125,15 @@ struct StderrForward {
 }
 
 impl StderrForward {
-    fn start(target: &str, r: impl Read + Send + 'static) -> Self {
+    fn start(hostname: &str, r: impl Read + Send + 'static) -> Self {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let keep = lines.clone();
-        let target = target.to_string();
+        let hostname = hostname.to_string();
         let thread = std::thread::spawn(move || {
             for line in BufReader::new(r).split(b'\n') {
                 let Ok(line) = line else { break };
                 let line = String::from_utf8_lossy(&line).trim_end().to_string();
-                eprintln!("[{target}] {line}");
+                eprintln!("[{hostname}] {line}");
                 let mut k = keep.lock().unwrap();
                 k.push(line);
                 if k.len() > 20 {
@@ -206,7 +217,7 @@ pub fn random_token(n: usize) -> Result<String> {
 // A running collect mode on one target.
 #[derive(Debug)]
 pub struct Connection {
-    pub target: String,
+    pub hostname: String,
     child: Child,
     stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
@@ -260,9 +271,9 @@ pub fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String
     }
 }
 
-fn version_mismatch(target: &str, protocol: u32, version: &str) -> Error {
+fn version_mismatch(hostname: &str, protocol: u32, version: &str) -> Error {
     Error(format!(
-        "version mismatch on {target}: local parity {} (protocol {}), remote parity {version} (protocol {protocol}); install the same version on both sides",
+        "version mismatch on {hostname}: local parity {} (protocol {}), remote parity {version} (protocol {protocol}); install the same version on both sides",
         env!("CARGO_PKG_VERSION"),
         parity_proto::PROTOCOL_VERSION,
     ))
@@ -273,13 +284,14 @@ impl Connection {
     pub fn open(target: &str, opts: &SshOptions) -> Result<Connection> {
         validate_target(target)?;
         validate_parity_path(&opts.parity_path)?;
+        let hostname = hostname(target);
         match opts.become_ {
-            Become::None => Self::open_direct(target, opts),
-            b => Self::open_escalated(target, opts, b),
+            Become::None => Self::open_direct(target, &hostname, opts),
+            b => Self::open_escalated(target, &hostname, opts, b),
         }
     }
 
-    fn spawn(target: &str, opts: &SshOptions, args: Vec<OsString>) -> Result<Child> {
+    fn spawn(hostname: &str, opts: &SshOptions, args: Vec<OsString>) -> Result<Child> {
         Command::new(&opts.ssh_program)
             .args(args)
             .stdin(Stdio::piped())
@@ -288,23 +300,23 @@ impl Connection {
             .spawn()
             .map_err(|e| {
                 Error(format!(
-                    "cannot run {}: {e}; Parity needs the ssh client to reach {target}",
+                    "cannot run {}: {e}; Parity needs the ssh client to reach {hostname}",
                     opts.ssh_program.to_string_lossy()
                 ))
             })
     }
 
     fn from_child(
-        target: &str,
+        hostname: &str,
         opts: &SshOptions,
         mut child: Child,
         control: Option<ControlPath>,
     ) -> Connection {
         let stdin = child.stdin.take().map(BufWriter::new);
         let stdout = BufReader::new(child.stdout.take().expect("piped"));
-        let stderr = StderrForward::start(target, child.stderr.take().expect("piped"));
+        let stderr = StderrForward::start(hostname, child.stderr.take().expect("piped"));
         Connection {
-            target: target.to_string(),
+            hostname: hostname.to_string(),
             child,
             stdin,
             stdout,
@@ -318,18 +330,23 @@ impl Connection {
         }
     }
 
-    fn open_direct(target: &str, opts: &SshOptions) -> Result<Connection> {
+    fn open_direct(target: &str, hostname: &str, opts: &SshOptions) -> Result<Connection> {
         let remote = format!("{} collect", sh_quote(&opts.parity_path));
         let args = ssh_args(opts, &[OsStr::new("-T")], target, &remote);
-        let child = Self::spawn(target, opts, args)?;
-        let mut c = Self::from_child(target, opts, child, None);
+        let child = Self::spawn(hostname, opts, args)?;
+        let mut c = Self::from_child(hostname, opts, child, None);
         c.handshake()?;
         Ok(c)
     }
 
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    fn open_escalated(target: &str, opts: &SshOptions, b: Become) -> Result<Connection> {
+    fn open_escalated(
+        target: &str,
+        hostname: &str,
+        opts: &SshOptions,
+        b: Become,
+    ) -> Result<Connection> {
         let control = ControlPath::new()?;
         let nonce = random_token(32)?;
         let remote = format!("{} hold {nonce}", sh_quote(&opts.parity_path));
@@ -342,11 +359,11 @@ impl Connection {
             OsStr::new("-o"),
             OsStr::new("ControlPersist=no"),
         ];
-        let child = Self::spawn(target, opts, ssh_args(opts, &extra, target, &remote))?;
-        let mut c = Self::from_child(target, opts, child, Some(control));
+        let child = Self::spawn(hostname, opts, ssh_args(opts, &extra, target, &remote))?;
+        let mut c = Self::from_child(hostname, opts, child, Some(control));
         let hold = c.read_hold_line()?;
         if hold.protocol != parity_proto::PROTOCOL_VERSION {
-            let e = version_mismatch(target, hold.protocol, &hold.version);
+            let e = version_mismatch(hostname, hold.protocol, &hold.version);
             c.kill();
             return Err(e);
         }
@@ -367,11 +384,11 @@ impl Connection {
             });
             if status.code() == Some(255) {
                 bail!(
-                    "ssh to {target} failed during privilege escalation ({code}); see ssh's message above"
+                    "ssh to {hostname} failed during privilege escalation ({code}); see ssh's message above"
                 );
             }
             bail!(
-                "privilege escalation with {} on {target} failed ({code}): wrong password, not allowed, or {} not available; see the message above",
+                "privilege escalation with {} on {hostname} failed ({code}): wrong password, not allowed, or {} not available; see the message above",
                 b.name(),
                 b.name()
             );
@@ -401,20 +418,20 @@ impl Connection {
             if line.starts_with("PARITY-HOLD") {
                 bail!(
                     "unrecognised answer from parity on {}: {}",
-                    self.target,
+                    self.hostname,
                     line.trim_end()
                 );
             }
-            eprintln!("[{}] {}", self.target, line.trim_end());
+            eprintln!("[{}] {}", self.hostname, line.trim_end());
         }
-        bail!("no answer from parity on {}", self.target)
+        bail!("no answer from parity on {}", self.hostname)
     }
 
     fn ended_early(&mut self) -> Error {
         drop(self.stdin.take());
         let status = self.child.wait().ok();
         let lines = self.stderr.finish();
-        classify_exit(&self.target, &self.opts, status, &lines)
+        classify_exit(&self.hostname, &self.opts, status, &lines)
     }
 
     // Not unit tested: talks to a real ssh process, e2e tests.
@@ -434,18 +451,18 @@ impl Connection {
         let frame = match read_frame(&mut self.stdout, MAX_FRAME) {
             Ok(Some(f)) => f,
             Ok(None) | Err(parity_proto::Error::Truncated) => return Err(self.ended_early()),
-            Err(e) => bail!("cannot read from {}: {e}", self.target),
+            Err(e) => bail!("cannot read from {}: {e}", self.hostname),
         };
         let hello = match Hello::decode(&frame) {
             Ok(h) => h,
             Err(parity_proto::Error::BadMagic) => bail!(
                 "unexpected output from {} instead of the Parity protocol; do shell startup files on the target print text?",
-                self.target
+                self.hostname
             ),
-            Err(e) => bail!("invalid hello from {}: {e}", self.target),
+            Err(e) => bail!("invalid hello from {}: {e}", self.hostname),
         };
         if hello.protocol != parity_proto::PROTOCOL_VERSION {
-            let e = version_mismatch(&self.target, hello.protocol, &hello.version);
+            let e = version_mismatch(&self.hostname, hello.protocol, &hello.version);
             self.kill();
             return Err(e);
         }
@@ -458,7 +475,7 @@ impl Connection {
     #[cfg_attr(test, mutants::skip)]
     fn write(&mut self, frame: &[u8]) -> Result<()> {
         let Some(stdin) = self.stdin.as_mut() else {
-            bail!("connection to {} is closed", self.target)
+            bail!("connection to {} is closed", self.hostname)
         };
         if write_frame(stdin, frame).is_err() {
             return Err(self.ended_early());
@@ -475,7 +492,7 @@ impl Connection {
             Response::Bye => {}
             other => bail!(
                 "unexpected answer from {} to the end request: {other:?}",
-                self.target
+                self.hostname
             ),
         }
         drop(self.stdin.take());
@@ -488,8 +505,8 @@ impl Connection {
 // Not unit tested: talks to a real ssh process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
 impl Transport for Connection {
-    fn target(&self) -> &str {
-        &self.target
+    fn hostname(&self) -> &str {
+        &self.hostname
     }
 
     fn send(&mut self, r: &Request) -> Result<()> {
@@ -499,9 +516,9 @@ impl Transport for Connection {
     fn recv(&mut self) -> Result<Response> {
         match read_frame(&mut self.stdout, MAX_FRAME) {
             Ok(Some(f)) => Response::decode(&f)
-                .map_err(|e| Error(format!("invalid answer from {}: {e}", self.target))),
+                .map_err(|e| Error(format!("invalid answer from {}: {e}", self.hostname))),
             Ok(None) | Err(parity_proto::Error::Truncated) => Err(self.ended_early()),
-            Err(e) => bail!("cannot read from {}: {e}", self.target),
+            Err(e) => bail!("cannot read from {}: {e}", self.hostname),
         }
     }
 }
@@ -522,7 +539,7 @@ impl Drop for Connection {
 
 // The error, with a hint, for an ssh session that ended too early.
 pub fn classify_exit(
-    target: &str,
+    hostname: &str,
     opts: &SshOptions,
     status: Option<ExitStatus>,
     stderr: &[String],
@@ -530,19 +547,19 @@ pub fn classify_exit(
     let text = stderr.join("\n");
     match status.and_then(|s| s.code()) {
         Some(255) => Error(format!(
-            "ssh to {target} failed (exit status 255); see ssh's message above"
+            "ssh to {hostname} failed (exit status 255); see ssh's message above"
         )),
         Some(126 | 127) => Error(format!(
-            "parity not found or not executable on {target} as '{}'; install it there (for example in /usr/local/bin) or point to it with --parity-path",
+            "parity not found or not executable on {hostname} as '{}'; install it there (for example in /usr/local/bin) or point to it with --parity-path",
             opts.parity_path
         )),
         Some(1) if text.contains("must run as root") => Error(format!(
-            "collect mode on {target} is not running as root; use --become sudo or --become su, or log in as root"
+            "collect mode on {hostname} is not running as root; use --become sudo or --become su, or log in as root"
         )),
         Some(code) => Error(format!(
-            "parity on {target} ended with exit status {code}; see the messages above"
+            "parity on {hostname} ended with exit status {code}; see the messages above"
         )),
-        None => Error(format!("parity on {target} ended unexpectedly")),
+        None => Error(format!("parity on {hostname} ended unexpectedly")),
     }
 }
 
@@ -563,6 +580,21 @@ mod tests {
             "alias-1",
         ] {
             assert!(validate_target(t).is_ok(), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn hostname_hides_the_user() {
+        for (t, want) in [
+            ("host", "host"),
+            ("alias-1", "alias-1"),
+            ("user@host", "host"),
+            ("a@b@host", "host"),
+            ("ssh://host:2222", "ssh://host:2222"),
+            ("ssh://user@host:2222", "ssh://host:2222"),
+            ("ssh://user@[fe80::1]:2222", "ssh://[fe80::1]:2222"),
+        ] {
+            assert_eq!(hostname(t), want, "{t:?}");
         }
     }
 

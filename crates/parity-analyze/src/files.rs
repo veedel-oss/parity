@@ -412,7 +412,10 @@ pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Resu
         sensitive: opts.sensitive.clone(),
         batch_size: 0,
     };
-    let targets = [conns[0].target().to_string(), conns[1].target().to_string()];
+    let targets = [
+        conns[0].hostname().to_string(),
+        conns[1].hostname().to_string(),
+    ];
     let [ca, cb] = conns;
     let mut merged = std::thread::scope(|s| -> Result<Merged> {
         let mut streams = Vec::new();
