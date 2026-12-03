@@ -178,6 +178,102 @@
         ]
       },
       {
+        "path": "\"/scenario/names/ space\"",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "5c73e7e3dcbb",
+            "b": "ccd433e50931"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- \"vm1:/scenario/names/ space\"\n+++ \"vm2:/scenario/names/ space\"\n@@ -1 +1 @@\n-a\n+b\n"
+        }
+      },
+      {
+        "path": "/scenario/names/-dash",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "5c73e7e3dcbb",
+            "b": "ccd433e50931"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/scenario/names/-dash\n+++ vm2:/scenario/names/-dash\n@@ -1 +1 @@\n-a\n+b\n"
+        }
+      },
+      {
+        "path": "\"/scenario/names/esc\\033[31mred\"",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "5c73e7e3dcbb",
+            "b": "ccd433e50931"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- \"vm1:/scenario/names/esc\\033[31mred\"\n+++ \"vm2:/scenario/names/esc\\033[31mred\"\n@@ -1 +1 @@\n-a\n+b\n"
+        }
+      },
+      {
+        "path": "\"/scenario/names/latin\\351\"",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "5c73e7e3dcbb",
+            "b": "ccd433e50931"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- \"vm1:/scenario/names/latin\\351\"\n+++ \"vm2:/scenario/names/latin\\351\"\n@@ -1 +1 @@\n-a\n+b\n"
+        }
+      },
+      {
+        "path": "\"/scenario/names/new\\nline\"",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "5c73e7e3dcbb",
+            "b": "ccd433e50931"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- \"vm1:/scenario/names/new\\nline\"\n+++ \"vm2:/scenario/names/new\\nline\"\n@@ -1 +1 @@\n-a\n+b\n"
+        }
+      },
+      {
+        "path": "\"/scenario/names/tab\\there\"",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "content",
+            "a": "5c73e7e3dcbb",
+            "b": "ccd433e50931"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- \"vm1:/scenario/names/tab\\there\"\n+++ \"vm2:/scenario/names/tab\\there\"\n@@ -1 +1 @@\n-a\n+b\n"
+        }
+      },
+      {
         "path": "/scenario/new file.conf",
         "presence": "only_b",
         "type": "file"

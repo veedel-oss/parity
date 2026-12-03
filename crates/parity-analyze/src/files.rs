@@ -97,8 +97,66 @@ impl FileReport {
     }
 }
 
+// A path from a target as text, in reports, JSON and messages, quoted as git
+// quotes paths (docs/architecture.md, Errors and output).
 pub fn show(p: &[u8]) -> String {
-    String::from_utf8_lossy(p).into_owned()
+    if !needs_quotes(p) {
+        // Valid UTF-8, checked by `needs_quotes`.
+        return String::from_utf8_lossy(p).into_owned();
+    }
+    let mut s = String::with_capacity(p.len() + 2);
+    s.push('"');
+    for chunk in p.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\u{7}' => s.push_str(r"\a"),
+                '\u{8}' => s.push_str(r"\b"),
+                '\t' => s.push_str(r"\t"),
+                '\n' => s.push_str(r"\n"),
+                '\u{b}' => s.push_str(r"\v"),
+                '\u{c}' => s.push_str(r"\f"),
+                '\r' => s.push_str(r"\r"),
+                '"' => s.push_str(r#"\""#),
+                '\\' => s.push_str(r"\\"),
+                c if is_unsafe(c) => {
+                    let mut buf = [0; 4];
+                    for b in c.encode_utf8(&mut buf).bytes() {
+                        let _ = write!(s, "\\{b:03o}");
+                    }
+                }
+                c => s.push(c),
+            }
+        }
+        for b in chunk.invalid() {
+            let _ = write!(s, "\\{b:03o}");
+        }
+    }
+    s.push('"');
+    s
+}
+
+// Control characters, and the marks that change the direction of text.
+fn is_unsafe(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0}'..='\u{1f}'
+            | '\u{7f}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+// As git, and also for a name with a space at its start or end, which would
+// not show otherwise.
+fn needs_quotes(p: &[u8]) -> bool {
+    let Ok(s) = std::str::from_utf8(p) else {
+        return true;
+    };
+    s.chars().any(|c| c == '"' || c == '\\' || is_unsafe(c))
+        || s.split('/').any(|n| n.starts_with(' ') || n.ends_with(' '))
 }
 
 // Orders paths component by component, the order of a depth-first walk with
@@ -487,8 +545,8 @@ fn fetch_contents<C: Client + Send>(
             d.content = Some(match (a, b) {
                 (Ok(a), Ok(b)) => content_diff(
                     [
-                        &format!("{}:{}", targets[0], d.path),
-                        &format!("{}:{}", targets[1], d.path),
+                        &show(&[targets[0].as_bytes(), b":", &d.raw_path].concat()),
+                        &show(&[targets[1].as_bytes(), b":", &d.raw_path].concat()),
                     ],
                     &a,
                     &b,
@@ -696,6 +754,36 @@ mod tests {
         let m = run(vec![x], vec![f("/etc/a")], &opts());
         assert_eq!(m.report.errors.len(), 1);
         assert_eq!(m.report.errors[0].target, "a");
+    }
+
+    #[test]
+    fn paths_are_quoted_as_git_does() {
+        for (p, want) in [
+            (&b"/etc/a b.conf"[..], "/etc/a b.conf"),
+            (b"/etc/\xc3\xa9t\xc3\xa9", "/etc/\u{e9}t\u{e9}"),
+            (b"/etc/-dash", "/etc/-dash"),
+            (b"/a\\b", r#""/a\\b""#),
+            (b"/q\"x", r#""/q\"x""#),
+            (b"/new\nline", r#""/new\nline""#),
+            (b"/c\x07\x08\t\x0b\x0c\r", r#""/c\a\b\t\v\f\r""#),
+            (b"/esc\x1b[31m", r#""/esc\033[31m""#),
+            (b"/nul\x01\x1f", r#""/nul\001\037""#),
+            (b"/del\x7f", r#""/del\177""#),
+            (b"/latin\xe9", r#""/latin\351""#),
+            (b"/c1\xc2\x80\xc2\x9f", r#""/c1\302\200\302\237""#),
+            (b"/rtl\xe2\x80\xae", r#""/rtl\342\200\256""#),
+            (b"/arabic\xd8\x9c", r#""/arabic\330\234""#),
+            (b"/lrm\xe2\x80\x8e", r#""/lrm\342\200\216""#),
+            (b"/rlm\xe2\x80\x8f", r#""/rlm\342\200\217""#),
+            (b"/embed\xe2\x80\xaa", r#""/embed\342\200\252""#),
+            (b"/isolate\xe2\x81\xa6", r#""/isolate\342\201\246""#),
+            (b"/isolate\xe2\x81\xa9", r#""/isolate\342\201\251""#),
+            (b"/x/ lead", r#""/x/ lead""#),
+            (b"/x/trail /y", r#""/x/trail /y""#),
+            (b"/x/mid dle", "/x/mid dle"),
+        ] {
+            assert_eq!(show(p), want, "{p:?}");
+        }
     }
 
     #[test]

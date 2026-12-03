@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::files::{Content, FileReport, Presence};
+use crate::files::{Content, FileReport, Presence, show};
 use crate::packages::{Package, PackageDiff};
 
 #[derive(Debug, Serialize)]
@@ -167,11 +167,13 @@ fn text_packages(out: &mut String, p: &PackageDiff, a: &str, b: &str) {
     table(out, &rows);
 }
 
-fn parent(p: &str) -> &str {
-    match p.rfind('/') {
-        Some(0) => "/",
-        Some(i) => &p[..i],
-        None => p,
+// The directory and the name of a path; `/` is its own name.
+fn split(p: &[u8]) -> (&[u8], &[u8]) {
+    match p.iter().rposition(|&c| c == b'/') {
+        _ if p == b"/" => (p, p),
+        Some(0) => (b"/", &p[1..]),
+        Some(i) => (&p[..i], &p[i + 1..]),
+        None => (p, p),
     }
 }
 
@@ -189,16 +191,12 @@ fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
     );
     let mut dir = None;
     for d in &f.differences {
-        let p = parent(&d.path);
+        let (p, name) = split(&d.raw_path);
         if dir != Some(p) {
-            let _ = writeln!(out, "{p}");
+            let _ = writeln!(out, "{}", show(p));
             dir = Some(p);
         }
-        let name = if d.path == "/" {
-            "/"
-        } else {
-            &d.path[p.len() + usize::from(p != "/")..]
-        };
+        let name = show(name);
         let what = match d.presence {
             Presence::OnlyA => format!("only on {a}"),
             Presence::OnlyB => format!("only on {b}"),
@@ -433,6 +431,26 @@ Result: differences found
         let s = Report::new(t(), Some(none), None, vec![]).text();
         assert!(
             s.contains("Packages: identical\n\nResult: identical\n"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn split_paths() {
+        assert_eq!(split(b"/"), (&b"/"[..], &b"/"[..]));
+        assert_eq!(split(b"/etc"), (&b"/"[..], &b"etc"[..]));
+        assert_eq!(split(b"/etc/a/b"), (&b"/etc/a"[..], &b"b"[..]));
+        assert_eq!(split(b"rel"), (&b"rel"[..], &b"rel"[..]));
+    }
+
+    #[test]
+    fn text_quotes_odd_names() {
+        let mut d = diff("");
+        d.raw_path = b"/etc/new\nline/ lead".to_vec();
+        d.path = show(&d.raw_path);
+        let s = Report::new(t(), None, Some(files(vec![d], vec![])), vec![]).text();
+        assert!(
+            s.contains("\"/etc/new\\nline\"\n  changed         file       \" lead\"\n"),
             "{s}"
         );
     }

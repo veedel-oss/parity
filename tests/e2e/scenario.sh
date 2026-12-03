@@ -129,5 +129,13 @@ if [[ ${side} == b ]]; then
     printf 'SECRET-%s\n' "${side}" >/etc/ssl/private/scenario.key
 fi
 
+# Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
+# an escape sequence, a leading - and a leading space. On both sides with a
+# different content, so each also gets a diff header.
+mkdir names
+for name in $'new\nline' $'tab\there' $'latin\xe9' $'esc\e[31mred' -dash ' space'; do
+    printf '%s\n' "${side}" >"names/${name}"
+done
+
 # Excluded in run.sh.
 printf '%s\n' "${side}" >cache/state

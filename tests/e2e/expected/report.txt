@@ -5,7 +5,7 @@ Packages: 2 differences
   parity-scenario      all   -        1.0
   parity-scenario-app  all   1.0      1.1
 
-Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 15 differences
+Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 21 differences
 /etc/cron.d
   only on vm2  file       parity-scenario
 /etc/default
@@ -52,6 +52,50 @@ Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_k
 /scenario
   changed      symlink    link
       link target: etc/app/app.conf -> etc/motd
+/scenario/names
+  changed      file       " space"
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- "vm1:/scenario/names/ space"
+      +++ "vm2:/scenario/names/ space"
+      @@ -1 +1 @@
+      -a
+      +b
+  changed      file       -dash
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- vm1:/scenario/names/-dash
+      +++ vm2:/scenario/names/-dash
+      @@ -1 +1 @@
+      -a
+      +b
+  changed      file       "esc\033[31mred"
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- "vm1:/scenario/names/esc\033[31mred"
+      +++ "vm2:/scenario/names/esc\033[31mred"
+      @@ -1 +1 @@
+      -a
+      +b
+  changed      file       "latin\351"
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- "vm1:/scenario/names/latin\351"
+      +++ "vm2:/scenario/names/latin\351"
+      @@ -1 +1 @@
+      -a
+      +b
+  changed      file       "new\nline"
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- "vm1:/scenario/names/new\nline"
+      +++ "vm2:/scenario/names/new\nline"
+      @@ -1 +1 @@
+      -a
+      +b
+  changed      file       "tab\there"
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- "vm1:/scenario/names/tab\there"
+      +++ "vm2:/scenario/names/tab\there"
+      @@ -1 +1 @@
+      -a
+      +b
+/scenario
   only on vm2  file       new file.conf
   only on vm1  directory  old (and 2 entries below)
   changed      file       owned

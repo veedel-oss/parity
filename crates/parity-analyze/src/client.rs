@@ -5,6 +5,7 @@ use parity_proto::{
 };
 
 use crate::error::{Result, bail};
+use crate::files;
 use crate::packages::{self, Package};
 use crate::ssh::random_nonce;
 
@@ -89,7 +90,7 @@ pub trait Client: Transport {
                     .then(|| e.path.clone())
             })),
             WalkItem::Error { path, message } => {
-                error.get_or_insert(format!("{}: {message}", String::from_utf8_lossy(&path)));
+                error.get_or_insert(format!("{}: {message}", files::show(&path)));
             }
         })?;
         if let Some(e) = error {
@@ -110,7 +111,7 @@ pub trait Client: Transport {
                 Err((ErrorKind::NotFound, _)) => {}
                 Err((_, m)) => bail!(
                     "cannot read the dpkg journal entry {} on {}: {m}",
-                    String::from_utf8_lossy(&path),
+                    files::show(&path),
                     self.hostname()
                 ),
             }
@@ -290,7 +291,7 @@ mod tests {
             got.push(match item {
                 WalkItem::Entries(v) => format!("{} entries", v.len()),
                 WalkItem::Error { path, message } => {
-                    format!("{}: {message}", String::from_utf8_lossy(&path))
+                    format!("{}: {message}", files::show(&path))
                 }
             });
         })
