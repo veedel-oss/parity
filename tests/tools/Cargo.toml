@@ -11,7 +11,7 @@ path = "lib.rs"
 
 [dependencies]
 # Always an exact version: make refuses anything else.
-cargo-deny = "=0.22.2"
+cargo-deny = "=0.22.3"
 cargo-fuzz = "=0.13.2"
 cargo-mutants = "=27.1.0"
 
