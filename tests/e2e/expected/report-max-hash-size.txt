@@ -1,0 +1,21 @@
+Comparing vm1 (a) with vm2 (b)
+
+Files below /scenario/hash: 3 differences
+/scenario/hash
+  changed      file  mode
+      mode: 0644 -> 0600
+  changed      file  other-size
+      size: 200 -> 300
+  changed      file  small
+      content: 5c73e7e3dcbb -> ccd433e50931
+      --- vm1:/scenario/hash/small
+      +++ vm2:/scenario/hash/small
+      @@ -1 +1 @@
+      -a
+      +b
+
+Skipped on purpose (2):
+  /scenario/hash/mode: larger than the hash size limit, content not compared
+  /scenario/hash/same-size: larger than the hash size limit, content not compared
+
+Result: differences found

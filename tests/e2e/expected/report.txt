@@ -179,6 +179,6 @@ Skipped on purpose (6):
   /scenario/hardlink.key: sensitive path, content not compared
   /scenario/secret.key: sensitive path, content not compared
 
-Excluded: /scenario/cache, /scenario/symlink-test
+Excluded: /scenario/cache, /scenario/hash, /scenario/symlink-test
 
 Result: differences found

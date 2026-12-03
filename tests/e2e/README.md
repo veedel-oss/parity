@@ -25,6 +25,7 @@ The static binary is installed in `/usr/local/bin` on both VMs and tested over r
     - half-configured
     - with a conffile changed by hand
   - modification times, compared with `--with-mtime`
+  - files above `--max-hash-size`, compared by metadata only
   - paths given to `--etc-dirs` that are symlinks, on one side only, or below a symlink (an error, exit code 2)
 - no report shows the content of a sensitive path, built in or added, or of a hard link to one, also with `--reveal-sensitive-metadata`
 - dpkg's journal

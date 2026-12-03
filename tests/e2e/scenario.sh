@@ -233,6 +233,19 @@ if [[ ${side} == b ]]; then
 fi
 touch -d '2020-01-01 00:00:00 UTC' mtime
 
+# Compared with --max-hash-size 100 in run.sh: files above it differ only by
+# their metadata.
+mkdir hash
+head -c 200 /dev/zero | tr '\0' "${side}" >hash/same-size
+head -c 200 /dev/zero | tr '\0' x >hash/mode
+printf '%s\n' "${side}" >hash/small
+if [[ ${side} == b ]]; then
+    head -c 300 /dev/zero | tr '\0' x >hash/other-size
+    chmod 0600 hash/mode
+else
+    head -c 200 /dev/zero | tr '\0' x >hash/other-size
+fi
+
 # Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
 # an escape sequence, a leading - and a leading space. On both sides with a
 # different content, so each also gets a diff header.
