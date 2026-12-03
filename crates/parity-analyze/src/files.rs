@@ -323,13 +323,15 @@ fn compare_pair(
     if same_kind && x.kind == FileKind::Regular && x.size.is_some() && y.size.is_some() {
         push("size", opt(x.size.as_ref()), opt(y.size.as_ref()));
     }
-    if same_kind
-        && x.kind == FileKind::Symlink
-        && x.link_target.is_some()
-        && y.link_target.is_some()
+    // Also against another type, so a symlink is shown with its target.
+    let target = |e: &Entry| match e.kind {
+        FileKind::Symlink => e.link_target.as_deref().map(show),
+        _ => Some("-".into()),
+    };
+    if (x.kind == FileKind::Symlink || y.kind == FileKind::Symlink)
+        && let (Some(a), Some(b)) = (target(x), target(y))
     {
-        let t = |v: &Option<Vec<u8>>| v.as_deref().map_or_default(show);
-        push("link target", t(&x.link_target), t(&y.link_target));
+        push("link target", a, b);
     }
     if same_kind && x.rdev.is_some() && y.rdev.is_some() {
         let n = |v: &Option<u64>| v.map_or_default(device);
@@ -854,6 +856,25 @@ mod tests {
             (c.field, c.a.as_str(), c.b.as_str()),
             ("device", "1:3", "1:5")
         );
+    }
+
+    #[test]
+    fn link_target_against_another_type() {
+        let mut link = e("/etc/l", FileKind::Symlink);
+        link.link_target = Some(b"/srv".to_vec());
+        let m = run(vec![link.clone()], vec![d("/etc/l")], &opts());
+        let c: Vec<_> = m.report.differences[0]
+            .changes
+            .iter()
+            .map(|c| (c.field, c.a.as_str(), c.b.as_str()))
+            .collect();
+        assert!(c.contains(&("link target", "/srv", "-")), "{c:?}");
+        let m = run(vec![d("/etc/l")], vec![link.clone()], &opts());
+        assert!(fields(&m).contains(&"link target"));
+        // Withheld for a sensitive path.
+        link.link_target = None;
+        let m = run(vec![link], vec![d("/etc/l")], &opts());
+        assert!(!fields(&m).contains(&"link target"));
     }
 
     #[test]

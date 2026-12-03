@@ -7,6 +7,7 @@ Files below /scenario/symlink-test/link, /scenario/symlink-test/link-or-dir, /sc
   changed      symlink    link-or-dir
       type: symlink -> directory
       mode: 0777 -> 0755
+      link target: /scenario/etc -> -
   only on vm2  directory  only (and 1 entry below)
 /scenario/symlink-test/link-or-dir
   only on vm2  file       file
