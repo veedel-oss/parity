@@ -206,6 +206,53 @@ check() {
     fi
 }
 
+# check_output NAME EXIT [DRIVE-OPTION]... -- SUBCOMMAND [ARG]...
+#
+# Passes if the exit code is EXIT, and keeps parity's own lines of the
+# output, the version of parity replaced by VERSION, for check_outputs. The
+# lines of sudo, su, ssh and the shell on the target differ between OSes.
+check_output() {
+    local name=$1 want=$2
+    shift 2
+    local drive=()
+    while [[ $1 != -- ]]; do
+        drive+=("$1")
+        shift
+    done
+    shift
+    local out rc=0
+    out=$(timeout 600 python3 "${here}/drive.py" "${drive[@]}" -- \
+        "${bin}" "$1" --ssh-config "${work}/ssh_config" "${@:2}" 2>&1) || rc=$?
+    {
+        printf '## %s: parity %s (exit %s)\n' "${name}" "$*" "${rc}"
+        printf '%s\n' "${out//parity ${version}/parity VERSION}" | tr -d '\r' |
+            grep -E '^(parity: |\[[^]]+\] parity [a-z]+: |[^ ]+: collect mode running)' || true
+    } >>"${work}/commands.out"
+    if [[ ${rc} == "${want}" ]]; then
+        ok "${name}"
+    else
+        fail "${name}: exit ${rc} (want ${want})"
+        head -40 <<<"${out}" | indent
+    fi
+}
+
+# check_outputs FILE
+#
+# Passes if the outputs check_output kept are the content of FILE. With
+# UPDATE_EXPECTED=1 it writes them to FILE first.
+check_outputs() {
+    local file=$1
+    if [[ -n ${UPDATE_EXPECTED:-} ]]; then
+        cp "${work}/commands.out" "${file}"
+    fi
+    if diff -u "${file}" "${work}/commands.out" >"${work}/expected.diff"; then
+        ok "expected command output"
+    else
+        fail "expected command output differs from ${file#"${root}"/}"
+        head -60 "${work}/expected.diff" | indent
+    fi
+}
+
 # check_expected NAME EXIT FILE -- SUBCOMMAND [ARG]...
 #
 # Passes if the exit code is EXIT and stdout is the content of FILE. Runs
@@ -275,6 +322,8 @@ download_image "${url}" "${cache}/${image}"
 
 (cd "${root}" && cargo build --release --locked --target "${target}")
 bin=${root}/target/${target}/release/parity
+version=$("${bin}" --version)
+version=${version#parity }
 test_list=$(test_executables)
 mapfile -t tests <<<"${test_list}"
 
@@ -322,13 +371,10 @@ done
 # Commands with sudo, with su and as root
 # ---------------------------------------------------------------------------
 
-check "ping sudo" 0 "collect mode running" \
-    --password testerpw -- ping vm1
-check "ping su" 0 "collect mode running" \
-    --password rootpw -- ping --become su vm1
+check_output "ping sudo" 0 --password testerpw -- ping vm1
+check_output "ping su" 0 --password rootpw -- ping --become su vm1
 # The user name of the target is not shown.
-check "ping none as root" 0 "^vm1: collect mode running" \
-    -- ping --become none root@vm1
+check_output "ping none as root" 0 -- ping --become none root@vm1
 check "packages" 0 "^ *ii +bash +amd64" \
     --password testerpw -- packages vm1
 check "compare with itself" 0 "Result: identical" \
@@ -346,20 +392,13 @@ check "pseudo fs never read" 0 "Result: identical" \
 # Escalation, connection and binary errors
 # ---------------------------------------------------------------------------
 
-check "none as non-root" 2 "not running as root" \
-    -- ping --become none vm1
-check "wrong password" 2 "escalation with sudo on vm1 failed" \
-    --password wrong -- ping vm1
-check "not in sudoers" 2 "escalation with sudo" \
-    --password nosudopw -- ping nosudo@vm1
-check "wrong su password" 2 "escalation with su" \
-    --password wrong -- ping --become su vm1
-check "binary not found" 2 "not found .*--parity-path" \
-    -- ping --parity-path /opt/none/parity vm1
-check "ssh failure" 2 "ssh to .* failed" \
-    -- ping --ssh-option Port=1 vm1
-check "option-like target" 2 "must not start with '-'" \
-    -- ping -- -oProxyCommand=x
+check_output "none as non-root" 2 -- ping --become none vm1
+check_output "wrong password" 2 --password wrong -- ping vm1
+check_output "not in sudoers" 2 --password nosudopw -- ping nosudo@vm1
+check_output "wrong su password" 2 --password wrong -- ping --become su vm1
+check_output "binary not found" 2 -- ping --parity-path /opt/none/parity vm1
+check_output "ssh failure" 2 -- ping --ssh-option Port=1 vm1
+check_output "option-like target" 2 -- ping -- -oProxyCommand=x
 
 # Refused before the password prompt. The stand-in prints a hold line of
 # protocol 99 (docs/architecture.md, parity hold).
@@ -367,17 +406,16 @@ vroot vm1 'cat >/usr/local/bin/parity-old && chmod 755 /usr/local/bin/parity-old
 #!/bin/sh
 echo "PARITY-HOLD 99 9.9.9 $$ 2f"
 EOS
-check "version mismatch before password" 2 "remote parity 9.9.9 \(protocol 99\)" \
+check_output "version mismatch before password" 2 \
     -- ping --parity-path /usr/local/bin/parity-old vm1
 vroot vm1 'rm /usr/local/bin/parity-old'
 
 vroot vm1 'mkdir -m 777 /opt/open && cp /usr/local/bin/parity /opt/open/'
-check "binary writable by others" 2 "can be changed by other users" \
-    -- ping --parity-path /opt/open/parity vm1
+check_output "binary writable by others" 2 -- ping --parity-path /opt/open/parity vm1
 vroot vm1 'chown 1001 /opt/open/parity && chmod 755 /opt/open'
-check "binary owned by another user" 2 "can be changed by other users" \
-    -- ping --parity-path /opt/open/parity vm1
+check_output "binary owned by another user" 2 -- ping --parity-path /opt/open/parity vm1
 vroot vm1 'rm -r /opt/open'
+check_outputs "${here}/expected/commands.txt"
 
 check_no_processes_left
 
@@ -474,6 +512,23 @@ check_expected "expected report patterns" 1 "${here}/expected/report-patterns.tx
     --exclude '/scenario/patterns/log-*-old' \
     --sensitive /scenario/patterns/secrets --sensitive '/scenario/patterns/*.pem' \
     root@vm1 root@vm2
+# The whole package list, against dpkg-query, while the scenario's packages
+# on hold, half-configured and removed (rc) are on vm2. The columns are
+# joined with single spaces, since their widths depend on the OS.
+"${bin}" packages --ssh-config "${work}/ssh_config" --become none root@vm2 |
+    awk 'NR > 1 { print $1, $2, $3, $4 }' | LC_ALL=C sort >"${work}/packages.out"
+# shellcheck disable=SC2016 # expands on the VM
+vroot vm2 'dpkg-query -W -f "\${db:Status-Abbrev} \${Package} \${Architecture} \${Version}\n"' |
+    awk '$1 !~ /^.n/ { print $1, $2, $3, $4 }' | LC_ALL=C sort >"${work}/dpkg-query.out"
+if diff -u "${work}/dpkg-query.out" "${work}/packages.out" >"${work}/packages.diff" &&
+    grep -qx 'hi parity-scenario-hold all 1.0' "${work}/packages.out" &&
+    grep -qx 'iF parity-scenario-half all 1.0' "${work}/packages.out" &&
+    grep -qx 'rc parity-scenario-rc all 1.0' "${work}/packages.out"; then
+    ok "packages as dpkg-query lists them"
+else
+    fail "packages differ from dpkg-query"
+    head -40 "${work}/packages.diff" | indent
+fi
 if grep -l SECRET "${work}"/*.out; then
     fail "sensitive content in a report"
 else

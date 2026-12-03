@@ -1,0 +1,29 @@
+## ping sudo: parity ping vm1 (exit 0)
+vm1: collect mode running, parity VERSION (protocol 2)
+## ping su: parity ping --become su vm1 (exit 0)
+vm1: collect mode running, parity VERSION (protocol 2)
+## ping none as root: parity ping --become none root@vm1 (exit 0)
+vm1: collect mode running, parity VERSION (protocol 2)
+## none as non-root: parity ping --become none vm1 (exit 2)
+[vm1] parity collect: must run as root (effective UID 0); the parity CLI starts it with sudo or su
+parity: collect mode on vm1 is not running as root; use --become sudo or --become su, or log in as root
+## wrong password: parity ping vm1 (exit 2)
+parity: privilege escalation with sudo on vm1 failed (exit status 1): wrong password, not allowed, or sudo not available; see the message above
+## not in sudoers: parity ping nosudo@vm1 (exit 2)
+parity: privilege escalation with sudo on vm1 failed (exit status 1): wrong password, not allowed, or sudo not available; see the message above
+## wrong su password: parity ping --become su vm1 (exit 2)
+parity: privilege escalation with su on vm1 failed (exit status 1): wrong password, not allowed, or su not available; see the message above
+## binary not found: parity ping --parity-path /opt/none/parity vm1 (exit 2)
+parity: parity not found or not executable on vm1 as '/opt/none/parity'; install it there (for example in /usr/local/bin) or point to it with --parity-path
+## ssh failure: parity ping --ssh-option Port=1 vm1 (exit 2)
+parity: ssh to vm1 failed (exit status 255); see ssh's message above
+## option-like target: parity ping -- -oProxyCommand=x (exit 2)
+parity: invalid target '-oProxyCommand=x': a target must not start with '-'
+## version mismatch before password: parity ping --parity-path /usr/local/bin/parity-old vm1 (exit 2)
+parity: version mismatch on vm1: local parity VERSION (protocol 2), remote parity 9.9.9 (protocol 99); install the same version on both sides
+## binary writable by others: parity ping --parity-path /opt/open/parity vm1 (exit 2)
+[vm1] parity hold: refusing to run /opt/open/parity as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
+parity: parity on vm1 ended with exit status 3; see the messages above
+## binary owned by another user: parity ping --parity-path /opt/open/parity vm1 (exit 2)
+[vm1] parity hold: refusing to run /opt/open/parity as root: /opt/open/parity can be changed by other users: it belongs to neither root nor you
+parity: parity on vm1 ended with exit status 3; see the messages above
