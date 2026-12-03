@@ -1,0 +1,2 @@
+# Byte for byte: the expected reports contain CRLF lines (tests/e2e/scenario.sh).
+tests/e2e/expected/** -text

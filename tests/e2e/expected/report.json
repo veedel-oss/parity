@@ -320,6 +320,109 @@
         ]
       },
       {
+        "path": "/scenario/text/crlf",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "21",
+            "b": "19"
+          },
+          {
+            "field": "content",
+            "a": "65e95a901931",
+            "b": "c485a951b147"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/scenario/text/crlf\n+++ vm2:/scenario/text/crlf\n@@ -1,2 +1,2 @@\n-listen 80\r\n-log info\r\n+listen 80\n+log info\n"
+        }
+      },
+      {
+        "path": "/scenario/text/empty",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "0",
+            "b": "17"
+          },
+          {
+            "field": "content",
+            "a": "99aa06d30147",
+            "b": "2ea81f798b2d"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/scenario/text/empty\n+++ vm2:/scenario/text/empty\n@@ -0,0 +1 @@\n+now with content\n"
+        }
+      },
+      {
+        "path": "/scenario/text/encoding",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "5",
+            "b": "6"
+          },
+          {
+            "field": "content",
+            "a": "07480e964b90",
+            "b": "2497c4c9a459"
+          }
+        ],
+        "content": {
+          "status": "binary"
+        }
+      },
+      {
+        "path": "/scenario/text/no-final-newline",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "14",
+            "b": "13"
+          },
+          {
+            "field": "content",
+            "a": "fcb91540ae11",
+            "b": "20568db67df1"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/scenario/text/no-final-newline\n+++ vm2:/scenario/text/no-final-newline\n@@ -1,3 +1,3 @@\n one\n two\n-three\n+three\n\\ No newline at end of file\n"
+        }
+      },
+      {
+        "path": "/scenario/text/nul",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "292",
+            "b": "293"
+          },
+          {
+            "field": "content",
+            "a": "e1cd70dee393",
+            "b": "1955019375fb"
+          }
+        ],
+        "content": {
+          "status": "binary"
+        }
+      },
+      {
         "path": "/scenario/thing",
         "presence": "both",
         "type": "file",

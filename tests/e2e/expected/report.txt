@@ -5,7 +5,7 @@ Packages: 2 differences
   parity-scenario      all   -        1.0
   parity-scenario-app  all   1.0      1.1
 
-Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 21 differences
+Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 26 differences
 /etc/cron.d
   only on vm2  file       parity-scenario
 /etc/default
@@ -104,6 +104,44 @@ Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_k
   only on vm2  directory  pkg (and 1 entry below)
   changed      file       secret.key
       mode: 0600 -> 0640
+/scenario/text
+  changed      file       crlf
+      size: 21 -> 19
+      content: 65e95a901931 -> c485a951b147
+      --- vm1:/scenario/text/crlf
+      +++ vm2:/scenario/text/crlf
+      @@ -1,2 +1,2 @@
+      -listen 80
+      -log info
+      +listen 80
+      +log info
+  changed      file       empty
+      size: 0 -> 17
+      content: 99aa06d30147 -> 2ea81f798b2d
+      --- vm1:/scenario/text/empty
+      +++ vm2:/scenario/text/empty
+      @@ -0,0 +1 @@
+      +now with content
+  changed      file       encoding
+      size: 5 -> 6
+      content: 07480e964b90 -> 2497c4c9a459
+      binary files differ
+  changed      file       no-final-newline
+      size: 14 -> 13
+      content: fcb91540ae11 -> 20568db67df1
+      --- vm1:/scenario/text/no-final-newline
+      +++ vm2:/scenario/text/no-final-newline
+      @@ -1,3 +1,3 @@
+       one
+       two
+      -three
+      +three
+      \ No newline at end of file
+  changed      file       nul
+      size: 292 -> 293
+      content: e1cd70dee393 -> 1955019375fb
+      binary files differ
+/scenario
   changed      file       thing
       type: file -> directory
       mode: 0644 -> 0755

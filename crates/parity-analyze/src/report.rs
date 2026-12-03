@@ -220,7 +220,8 @@ fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
         }
         match &d.content {
             Some(Content::Diff { diff }) => {
-                for l in diff.lines() {
+                // Not `lines`, which would drop the `\r` of CRLF lines.
+                for l in diff.split_terminator('\n') {
                     let _ = writeln!(out, "      {l}");
                 }
             }
@@ -433,6 +434,16 @@ Result: differences found
             s.contains("Packages: identical\n\nResult: identical\n"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn text_keeps_carriage_returns() {
+        let mut d = diff("/etc/crlf");
+        d.content = Some(Content::Diff {
+            diff: "@@ -1 +1 @@\n-a\r\n+a\n".into(),
+        });
+        let s = Report::new(t(), None, Some(files(vec![d], vec![])), vec![]).text();
+        assert!(s.contains("      -a\r\n      +a\n"), "{s:?}");
     }
 
     #[test]

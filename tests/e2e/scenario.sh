@@ -129,6 +129,23 @@ if [[ ${side} == b ]]; then
     printf 'SECRET-%s\n' "${side}" >/etc/ssl/private/scenario.key
 fi
 
+# Contents that are hard to diff: no newline at the end, CRLF against LF,
+# empty against not, Latin-1 against UTF-8, and a NUL far into a text.
+mkdir text
+if [[ ${side} == b ]]; then
+    printf 'one\ntwo\nthree' >text/no-final-newline
+    printf 'listen 80\nlog info\n' >text/crlf
+    printf 'now with content\n' >text/empty
+    printf 'caf\303\251\n' >text/encoding
+    { seq 1 100; printf '\0'; } >text/nul
+else
+    printf 'one\ntwo\nthree\n' >text/no-final-newline
+    printf 'listen 80\r\nlog info\r\n' >text/crlf
+    : >text/empty
+    printf 'caf\351\n' >text/encoding
+    seq 1 100 >text/nul
+fi
+
 # Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
 # an escape sequence, a leading - and a leading space. On both sides with a
 # different content, so each also gets a diff header.
