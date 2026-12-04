@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::files::{Content, FileReport, Presence, path_cmp, show};
+use crate::files::{Content, FileReport, Presence};
 use crate::packages::{Package, PackageDiff};
 
 #[derive(Debug, Serialize)]
@@ -167,18 +167,8 @@ fn text_packages(out: &mut String, p: &PackageDiff, a: &str, b: &str) {
     table(out, &rows);
 }
 
-// The directory and the name of a path; `/` is its own name.
-fn split(p: &[u8]) -> (&[u8], &[u8]) {
-    match p.iter().rposition(|&c| c == b'/') {
-        _ if p == b"/" => (p, p),
-        Some(0) => (b"/", &p[1..]),
-        Some(i) => (&p[..i], &p[i + 1..]),
-        None => (p, p),
-    }
-}
-
 fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
-    let count = f.differences.len();
+    let count = f.count();
     let _ = writeln!(
         out,
         "\nFiles below {}: {}",
@@ -189,62 +179,46 @@ fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
             plural(count, "difference", "differences")
         }
     );
-    let kw = f
-        .differences
-        .iter()
-        .map(|d| d.kind.len())
-        .max()
-        .unwrap_or(0);
-    // Grouped by directory, so that each heading appears once.
-    let mut sorted: Vec<_> = f.differences.iter().collect();
-    sorted.sort_by(|x, y| path_cmp(split(&x.raw_path).0, split(&y.raw_path).0));
-    let mut dir = None;
-    for d in sorted {
-        let (p, name) = split(&d.raw_path);
-        if dir != Some(p) {
-            let _ = writeln!(out, "{}", show(p));
-            dir = Some(p);
-        }
-        let name = show(name);
-        let what = match d.presence {
-            Presence::OnlyA => format!("only on {a}"),
-            Presence::OnlyB => format!("only on {b}"),
-            Presence::Both => "changed".into(),
+    if count > 0 {
+        let _ = writeln!(out, "(- only on {a}, + only on {b}, ~ changed)");
+    }
+    for d in &f.differences {
+        out.push('\n');
+        let marker = match d.presence {
+            Presence::OnlyA => '-',
+            Presence::OnlyB => '+',
+            Presence::Both => '~',
         };
-        let mut line = format!(
-            "  {what:<w$}  {:<kw$}  {name}",
-            d.kind,
-            w = a.len().max(b.len()) + 8
-        );
-        if let Some(k) = d.entries_below {
-            let _ = write!(
-                line,
-                " (and {} below)",
-                plural(usize::try_from(k).unwrap_or(usize::MAX), "entry", "entries")
-            );
-        }
-        let _ = writeln!(out, "{}", line.trim_end());
+        let below = |n: Option<u64>, one, many| {
+            n.map_or_default(|k| {
+                let k = usize::try_from(k).unwrap_or(usize::MAX);
+                format!(", {} below", plural(k, one, many))
+            })
+        };
+        let below = below(d.entries_below, "entry", "entries")
+            + &below(d.differences_below, "difference", "differences");
+        let _ = writeln!(out, "{marker} {} ({}{below})", d.path, d.kind);
         for c in &d.changes {
-            let _ = writeln!(out, "      {}: {} -> {}", c.field, c.a, c.b);
+            let _ = writeln!(out, "    {}: {} -> {}", c.field, c.a, c.b);
         }
         match &d.content {
             Some(Content::Diff { diff }) => {
                 // Not `lines`, which would drop the `\r` of CRLF lines.
                 for l in diff.split_terminator('\n') {
-                    let _ = writeln!(out, "      {l}");
+                    let _ = writeln!(out, "    {l}");
                 }
             }
             Some(Content::Binary) => {
-                let _ = writeln!(out, "      binary files differ");
+                let _ = writeln!(out, "    binary files differ");
             }
             Some(Content::TooLarge) => {
-                let _ = writeln!(out, "      content differs, too large for a diff");
+                let _ = writeln!(out, "    content differs, too large for a diff");
             }
             Some(Content::Sensitive) => {
-                let _ = writeln!(out, "      content differs, sensitive path: no diff");
+                let _ = writeln!(out, "    content differs, sensitive path: no diff");
             }
             Some(Content::Unavailable { reason }) => {
-                let _ = writeln!(out, "      content differs, no diff: {reason}");
+                let _ = writeln!(out, "    content differs, no diff: {reason}");
             }
             None => {}
         }
@@ -291,7 +265,7 @@ pub fn packages_text(list: &[Package]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::{Change, FileDiff, FileError, Skipped};
+    use crate::files::{Change, FileDiff, FileError, Skipped, show};
 
     fn files(differences: Vec<FileDiff>, errors: Vec<FileError>) -> FileReport {
         FileReport {
@@ -313,6 +287,7 @@ mod tests {
             presence: Presence::Both,
             kind: "file",
             entries_below: None,
+            differences_below: None,
             changes: vec![Change {
                 field: "mode",
                 a: "0644".into(),
@@ -358,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn text_groups_by_directory() {
+    fn text_shows_full_paths() {
         let r = Report::new(
             t(),
             None,
@@ -369,8 +344,7 @@ mod tests {
             vec![],
         );
         let s = r.text();
-        assert_eq!(s.matches("\n/etc\n").count(), 1, "{s}");
-        assert!(s.contains("\n/etc/ssh\n"), "{s}");
+        assert!(s.contains("\n\n~ /etc/ssh/c (file)\n"), "{s}");
         assert!(s.contains("mode: 0644 -> 0600"));
         assert!(s.contains("+y"));
         assert!(s.contains("Skipped on purpose"));
@@ -452,42 +426,7 @@ Result: differences found
             diff: "@@ -1 +1 @@\n-a\r\n+a\n".into(),
         });
         let s = Report::new(t(), None, Some(files(vec![d], vec![])), vec![]).text();
-        assert!(s.contains("      -a\r\n      +a\n"), "{s:?}");
-    }
-
-    #[test]
-    fn split_paths() {
-        assert_eq!(split(b"/"), (&b"/"[..], &b"/"[..]));
-        assert_eq!(split(b"/etc"), (&b"/"[..], &b"etc"[..]));
-        assert_eq!(split(b"/etc/a/b"), (&b"/etc/a"[..], &b"b"[..]));
-        assert_eq!(split(b"rel"), (&b"rel"[..], &b"rel"[..]));
-    }
-
-    #[test]
-    fn text_shows_each_directory_once() {
-        let r = Report::new(
-            t(),
-            None,
-            Some(files(
-                vec![
-                    diff("/etc/a"),
-                    diff("/etc/a/x"),
-                    diff("/etc/b"),
-                    diff("/etc-x/c"),
-                ],
-                vec![],
-            )),
-            vec![],
-        );
-        let s = r.text();
-        let headings: Vec<&str> = s.lines().filter(|l| l.starts_with('/')).collect();
-        assert_eq!(headings, ["/etc", "/etc/a", "/etc-x"], "{s}");
-        let names: Vec<&str> = s
-            .lines()
-            .filter(|l| l.starts_with("  changed"))
-            .filter_map(|l| l.split_whitespace().last())
-            .collect();
-        assert_eq!(names, ["a", "b", "x", "c"], "{s}");
+        assert!(s.contains("    -a\r\n    +a\n"), "{s:?}");
     }
 
     #[test]
@@ -497,28 +436,18 @@ Result: differences found
         d.path = show(&d.raw_path);
         let s = Report::new(t(), None, Some(files(vec![d], vec![])), vec![]).text();
         assert!(
-            s.contains("\"/etc/new\\nline\"\n  changed         file  \" lead\"\n"),
+            s.contains("\n~ \"/etc/new\\nline/ lead\" (file)\n"),
             "{s}"
         );
     }
 
     #[test]
-    fn text_kind_column_fits_the_widest() {
-        let mut dev = diff("/dev/b");
-        dev.kind = "char device";
-        let s = Report::new(
-            t(),
-            None,
-            Some(files(vec![diff("/dev/a"), dev], vec![])),
-            vec![],
-        )
-        .text();
-        assert!(s.contains("\n  changed         file         a\n"), "{s}");
-        assert!(s.contains("\n  changed         char device  b\n"), "{s}");
-    }
-
-    #[test]
     fn text_files_all_parts() {
+        let content = || Change {
+            field: "content",
+            a: "1".into(),
+            b: "2".into(),
+        };
         let mut only = diff("/etc/only");
         only.presence = Presence::OnlyA;
         only.kind = "directory";
@@ -531,15 +460,20 @@ Result: differences found
         root.content = Some(Content::Binary);
         let mut many = diff("/etc/many");
         many.entries_below = Some(2);
-        many.changes.clear();
+        many.changes = vec![content()];
         many.content = Some(Content::Unavailable {
             reason: "gone".into(),
         });
+        let mut parent = diff("/etc");
+        parent.kind = "directory";
+        parent.differences_below = Some(5);
+        parent.changes.clear();
+        parent.content = None;
         let mut big = diff("/etc/big");
-        big.changes.clear();
+        big.changes = vec![content()];
         big.content = Some(Content::TooLarge);
         let mut secret = diff("/etc/secret");
-        secret.changes.clear();
+        secret.changes = vec![content()];
         secret.content = Some(Content::Sensitive);
         let err = FileError {
             target: "host-a".into(),
@@ -547,7 +481,7 @@ Result: differences found
             message: "I/O error".into(),
         };
         let mut f = files(
-            vec![root, diff("/etc/a"), big, many, only, secret],
+            vec![root, parent, diff("/etc/a"), big, many, only, secret],
             vec![err],
         );
         f.excludes = vec!["/etc/skip".into(), "/etc/tmp".into()];
@@ -557,23 +491,33 @@ Result: differences found
             "Comparing host-a (a) with host-b (b)
 
 Files below /etc: 6 differences
-/
-  only on host-b  file       /
-      binary files differ
-/etc
-  changed         file       a
-      mode: 0644 -> 0600
-      --- a
-      +++ b
-      -x
-      +y
-  changed         file       big
-      content differs, too large for a diff
-  changed         file       many (and 2 entries below)
-      content differs, no diff: gone
-  only on host-a  directory  only (and 1 entry below)
-  changed         file       secret
-      content differs, sensitive path: no diff
+(- only on host-a, + only on host-b, ~ changed)
+
++ / (file)
+    binary files differ
+
+~ /etc (directory, 5 differences below)
+
+~ /etc/a (file)
+    mode: 0644 -> 0600
+    --- a
+    +++ b
+    -x
+    +y
+
+~ /etc/big (file)
+    content: 1 -> 2
+    content differs, too large for a diff
+
+~ /etc/many (file, 2 entries below)
+    content: 1 -> 2
+    content differs, no diff: gone
+
+- /etc/only (directory, 1 entry below)
+
+~ /etc/secret (file)
+    content: 1 -> 2
+    content differs, sensitive path: no diff
 
 Skipped on purpose (1):
   /etc/shadow: sensitive

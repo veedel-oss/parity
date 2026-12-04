@@ -55,6 +55,9 @@ pub struct FileDiff {
     // which are not listed one by one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entries_below: Option<u64>,
+    // For a directory: number of differences listed below it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differences_below: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<Change>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +97,17 @@ pub struct FileError {
 impl FileReport {
     pub fn has_differences(&self) -> bool {
         !self.differences.is_empty()
+    }
+
+    // Without the directories listed only for the differences below them.
+    pub fn count(&self) -> usize {
+        self.differences.iter().filter(|d| d.differs()).count()
+    }
+}
+
+impl FileDiff {
+    pub fn differs(&self) -> bool {
+        self.presence != Presence::Both || !self.changes.is_empty()
     }
 }
 
@@ -303,6 +317,7 @@ pub fn merge(
             presence: side,
             kind: kind_name(e.kind),
             entries_below: None,
+            differences_below: None,
             changes: Vec::new(),
             content: None,
         });
@@ -424,6 +439,7 @@ fn compare_pair(
         presence: Presence::Both,
         kind: kind_name(x.kind),
         entries_below: None,
+        differences_below: None,
         changes,
         content,
     });
@@ -531,7 +547,56 @@ pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Resu
     })?;
     // The connections are free again after the scope.
     fetch_contents(&mut merged, [ca, cb], opts, &targets)?;
-    Ok(merged.report)
+    let mut report = merged.report;
+    report.differences = add_parents(std::mem::take(&mut report.differences), &opts.roots);
+    Ok(report)
+}
+
+// The directories above a path, `/` first.
+fn ancestors(p: &[u8]) -> impl Iterator<Item = &[u8]> {
+    p.iter()
+        .enumerate()
+        .filter(|&(_, &c)| c == b'/')
+        .map(|(i, _)| &p[..i.max(1)])
+        .filter(|a| a.len() < p.len())
+}
+
+// Adds the directories within the roots that differ only below, and counts
+// the differences below each listed directory. Expects walk order.
+fn add_parents(differences: Vec<FileDiff>, roots: &[Vec<u8>]) -> Vec<FileDiff> {
+    let mut out: Vec<FileDiff> = Vec::with_capacity(differences.len());
+    // Indexes into `out` of the entries above the current one.
+    let mut stack: Vec<usize> = Vec::new();
+    for d in differences {
+        while stack
+            .last()
+            .is_some_and(|&i| !is_within(&d.raw_path, &out[i].raw_path))
+        {
+            stack.pop();
+        }
+        let listed = stack.last().map_or(0, |&i| out[i].raw_path.len());
+        for a in ancestors(&d.raw_path) {
+            if a.len() > listed && roots.iter().any(|r| is_within(a, r)) {
+                stack.push(out.len());
+                out.push(FileDiff {
+                    path: show(a),
+                    raw_path: a.to_vec(),
+                    presence: Presence::Both,
+                    kind: kind_name(FileKind::Directory),
+                    entries_below: None,
+                    differences_below: None,
+                    changes: Vec::new(),
+                    content: None,
+                });
+            }
+        }
+        for &i in &stack {
+            *out[i].differences_below.get_or_insert(0) += 1;
+        }
+        stack.push(out.len());
+        out.push(d);
+    }
+    out
 }
 
 fn fetch_contents<C: Client + Send>(
@@ -858,6 +923,74 @@ mod tests {
     }
 
     #[test]
+    fn ancestors_from_the_top() {
+        assert_eq!(ancestors(b"/").count(), 0);
+        assert_eq!(ancestors(b"/a/b").collect::<Vec<_>>(), [&b"/"[..], b"/a"]);
+    }
+
+    #[test]
+    fn directories_above_differences_are_listed() {
+        let diff = |p: &str, changed: bool| FileDiff {
+            path: p.into(),
+            raw_path: p.as_bytes().to_vec(),
+            presence: Presence::Both,
+            kind: "file",
+            entries_below: None,
+            differences_below: None,
+            changes: if changed {
+                vec![Change {
+                    field: "type",
+                    a: "symlink".into(),
+                    b: "directory".into(),
+                }]
+            } else {
+                vec![]
+            },
+            content: None,
+        };
+        let paths = [
+            ("/etc/a/b/c", false),
+            ("/etc/a/d", false),
+            ("/etc/e", true),
+            ("/etc/e/f", false),
+            ("/srv", true),
+            ("/srv/x/y", false),
+        ];
+        let out = add_parents(
+            paths.iter().map(|&(p, c)| diff(p, c)).collect(),
+            &[b"/etc".to_vec(), b"/srv/x".to_vec()],
+        );
+        let got: Vec<_> = out
+            .iter()
+            .map(|d| (d.path.as_str(), d.differences_below))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("/etc", Some(4)),
+                ("/etc/a", Some(2)),
+                ("/etc/a/b", Some(1)),
+                ("/etc/a/b/c", None),
+                ("/etc/a/d", None),
+                ("/etc/e", Some(1)),
+                ("/etc/e/f", None),
+                ("/srv", Some(1)),
+                ("/srv/x", Some(1)),
+                ("/srv/x/y", None),
+            ]
+        );
+        assert_eq!((out[0].kind, out[0].presence), ("directory", Presence::Both));
+        assert!(!out[0].differs() && out[5].differs());
+
+        let out = add_parents(vec![diff("/a", true)], &[b"/".to_vec()]);
+        let got: Vec<_> = out.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(got, ["/", "/a"]);
+        let out = add_parents(vec![diff("/", true), diff("/a", true)], &[b"/".to_vec()]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].differences_below, Some(1));
+    }
+
+    #[test]
     fn devices_show_major_and_minor() {
         assert_eq!(device(0x0103), "1:3");
         assert_eq!(device(0x0000_1234_5678_9abc), "6298:591751100");
@@ -1031,6 +1164,7 @@ mod tests {
         assert_eq!(
             contents,
             [
+                ("/etc", None),
                 ("/etc/a", Some(&Content::Diff { diff })),
                 ("/etc/s", Some(&Content::Sensitive)),
             ]

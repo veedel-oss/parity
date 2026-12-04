@@ -143,7 +143,7 @@ Compared for each path:
 | content hash | for regular files up to `--max-hash-size`, hashed while walking; larger ones are compared by metadata and listed as skipped |
 | modification time | only with `--with-mtime`, since it differs between any two installations |
 
-A directory present on one side only is reported once, with the number of entries below it.
+A directory present on one side only is reported once, with the number of entries below it. A directory with differences below it is listed as changed, in the text report and in JSON, with the number of differences below it. Directories above the roots are listed only when they differ themselves. A directory counts as a difference only when it has changes of its own.
 
 ### Content hash
 
@@ -161,9 +161,9 @@ An error for a single path, for example while hashing, is listed and makes the e
 
 Reports and messages name a target without its user name (see [decisions.md](decisions.md#output-name-and-distribution)).
 
-The report for people is grouped by directory: the entries of a directory, then its subdirectories, each under one heading. `--format json` is for scripts, with the entries in the order of the walk.
+The report for people explains its markers first, as in `diff`: `-` only on the first target, `+` only on the second, `~` changed. Then each entry follows in the order of the walk, with a blank line between entries: the marker, the full path and its type, and the changes indented below, without columns, so a long path or type never moves other lines. `--format json` is for scripts, with the entries in the same order.
 
-Paths from a target, and the names, versions, architectures and status words of its packages, are quoted as git quotes paths, in the report for people, in JSON and in messages. A path stays as it is unless it contains a control character, `"`, `\`, bytes that are not UTF-8, or a mark that changes the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), or a name in it starts or ends with a space. Then it is put in double quotes, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"` and `\\`, and octal `\NNN` for each byte of any other such character. Other UTF-8 is shown as it is, as with git's `core.quotePath=false`. The text report quotes the directory and the name it shows separately. Lines of content diffs and the stderr lines of collect mode are shown as they are, as `diff` shows content.
+Paths from a target, and the names, versions, architectures and status words of its packages, are quoted as git quotes paths, in the report for people, in JSON and in messages. A path stays as it is unless it contains a control character, `"`, `\`, bytes that are not UTF-8, or a mark that changes the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), or a name in it starts or ends with a space. Then it is put in double quotes, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"` and `\\`, and octal `\NNN` for each byte of any other such character. Other UTF-8 is shown as it is, as with git's `core.quotePath=false`. Lines of content diffs and the stderr lines of collect mode are shown as they are, as `diff` shows content.
 
 ## Command line
 

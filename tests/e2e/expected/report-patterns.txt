@@ -1,34 +1,49 @@
 Comparing vm1 (a) with vm2 (b)
 
 Files below /scenario/patterns: 5 differences
-/scenario/patterns
-  changed      file  cert.pem
-      mode: 0644 -> 0600
-  changed      file  keep
-      content: 5c73e7e3dcbb -> ccd433e50931
-      --- vm1:/scenario/patterns/keep
-      +++ vm2:/scenario/patterns/keep
-      @@ -1 +1 @@
-      -a
-      +b
-  changed      file  log-2020-new
-      content: 5c73e7e3dcbb -> ccd433e50931
-      --- vm1:/scenario/patterns/log-2020-new
-      +++ vm2:/scenario/patterns/log-2020-new
-      @@ -1 +1 @@
-      -a
-      +b
-/scenario/patterns/one/two/cache
-  changed      file  state
-      content: 5c73e7e3dcbb -> ccd433e50931
-      --- vm1:/scenario/patterns/one/two/cache/state
-      +++ vm2:/scenario/patterns/one/two/cache/state
-      @@ -1 +1 @@
-      -a
-      +b
-/scenario/patterns/secrets/sub
-  changed      file  key
-      mode: 0644 -> 0600
+(- only on vm1, + only on vm2, ~ changed)
+
+~ /scenario/patterns (directory, 5 differences below)
+
+~ /scenario/patterns/cert.pem (file)
+    mode: 0644 -> 0600
+
+~ /scenario/patterns/keep (file)
+    content: 5c73e7e3dcbb -> ccd433e50931
+    --- vm1:/scenario/patterns/keep
+    +++ vm2:/scenario/patterns/keep
+    @@ -1 +1 @@
+    -a
+    +b
+
+~ /scenario/patterns/log-2020-new (file)
+    content: 5c73e7e3dcbb -> ccd433e50931
+    --- vm1:/scenario/patterns/log-2020-new
+    +++ vm2:/scenario/patterns/log-2020-new
+    @@ -1 +1 @@
+    -a
+    +b
+
+~ /scenario/patterns/one (directory, 1 difference below)
+
+~ /scenario/patterns/one/two (directory, 1 difference below)
+
+~ /scenario/patterns/one/two/cache (directory, 1 difference below)
+
+~ /scenario/patterns/one/two/cache/state (file)
+    content: 5c73e7e3dcbb -> ccd433e50931
+    --- vm1:/scenario/patterns/one/two/cache/state
+    +++ vm2:/scenario/patterns/one/two/cache/state
+    @@ -1 +1 @@
+    -a
+    +b
+
+~ /scenario/patterns/secrets (directory, 1 difference below)
+
+~ /scenario/patterns/secrets/sub (directory, 1 difference below)
+
+~ /scenario/patterns/secrets/sub/key (file)
+    mode: 0644 -> 0600
 
 Skipped on purpose (3):
   /scenario/patterns/cert.pem: sensitive path, content not compared

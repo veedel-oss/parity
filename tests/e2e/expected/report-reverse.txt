@@ -8,165 +8,211 @@ Packages: 5 differences
   parity-scenario-hold  all   1.0 (hold)                     1.0
   parity-scenario-rc    all   1.0 (deinstall, config-files)  1.0
 
-Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 34 differences
-/etc/cron.d
-  only on vm2  file         parity-scenario
-/etc/default
-  changed      file         parity-scenario
-      size: 24 -> 23
-      content: 9bce8b3affab -> 47b9f4b2d189
-      --- vm2:/etc/default/parity-scenario
-      +++ vm1:/etc/default/parity-scenario
-      @@ -1,2 +1,2 @@
-      -ENABLED=yes
-      +ENABLED=no
-       INTERVAL=60
-  changed      file         parity-scenario-conf
-      size: 12 -> 13
-      content: 5108e187f9d8 -> ded05289a946
-      --- vm2:/etc/default/parity-scenario-conf
-      +++ vm1:/etc/default/parity-scenario-conf
-      @@ -1 +1 @@
-      -MODE=custom
-      +MODE=default
-/etc/ssl/private
-  only on vm2  file         scenario.key
-/scenario
-  changed      file         big.log
-      size: 2294 -> 2292
-      content: 00f2225bf95d -> b38c268bb9de
-      content differs, too large for a diff
-  changed      file         blob.bin
-      content: 239bee2fb30c -> e3b55f57945a
-      binary files differ
-  changed      symlink      link
-      link target: etc/motd -> etc/app/app.conf
-  only on vm2  file         new file.conf
-  only on vm1  directory    old (and 2 entries below)
-  changed      file         owned
-      uid: 1000 -> 0
-      gid: 1000 -> 0
-  only on vm2  directory    pkg (and 1 entry below)
-  changed      file         secret.key
-      mode: 0640 -> 0600
-  changed      directory    thing
-      type: directory -> file
-      mode: 0755 -> 0644
-/scenario/app
-  changed      file         app.conf
-      content: 7f70cf1a0cc5 -> bfb1ccbe9628
-      --- vm2:/scenario/app/app.conf
-      +++ vm1:/scenario/app/app.conf
-      @@ -1 +1 @@
-      -version 1.1
-      +version 1.0
-/scenario/etc
-  changed      file         motd
-      mode: 0600 -> 0644
-/scenario/etc/app
-  changed      file         app.conf
-      content: 28172ee61865 -> 19aed07ca018
-      --- vm2:/scenario/etc/app/app.conf
-      +++ vm1:/scenario/etc/app/app.conf
-      @@ -1,3 +1,3 @@
-       listen 80
-      -workers 8
-      +workers 4
-       log info
-/scenario/names
-  changed      file         " space"
-      content: ccd433e50931 -> 5c73e7e3dcbb
-      --- "vm2:/scenario/names/ space"
-      +++ "vm1:/scenario/names/ space"
-      @@ -1 +1 @@
-      -b
-      +a
-  changed      file         -dash
-      content: ccd433e50931 -> 5c73e7e3dcbb
-      --- vm2:/scenario/names/-dash
-      +++ vm1:/scenario/names/-dash
-      @@ -1 +1 @@
-      -b
-      +a
-  changed      file         "esc\033[31mred"
-      content: ccd433e50931 -> 5c73e7e3dcbb
-      --- "vm2:/scenario/names/esc\033[31mred"
-      +++ "vm1:/scenario/names/esc\033[31mred"
-      @@ -1 +1 @@
-      -b
-      +a
-  changed      file         "latin\351"
-      content: ccd433e50931 -> 5c73e7e3dcbb
-      --- "vm2:/scenario/names/latin\351"
-      +++ "vm1:/scenario/names/latin\351"
-      @@ -1 +1 @@
-      -b
-      +a
-  changed      file         "new\nline"
-      content: ccd433e50931 -> 5c73e7e3dcbb
-      --- "vm2:/scenario/names/new\nline"
-      +++ "vm1:/scenario/names/new\nline"
-      @@ -1 +1 @@
-      -b
-      +a
-  changed      file         "tab\there"
-      content: ccd433e50931 -> 5c73e7e3dcbb
-      --- "vm2:/scenario/names/tab\there"
-      +++ "vm1:/scenario/names/tab\there"
-      @@ -1 +1 @@
-      -b
-      +a
-/scenario/special
-  changed      symlink      broken
-      link target: /nowhere/else -> /nowhere
-  changed      char device  device
-      device: 1:5 -> 1:3
-  changed      file         fifo-or-file
-      type: file -> fifo
-  changed      directory    setgid
-      mode: 0755 -> 2755
-  changed      file         setuid
-      mode: 0755 -> 4755
-  only on vm2  socket       socket
-  changed      directory    sticky
-      mode: 0777 -> 1777
-/scenario/text
-  changed      file         crlf
-      size: 19 -> 21
-      content: c485a951b147 -> 65e95a901931
-      --- vm2:/scenario/text/crlf
-      +++ vm1:/scenario/text/crlf
-      @@ -1,2 +1,2 @@
-      -listen 80
-      -log info
-      +listen 80
-      +log info
-  changed      file         empty
-      size: 17 -> 0
-      content: 2ea81f798b2d -> 99aa06d30147
-      --- vm2:/scenario/text/empty
-      +++ vm1:/scenario/text/empty
-      @@ -1 +0,0 @@
-      -now with content
-  changed      file         encoding
-      size: 6 -> 5
-      content: 2497c4c9a459 -> 07480e964b90
-      binary files differ
-  changed      file         no-final-newline
-      size: 13 -> 14
-      content: 20568db67df1 -> fcb91540ae11
-      --- vm2:/scenario/text/no-final-newline
-      +++ vm1:/scenario/text/no-final-newline
-      @@ -1,3 +1,3 @@
-       one
-       two
-      -three
-      \ No newline at end of file
-      +three
-  changed      file         nul
-      size: 293 -> 292
-      content: 1955019375fb -> e1cd70dee393
-      binary files differ
+Files below /etc/cron.d, /etc/default, /etc/shadow, /etc/ssh/ssh_host_scenario_key, /etc/ssl/private, /root/.ssh, /scenario: 35 differences
+(- only on vm2, + only on vm1, ~ changed)
+
+~ /etc/cron.d (directory, 1 difference below)
+
+- /etc/cron.d/parity-scenario (file)
+
+~ /etc/default (directory, 2 differences below)
+
+~ /etc/default/parity-scenario (file)
+    size: 24 -> 23
+    content: 9bce8b3affab -> 47b9f4b2d189
+    --- vm2:/etc/default/parity-scenario
+    +++ vm1:/etc/default/parity-scenario
+    @@ -1,2 +1,2 @@
+    -ENABLED=yes
+    +ENABLED=no
+     INTERVAL=60
+
+~ /etc/default/parity-scenario-conf (file)
+    size: 12 -> 13
+    content: 5108e187f9d8 -> ded05289a946
+    --- vm2:/etc/default/parity-scenario-conf
+    +++ vm1:/etc/default/parity-scenario-conf
+    @@ -1 +1 @@
+    -MODE=custom
+    +MODE=default
+
+~ /etc/ssl/private (directory, 1 difference below)
+
+- /etc/ssl/private/scenario.key (file)
+
+~ /scenario (directory, 31 differences below)
+
+~ /scenario/app (directory, 1 difference below)
+
+~ /scenario/app/app.conf (file)
+    content: 7f70cf1a0cc5 -> bfb1ccbe9628
+    --- vm2:/scenario/app/app.conf
+    +++ vm1:/scenario/app/app.conf
+    @@ -1 +1 @@
+    -version 1.1
+    +version 1.0
+
+~ /scenario/big.log (file)
+    size: 2294 -> 2292
+    content: 00f2225bf95d -> b38c268bb9de
+    content differs, too large for a diff
+
+~ /scenario/blob.bin (file)
+    content: 239bee2fb30c -> e3b55f57945a
+    binary files differ
+
+~ /scenario/etc (directory, 2 differences below)
+    mode: 0750 -> 0755
+
+~ /scenario/etc/app (directory, 1 difference below)
+
+~ /scenario/etc/app/app.conf (file)
+    content: 28172ee61865 -> 19aed07ca018
+    --- vm2:/scenario/etc/app/app.conf
+    +++ vm1:/scenario/etc/app/app.conf
+    @@ -1,3 +1,3 @@
+     listen 80
+    -workers 8
+    +workers 4
+     log info
+
+~ /scenario/etc/motd (file)
+    mode: 0600 -> 0644
+
+~ /scenario/link (symlink)
+    link target: etc/motd -> etc/app/app.conf
+
+~ /scenario/names (directory, 6 differences below)
+
+~ "/scenario/names/ space" (file)
+    content: ccd433e50931 -> 5c73e7e3dcbb
+    --- "vm2:/scenario/names/ space"
+    +++ "vm1:/scenario/names/ space"
+    @@ -1 +1 @@
+    -b
+    +a
+
+~ /scenario/names/-dash (file)
+    content: ccd433e50931 -> 5c73e7e3dcbb
+    --- vm2:/scenario/names/-dash
+    +++ vm1:/scenario/names/-dash
+    @@ -1 +1 @@
+    -b
+    +a
+
+~ "/scenario/names/esc\033[31mred" (file)
+    content: ccd433e50931 -> 5c73e7e3dcbb
+    --- "vm2:/scenario/names/esc\033[31mred"
+    +++ "vm1:/scenario/names/esc\033[31mred"
+    @@ -1 +1 @@
+    -b
+    +a
+
+~ "/scenario/names/latin\351" (file)
+    content: ccd433e50931 -> 5c73e7e3dcbb
+    --- "vm2:/scenario/names/latin\351"
+    +++ "vm1:/scenario/names/latin\351"
+    @@ -1 +1 @@
+    -b
+    +a
+
+~ "/scenario/names/new\nline" (file)
+    content: ccd433e50931 -> 5c73e7e3dcbb
+    --- "vm2:/scenario/names/new\nline"
+    +++ "vm1:/scenario/names/new\nline"
+    @@ -1 +1 @@
+    -b
+    +a
+
+~ "/scenario/names/tab\there" (file)
+    content: ccd433e50931 -> 5c73e7e3dcbb
+    --- "vm2:/scenario/names/tab\there"
+    +++ "vm1:/scenario/names/tab\there"
+    @@ -1 +1 @@
+    -b
+    +a
+
+- /scenario/new file.conf (file)
+
++ /scenario/old (directory, 2 entries below)
+
+~ /scenario/owned (file)
+    uid: 1000 -> 0
+    gid: 1000 -> 0
+
+- /scenario/pkg (directory, 1 entry below)
+
+~ /scenario/secret.key (file)
+    mode: 0640 -> 0600
+
+~ /scenario/special (directory, 7 differences below)
+
+~ /scenario/special/broken (symlink)
+    link target: /nowhere/else -> /nowhere
+
+~ /scenario/special/device (char device)
+    device: 1:5 -> 1:3
+
+~ /scenario/special/fifo-or-file (file)
+    type: file -> fifo
+
+~ /scenario/special/setgid (directory)
+    mode: 0755 -> 2755
+
+~ /scenario/special/setuid (file)
+    mode: 0755 -> 4755
+
+- /scenario/special/socket (socket)
+
+~ /scenario/special/sticky (directory)
+    mode: 0777 -> 1777
+
+~ /scenario/text (directory, 5 differences below)
+
+~ /scenario/text/crlf (file)
+    size: 19 -> 21
+    content: c485a951b147 -> 65e95a901931
+    --- vm2:/scenario/text/crlf
+    +++ vm1:/scenario/text/crlf
+    @@ -1,2 +1,2 @@
+    -listen 80
+    -log info
+    +listen 80
+    +log info
+
+~ /scenario/text/empty (file)
+    size: 17 -> 0
+    content: 2ea81f798b2d -> 99aa06d30147
+    --- vm2:/scenario/text/empty
+    +++ vm1:/scenario/text/empty
+    @@ -1 +0,0 @@
+    -now with content
+
+~ /scenario/text/encoding (file)
+    size: 6 -> 5
+    content: 2497c4c9a459 -> 07480e964b90
+    binary files differ
+
+~ /scenario/text/no-final-newline (file)
+    size: 13 -> 14
+    content: 20568db67df1 -> fcb91540ae11
+    --- vm2:/scenario/text/no-final-newline
+    +++ vm1:/scenario/text/no-final-newline
+    @@ -1,3 +1,3 @@
+     one
+     two
+    -three
+    \ No newline at end of file
+    +three
+
+~ /scenario/text/nul (file)
+    size: 293 -> 292
+    content: 1955019375fb -> e1cd70dee393
+    binary files differ
+
+~ /scenario/thing (directory)
+    type: directory -> file
+    mode: 0755 -> 0644
 
 Skipped on purpose (6):
   /etc/shadow: sensitive path, content not compared

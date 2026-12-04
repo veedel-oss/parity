@@ -1,8 +1,11 @@
 Comparing vm1 (a) with vm2 (b)
 
 Files below /scenario/mtime: 1 difference
-/scenario/mtime
-  changed      file  touched
-      mtime: 1577836800.000000000 -> 1623760200.500000000
+(- only on vm1, + only on vm2, ~ changed)
+
+~ /scenario/mtime (directory, 1 difference below)
+
+~ /scenario/mtime/touched (file)
+    mtime: 1577836800.000000000 -> 1623760200.500000000
 
 Result: differences found

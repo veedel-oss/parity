@@ -463,7 +463,7 @@ check "config change" 1 "^ +\+extra" \
     --password testerpw -- compare --check etc "${fresh_excludes[@]}" vm1 vm2
 check "filesystem mode change" 1 "mode: 0755 -> 4755" \
     --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2
-check "filesystem new tree" 1 "only on vm2 +directory +app \(and 2 entries below\)" \
+check "filesystem new tree" 1 "^\+ /opt/app \(directory, 2 entries below\)$" \
     --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2
 check "filesystem owner change" 1 "uid: 0 -> 1000" \
     --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2

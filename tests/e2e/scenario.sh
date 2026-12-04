@@ -30,6 +30,11 @@ if [[ ${side} == b ]]; then
     chmod 0600 etc/motd
 fi
 
+# A directory with a change of its own and differences below it.
+if [[ ${side} == b ]]; then
+    chmod 0750 etc
+fi
+
 printf 'data\n' >owned
 if [[ ${side} == b ]]; then
     chown 1000:1000 owned
