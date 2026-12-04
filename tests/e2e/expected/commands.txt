@@ -1,9 +1,9 @@
 ## ping sudo: parity ping vm1 (exit 0)
-vm1: collect mode running, parity VERSION (protocol 2)
+vm1: collect mode running, parity VERSION (protocol 3)
 ## ping su: parity ping --become su vm1 (exit 0)
-vm1: collect mode running, parity VERSION (protocol 2)
+vm1: collect mode running, parity VERSION (protocol 3)
 ## ping none as root: parity ping --become none root@vm1 (exit 0)
-vm1: collect mode running, parity VERSION (protocol 2)
+vm1: collect mode running, parity VERSION (protocol 3)
 ## none as non-root: parity ping --become none vm1 (exit 2)
 [vm1] parity collect: must run as root (effective UID 0); the parity CLI starts it with sudo or su
 parity: collect mode on vm1 is not running as root; use --become sudo or --become su, or log in as root
@@ -20,7 +20,7 @@ parity: ssh to vm1 failed (exit status 255); see ssh's message above
 ## option-like target: parity ping -- -oProxyCommand=x (exit 2)
 parity: invalid target '-oProxyCommand=x': a target must not start with '-'
 ## version mismatch before password: parity ping --parity-path /usr/local/bin/parity-old vm1 (exit 2)
-parity: version mismatch on vm1: local parity VERSION (protocol 2), remote parity 9.9.9 (protocol 99); install the same version on both sides
+parity: version mismatch on vm1: local parity VERSION (protocol 3), remote parity 9.9.9 (protocol 99); install the same version on both sides
 ## binary writable by others: parity ping --parity-path /opt/open/parity vm1 (exit 2)
 [vm1] parity hold: refusing to run /opt/open/parity as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
 parity: parity on vm1 ended with exit status 3; see the messages above

@@ -176,7 +176,24 @@ fn write_error_ends_session() {
 
 type WalkErrors = Vec<(Vec<u8>, String)>;
 
+// The entries within the roots, without the directories above them.
 fn walk(req: WalkRequest) -> (Vec<Entry>, WalkErrors, usize) {
+    let roots = req.roots.clone();
+    let (mut entries, errors, batches) = walk_all(req);
+    entries.retain(|e| roots.iter().any(|r| within(&e.path, r)));
+    (entries, errors, batches)
+}
+
+fn within(p: &[u8], root: &[u8]) -> bool {
+    p.starts_with(root) && (p.len() == root.len() || p[root.len()] == b'/')
+}
+
+// The number of directories above an absolute path.
+fn above(p: &[u8]) -> usize {
+    p.split(|&b| b == b'/').filter(|c| !c.is_empty()).count() - 1
+}
+
+fn walk_all(req: WalkRequest) -> (Vec<Entry>, WalkErrors, usize) {
     let (r, _, resp) = session(&[Request::Walk(req), Request::End]);
     assert_eq!(r, Ok(End::Request));
     let mut entries = Vec::new();
@@ -332,7 +349,7 @@ fn walk_streams_in_batches() {
         ..Default::default()
     });
     assert_eq!(entries.len(), 26);
-    assert_eq!(batches, 3);
+    assert_eq!(batches, (26 + above(&t.bytes(""))).div_ceil(10));
     let mut sorted = entries.clone();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     assert_eq!(entries, sorted, "names are sorted");
@@ -433,25 +450,64 @@ fn walk_hashes_match_xxhsum() {
 }
 
 #[test]
-fn walk_root_through_symlink_is_refused() {
-    let t = fixture("rootlink");
-    let (entries, errors, _) = walk(WalkRequest {
+fn walk_sends_the_directories_above_the_roots() {
+    let t = fixture("above");
+    let (entries, errors, _) = walk_all(WalkRequest {
         roots: vec![
             t.bytes("link/a.conf"),
-            t.bytes("missing"),
             t.bytes("missing/x"),
+            t.bytes("sub/a.conf"),
         ],
         ..Default::default()
     });
-    assert_eq!(entries, Vec::<Entry>::new());
+    assert!(errors.is_empty(), "{errors:?}");
+    let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+    let mut want = Vec::new();
+    let mut p = Vec::new();
+    for name in t.bytes("").split(|&b| b == b'/').filter(|c| !c.is_empty()) {
+        p.push(b'/');
+        p.extend_from_slice(name);
+        want.push(p.clone());
+    }
+    want.extend([t.bytes("link"), t.bytes("sub"), t.bytes("sub/a.conf")]);
     assert_eq!(
-        errors,
-        [(
-            t.bytes("link/a.conf"),
-            "a path component is a symlink or not a directory".to_string()
-        )],
-        "missing root is silent, symlink is an error"
+        paths, want,
+        "each once, down to the symlink, which is not followed"
     );
+    assert_eq!(find(&entries, &t.bytes("link")).kind, FileKind::Symlink);
+    assert_eq!(
+        find(&entries, &t.bytes("link")).link_target.as_deref(),
+        Some(&b"sub"[..])
+    );
+}
+
+#[test]
+fn walk_reports_an_error_above_the_root() {
+    let t = fixture("aboveerror");
+    let root = t.bytes(&format!("{}/x", "n".repeat(300)));
+    let (entries, errors, _) = walk(WalkRequest {
+        roots: vec![root.clone()],
+        ..Default::default()
+    });
+    assert_eq!(entries, Vec::<Entry>::new());
+    // From the libc the test runs with: glibc and musl word it differently.
+    let message = io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
+    assert_eq!(errors, [(root, message)]);
+}
+
+#[test]
+fn walk_stops_at_a_file_above_the_root() {
+    let t = fixture("abovefile");
+    let (entries, errors, _) = walk_all(WalkRequest {
+        roots: vec![t.bytes("big/x")],
+        hash: true,
+        max_hash_size: u64::MAX,
+        ..Default::default()
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+    let last = entries.last().unwrap();
+    assert_eq!(last.path, t.bytes("big"));
+    assert!(matches!(last.hash, HashState::Xxh3(_)));
 }
 
 #[test]
@@ -746,7 +802,8 @@ fn walk_hashes_files_of_many_chunks() {
 #[test]
 fn walk_hash_checks_the_session_every_256_chunks() {
     // One check per entry, and one per 256 chunks of 64 KiB while hashing:
-    // the root and two files, of 255 and 256 chunks.
+    // the directories above the root, the root and two files, of 255 and
+    // 256 chunks.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closedchecks");
     for (name, chunks) in [("a", 255), ("b", 256)] {
@@ -772,7 +829,7 @@ fn walk_hash_checks_the_session_every_256_chunks() {
         &[Request::Walk(req), Request::End],
     );
     assert!(r.is_ok());
-    assert_eq!(CHECKS.load(Ordering::SeqCst), 4);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 4 + above(&t.bytes("")));
 }
 
 #[test]

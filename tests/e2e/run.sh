@@ -495,8 +495,8 @@ check_expected "expected report reverse" 1 "${here}/expected/report-reverse.txt"
 check_expected "expected report sensitive metadata" 1 "${here}/expected/report-sensitive-metadata.txt" \
     -- compare "${scenario[@]}" --reveal-sensitive-metadata root@vm1 root@vm2
 # Paths given to --etc-dirs that are symlinks, on one side only or below a
-# symlink (an error).
-check_expected "expected report symlink-test" 2 "${here}/expected/report-symlink-test.txt" \
+# symlink.
+check_expected "expected report symlink-test" 1 "${here}/expected/report-symlink-test.txt" \
     -- compare --become none --check etc \
     --etc-dirs /scenario/symlink-test/link,/scenario/symlink-test/link-or-dir,/scenario/symlink-test/missing,/scenario/symlink-test/only,/scenario/symlink-test/via/app \
     root@vm1 root@vm2

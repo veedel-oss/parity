@@ -31,6 +31,8 @@ Files on pseudo file systems are never read, since reading them can block (`/pro
 
 The walk is depth first, with the names of each directory in byte order and one open descriptor per level. For this the soft limit of open files is raised to the hard limit, for collect mode only.
 
+Before each root, collect mode sends the directories above it, each once, from `/` down, and stops at the first that is not a directory, such as a symlink: it is sent, never followed, and the root below it is not walked. A missing directory on the way ends the root silently, as a missing root does.
+
 ## Patterns and sensitive paths
 
 Excludes and sensitive paths are patterns (`crates/parity-collect/src/pattern.rs`): a path whose components may contain `*`, matching any run of bytes within one component. A pattern covers the paths that match it and everything below them.

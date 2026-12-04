@@ -208,7 +208,8 @@ fi
 
 # Given to --etc-dirs in run.sh, none of them followed: a symlink on both
 # sides with another target, a symlink against a directory, a path on one
-# side only, and a path below a symlink, which is an error.
+# side only, and a path below a symlink on one side and a directory on the
+# other.
 mkdir symlink-test
 if [[ ${side} == b ]]; then
     ln -s /scenario/etc symlink-test/link

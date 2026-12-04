@@ -48,6 +48,7 @@ pub(crate) fn walk(
         batch_size,
         closed,
         out,
+        above: Vec::new(),
     };
     for root in &req.roots {
         w.root(root)?;
@@ -79,6 +80,8 @@ struct Walker<'a, 'b> {
     batch_size: usize,
     closed: fn() -> bool,
     out: &'a mut Sink<'b>,
+    // Directories above the roots that were sent already.
+    above: Vec<Vec<u8>>,
 }
 
 impl Walker<'_, '_> {
@@ -132,12 +135,48 @@ impl Walker<'_, '_> {
             self.push(e)?;
             return self.descend(&fd, root);
         }
-        match fs::open_parent(root) {
-            Ok((dir, name)) => self.visit(&dir, &name, root.to_vec()),
-            Err(e) => match root_error(e) {
-                Some(m) => self.error(root, m),
-                None => Ok(()),
-            },
+        // The directories above the root are sent too, down to the first
+        // that is not one, which is never followed (docs/collect-mode.md).
+        let mut dir = match sys::open(c"/", sys::PATH_FLAGS) {
+            Ok(fd) => fd,
+            Err(e) => return self.error(root, e),
+        };
+        let names: Vec<&[u8]> = path::components(root).collect();
+        let mut p = Vec::with_capacity(root.len());
+        for (i, name) in names.iter().enumerate() {
+            p.push(b'/');
+            p.extend_from_slice(name);
+            let name = match sys::cstring(name) {
+                Ok(c) => c,
+                Err(e) => return self.error(root, e),
+            };
+            if i + 1 == names.len() {
+                return self.visit(&dir, &name, p);
+            }
+            let st = match sys::fstatat(dir.as_raw_fd(), &name) {
+                Ok(st) => st,
+                Err(e) => return self.root_error(root, e),
+            };
+            if !self.above.contains(&p) {
+                self.above.push(p.clone());
+                let e = self.entry(Some((&dir, &name)), p.clone(), &st);
+                self.push(e)?;
+            }
+            if sys::file_kind(st.st_mode) != FileKind::Directory {
+                return Ok(());
+            }
+            dir = match sys::openat(dir.as_raw_fd(), &name, sys::PATH_FLAGS) {
+                Ok(fd) => fd,
+                Err(e) => return self.root_error(root, e),
+            };
+        }
+        Ok(())
+    }
+
+    fn root_error(&mut self, root: &[u8], e: io::Error) -> io::Result<()> {
+        match root_error(e) {
+            Some(m) => self.error(root, m),
+            None => Ok(()),
         }
     }
 

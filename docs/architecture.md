@@ -130,6 +130,8 @@ Packages are matched by name and architecture. A package differs if it is on one
 
 Both targets get the same roots, sorted and without nested roots, so the two entry streams arrive in the same order and are merged like sorted lists. The CLI holds neither tree in memory.
 
+The streams also hold the directories above the roots. A path above a root is shown only where one target has something other than a directory there: a root below a symlink on one target and below a directory on the other shows the symlink against the directory, and what the root holds on the other target below it.
+
 Compared for each path:
 
 | What | When |

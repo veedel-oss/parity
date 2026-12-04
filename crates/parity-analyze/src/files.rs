@@ -256,6 +256,15 @@ pub fn merge(
     let mut candidates = Vec::new();
     // Directory present on one side only, whose children are counted.
     let mut collapse: Option<(Presence, Vec<u8>, usize)> = None;
+    // Collect mode also sends the directories above the roots, down to the
+    // first that is not one: only that one matters.
+    let above = |e: &Entry| {
+        e.kind == FileKind::Directory
+            && opts
+                .roots
+                .iter()
+                .any(|r| *r != e.path && is_within(r, &e.path))
+    };
 
     loop {
         let order = match (a.peek(), b.peek()) {
@@ -270,10 +279,16 @@ pub fn merge(
             Ordering::Equal => {
                 let (x, y) = (a.next().expect("peeked"), b.next().expect("peeked"));
                 collapse = None;
+                if above(&x) && above(&y) {
+                    continue;
+                }
                 compare_pair(&x, &y, opts, targets, &mut report, &mut candidates);
                 continue;
             }
         };
+        if above(&e) {
+            continue;
+        }
         if let Some((s, prefix, idx)) = &collapse
             && *s == side
             && is_within(&e.path, prefix)
@@ -875,6 +890,39 @@ mod tests {
         link.link_target = None;
         let m = run(vec![link], vec![d("/etc/l")], &opts());
         assert!(!fields(&m).contains(&"link target"));
+    }
+
+    #[test]
+    fn directories_above_the_roots_only_where_one_is_not() {
+        let mut o = opts();
+        o.roots = vec![b"/srv/a/x".to_vec(), b"/srv/b/x".to_vec()];
+        let mut link = e("/srv/a", FileKind::Symlink);
+        link.link_target = Some(b"/opt".to_vec());
+        let mut srv = d("/srv");
+        srv.mode = 0o700;
+        let m = run(
+            vec![srv, link, d("/srv/b"), d("/srv/b/x")],
+            vec![d("/srv"), d("/srv/a"), d("/srv/a/x"), f("/srv/a/x/f")],
+            &o,
+        );
+        let got: Vec<_> = m
+            .report
+            .differences
+            .iter()
+            .map(|d| (d.path.as_str(), d.presence, d.entries_below))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("/srv/a", Presence::Both, None),
+                ("/srv/a/x", Presence::OnlyB, Some(1)),
+                ("/srv/b/x", Presence::OnlyA, None),
+            ]
+        );
+        assert_eq!(m.report.differences[0].changes[0].field, "type");
+        // Not a directory on one side only, nothing on the other.
+        let m = run(vec![e("/srv/a", FileKind::Symlink)], vec![], &o);
+        assert_eq!(m.report.differences.len(), 1);
     }
 
     #[test]
