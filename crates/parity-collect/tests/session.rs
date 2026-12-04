@@ -179,16 +179,16 @@ fn write_error_ends_session() {
 
 type WalkErrors = Vec<(Vec<u8>, String)>;
 
-// The entries within the roots, without the directories above them.
+// The entries within the paths, without the directories above them.
 fn walk(req: WalkRequest) -> (Vec<Entry>, WalkErrors, usize) {
-    let roots = req.roots.clone();
+    let paths = req.paths.clone();
     let (mut entries, errors, batches) = walk_all(req);
-    entries.retain(|e| roots.iter().any(|r| within(&e.path, r)));
+    entries.retain(|e| paths.iter().any(|p| within(&e.path, p)));
     (entries, errors, batches)
 }
 
-fn within(p: &[u8], root: &[u8]) -> bool {
-    p.starts_with(root) && (p.len() == root.len() || p[root.len()] == b'/')
+fn within(p: &[u8], dir: &[u8]) -> bool {
+    p.starts_with(dir) && (p.len() == dir.len() || p[dir.len()] == b'/')
 }
 
 // The number of directories above an absolute path.
@@ -246,7 +246,7 @@ fn walk_reports_metadata_hashes_and_links() {
     use std::os::unix::fs::MetadataExt;
     let t = fixture("walk");
     let (entries, errors, _) = walk(WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         excludes: vec![t.bytes("skip")],
         hash: true,
         max_hash_size: 1000,
@@ -258,9 +258,9 @@ fn walk_reports_metadata_hashes_and_links() {
     });
     assert!(errors.is_empty(), "{errors:?}");
 
-    let root = find(&entries, &t.bytes(""));
-    assert_eq!(root.kind, FileKind::Directory);
-    assert_eq!(entries[0].path, t.bytes(""), "pre-order, root first");
+    let top = find(&entries, &t.bytes(""));
+    assert_eq!(top.kind, FileKind::Directory);
+    assert_eq!(entries[0].path, t.bytes(""), "pre-order, the path first");
 
     let a = find(&entries, &t.bytes("sub/a.conf"));
     assert_eq!(a.kind, FileKind::Regular);
@@ -316,7 +316,7 @@ fn walk_excludes_patterns() {
         std::fs::write(t.path(&format!("{d}/f")), b"").unwrap();
     }
     let (entries, errors, _) = walk(WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         excludes: vec![t.bytes("lib/*/tmp"), t.bytes("lib/d*/data/f")],
         ..Default::default()
     });
@@ -347,7 +347,7 @@ fn walk_streams_in_batches() {
         std::fs::write(t.path(&format!("f{i:02}")), b"").unwrap();
     }
     let (entries, _, batches) = walk(WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         batch_size: 10,
         ..Default::default()
     });
@@ -373,7 +373,7 @@ fn walk_stops_when_the_session_has_ended() {
         ..config()
     };
     let req = WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         batch_size: 10,
         ..Default::default()
     };
@@ -390,7 +390,7 @@ fn walk_stops_when_the_session_has_ended() {
 fn walk_sensitive_metadata_opt_in() {
     let t = fixture("optin");
     let (entries, _, _) = walk(WalkRequest {
-        roots: vec![t.bytes("secret")],
+        paths: vec![t.bytes("secret")],
         hash: true,
         max_hash_size: 1000,
         sensitive: SensitivePolicy {
@@ -437,7 +437,7 @@ fn walk_hashes_match_xxhsum() {
         std::fs::write(t.path(&format!("f{n}")), pattern(n)).unwrap();
     }
     let (entries, errors, _) = walk(WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         hash: true,
         max_hash_size: 1 << 20,
         ..Default::default()
@@ -453,10 +453,10 @@ fn walk_hashes_match_xxhsum() {
 }
 
 #[test]
-fn walk_sends_the_directories_above_the_roots() {
+fn walk_sends_the_directories_above_the_paths() {
     let t = fixture("above");
     let (entries, errors, _) = walk_all(WalkRequest {
-        roots: vec![
+        paths: vec![
             t.bytes("link/a.conf"),
             t.bytes("missing/x"),
             t.bytes("sub/a.conf"),
@@ -485,24 +485,24 @@ fn walk_sends_the_directories_above_the_roots() {
 }
 
 #[test]
-fn walk_reports_an_error_above_the_root() {
+fn walk_reports_an_error_above_the_path() {
     let t = fixture("aboveerror");
-    let root = t.bytes(&format!("{}/x", "n".repeat(300)));
+    let long = t.bytes(&format!("{}/x", "n".repeat(300)));
     let (entries, errors, _) = walk(WalkRequest {
-        roots: vec![root.clone()],
+        paths: vec![long.clone()],
         ..Default::default()
     });
     assert_eq!(entries, Vec::<Entry>::new());
     // From the libc the test runs with: glibc and musl word it differently.
     let message = io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
-    assert_eq!(errors, [(root, message)]);
+    assert_eq!(errors, [(long, message)]);
 }
 
 #[test]
-fn walk_stops_at_a_file_above_the_root() {
+fn walk_stops_at_a_file_above_the_path() {
     let t = fixture("abovefile");
     let (entries, errors, _) = walk_all(WalkRequest {
-        roots: vec![t.bytes("big/x")],
+        paths: vec![t.bytes("big/x")],
         hash: true,
         max_hash_size: u64::MAX,
         ..Default::default()
@@ -515,13 +515,13 @@ fn walk_stops_at_a_file_above_the_root() {
 
 #[test]
 fn walk_rejects_invalid_requests() {
-    for roots in [
+    for paths in [
         vec![b"relative".to_vec()],
         vec![b"/a/../etc".to_vec()],
         vec![b"/x".to_vec(); 65],
     ] {
         let (_, _, resp) = session(&[Request::Walk(WalkRequest {
-            roots,
+            paths,
             ..Default::default()
         })]);
         assert!(matches!(
@@ -718,7 +718,7 @@ fn access_times_never_change() {
     };
     let before = atimes();
     walk(WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         hash: true,
         max_hash_size: 1 << 20,
         ..Default::default()
@@ -738,7 +738,7 @@ fn hard_links_to_sensitive_files_are_sensitive() {
         Err(ErrorKind::Sensitive)
     );
     let (entries, _, _) = walk(WalkRequest {
-        roots: vec![t.bytes("innocent")],
+        paths: vec![t.bytes("innocent")],
         hash: true,
         max_hash_size: 100,
         sensitive: SensitivePolicy {
@@ -768,7 +768,7 @@ fn walk_hashes_only_on_request() {
     let t = fixture("hashopts");
     std::fs::set_permissions(t.path("big"), std::fs::Permissions::from_mode(0o640)).unwrap();
     let req = |hash| WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         hash,
         max_hash_size: 5000,
         ..Default::default()
@@ -791,7 +791,7 @@ fn walk_hashes_files_of_many_chunks() {
     let f = std::fs::File::create(t.path("f")).unwrap();
     f.set_len(17 << 20).unwrap();
     let (entries, _, _) = walk(WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         hash: true,
         max_hash_size: u64::MAX,
         ..Default::default()
@@ -805,7 +805,7 @@ fn walk_hashes_files_of_many_chunks() {
 #[test]
 fn walk_hash_checks_the_session_every_256_chunks() {
     // One check per entry, and one per 256 chunks of 64 KiB while hashing:
-    // the directories above the root, the root and two files, of 255 and
+    // the directories above the path, the path and two files, of 255 and
     // 256 chunks.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closedchecks");
@@ -821,7 +821,7 @@ fn walk_hash_checks_the_session_every_256_chunks() {
         ..config()
     };
     let req = WalkRequest {
-        roots: vec![t.bytes("")],
+        paths: vec![t.bytes("")],
         hash: true,
         max_hash_size: u64::MAX,
         ..Default::default()
@@ -890,7 +890,7 @@ fn walk_reports_long_link_targets() {
     let target = format!("/{}", "x/".repeat(2000));
     symlink(&target, t.path("l")).unwrap();
     let (entries, _, _) = walk(WalkRequest {
-        roots: vec![t.bytes("l")],
+        paths: vec![t.bytes("l")],
         ..Default::default()
     });
     assert_eq!(entries[0].link_target.as_deref(), Some(target.as_bytes()));

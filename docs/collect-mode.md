@@ -10,7 +10,7 @@ Every path from the CLI must be absolute and normalised: no empty, `.` or `..` c
 | --- | --- |
 | a path | 4096 bytes |
 | a request frame | 1 MiB |
-| roots of a walk | 64 |
+| paths of a walk | 64 |
 | excludes of a walk | 4096 |
 | extra sensitive patterns | 256 |
 | entries in a batch | 1000 |
@@ -31,7 +31,7 @@ Files on pseudo file systems are never read, since reading them can block (`/pro
 
 The walk is depth first, with the names of each directory in byte order and one open descriptor per level. For this the soft limit of open files is raised to the hard limit, for collect mode only.
 
-Before each root, collect mode sends the directories above it, each once, from `/` down, and stops at the first that is not a directory, such as a symlink: it is sent, never followed, and the root below it is not walked. A missing directory on the way ends the root silently, as a missing root does.
+Before each path of a walk, collect mode sends the directories above it, each once, from `/` down, and stops at the first that is not a directory, such as a symlink: it is sent, never followed, and the path below it is not walked. A missing directory on the way ends that path silently, as a missing path does.
 
 ## Patterns and sensitive paths
 

@@ -12,7 +12,7 @@ use crate::pattern::{self, Pattern};
 use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
-pub(crate) const MAX_ROOTS: usize = 64;
+pub(crate) const MAX_PATHS: usize = 64;
 pub(crate) const MAX_EXCLUDES: usize = 4096;
 pub(crate) const MAX_BATCH: u32 = 1000;
 pub(crate) const DEFAULT_BATCH: u32 = 500;
@@ -50,8 +50,8 @@ pub(crate) fn walk(
         out,
         above: Vec::new(),
     };
-    for root in &req.roots {
-        w.root(root)?;
+    for p in &req.paths {
+        w.walk_from(p)?;
     }
     w.flush()?;
     (w.out)(Response::WalkEnd)
@@ -60,13 +60,13 @@ pub(crate) fn walk(
 // Checks the limits and paths of a request and returns its excludes as
 // patterns.
 fn check(req: &WalkRequest) -> Result<Vec<Pattern>, String> {
-    if req.roots.len() > MAX_ROOTS {
-        return Err(format!("more than {MAX_ROOTS} roots"));
+    if req.paths.len() > MAX_PATHS {
+        return Err(format!("more than {MAX_PATHS} paths"));
     }
     if req.excludes.len() > MAX_EXCLUDES {
         return Err(format!("more than {MAX_EXCLUDES} excludes"));
     }
-    for p in &req.roots {
+    for p in &req.paths {
         path::validate(p)?;
     }
     req.excludes.iter().map(|p| Pattern::new(p)).collect()
@@ -80,7 +80,7 @@ struct Walker<'a, 'b> {
     batch_size: usize,
     closed: fn() -> bool,
     out: &'a mut Sink<'b>,
-    // Directories above the roots that were sent already.
+    // Directories above the paths that were sent already.
     above: Vec<Vec<u8>>,
 }
 
@@ -118,44 +118,44 @@ impl Walker<'_, '_> {
         })
     }
 
-    fn root(&mut self, root: &[u8]) -> io::Result<()> {
-        if self.excluded(root) {
+    fn walk_from(&mut self, start: &[u8]) -> io::Result<()> {
+        if self.excluded(start) {
             return Ok(());
         }
-        if root == b"/" {
-            let fd = match fs::open_dir(root) {
+        if start == b"/" {
+            let fd = match fs::open_dir(start) {
                 Ok(fd) => fd,
-                Err(e) => return self.error(root, e),
+                Err(e) => return self.error(start, e),
             };
             let st = match sys::fstat(fd.as_raw_fd()) {
                 Ok(st) => st,
-                Err(e) => return self.error(root, e),
+                Err(e) => return self.error(start, e),
             };
-            let e = self.entry(None, root.to_vec(), &st);
+            let e = self.entry(None, start.to_vec(), &st);
             self.push(e)?;
-            return self.descend(&fd, root);
+            return self.descend(&fd, start);
         }
-        // The directories above the root are sent too, down to the first
+        // The directories above the path are sent too, down to the first
         // that is not one, which is never followed (docs/collect-mode.md).
         let mut dir = match sys::open(c"/", sys::PATH_FLAGS) {
             Ok(fd) => fd,
-            Err(e) => return self.error(root, e),
+            Err(e) => return self.error(start, e),
         };
-        let names: Vec<&[u8]> = path::components(root).collect();
-        let mut p = Vec::with_capacity(root.len());
+        let names: Vec<&[u8]> = path::components(start).collect();
+        let mut p = Vec::with_capacity(start.len());
         for (i, name) in names.iter().enumerate() {
             p.push(b'/');
             p.extend_from_slice(name);
             let name = match sys::cstring(name) {
                 Ok(c) => c,
-                Err(e) => return self.error(root, e),
+                Err(e) => return self.error(start, e),
             };
             if i + 1 == names.len() {
                 return self.visit(&dir, &name, p);
             }
             let st = match sys::fstatat(dir.as_raw_fd(), &name) {
                 Ok(st) => st,
-                Err(e) => return self.root_error(root, e),
+                Err(e) => return self.start_error(start, e),
             };
             if !self.above.contains(&p) {
                 self.above.push(p.clone());
@@ -167,15 +167,15 @@ impl Walker<'_, '_> {
             }
             dir = match sys::openat(dir.as_raw_fd(), &name, sys::PATH_FLAGS) {
                 Ok(fd) => fd,
-                Err(e) => return self.root_error(root, e),
+                Err(e) => return self.start_error(start, e),
             };
         }
         Ok(())
     }
 
-    fn root_error(&mut self, root: &[u8], e: io::Error) -> io::Result<()> {
-        match root_error(e) {
-            Some(m) => self.error(root, m),
+    fn start_error(&mut self, start: &[u8], e: io::Error) -> io::Result<()> {
+        match start_error(e) {
+            Some(m) => self.error(start, m),
             None => Ok(()),
         }
     }
@@ -277,9 +277,9 @@ fn unless_vanished(e: io::Error) -> Option<io::Error> {
     (e.kind() != io::ErrorKind::NotFound).then_some(e)
 }
 
-// The message for a root that cannot be reached, `None` for a missing root,
+// The message for a path that cannot be reached, `None` for a missing one,
 // which shows up as missing in the comparison.
-fn root_error(e: io::Error) -> Option<String> {
+fn start_error(e: io::Error) -> Option<String> {
     let e = unless_vanished(e)?;
     Some(match e.raw_os_error() {
         Some(libc::ELOOP | libc::ENOTDIR) => {
@@ -330,27 +330,27 @@ mod tests {
     }
 
     #[test]
-    fn root_errors() {
+    fn start_errors() {
         let os = io::Error::from_raw_os_error;
-        assert_eq!(root_error(os(libc::ENOENT)), None);
+        assert_eq!(start_error(os(libc::ENOENT)), None);
         let symlink = "a path component is a symlink or not a directory";
-        assert_eq!(root_error(os(libc::ELOOP)).unwrap(), symlink);
-        assert_eq!(root_error(os(libc::ENOTDIR)).unwrap(), symlink);
+        assert_eq!(start_error(os(libc::ELOOP)).unwrap(), symlink);
+        assert_eq!(start_error(os(libc::ENOTDIR)).unwrap(), symlink);
         assert_eq!(
-            root_error(os(libc::EACCES)).unwrap(),
+            start_error(os(libc::EACCES)).unwrap(),
             os(libc::EACCES).to_string()
         );
     }
 
     #[test]
     fn limits() {
-        let req = |roots, excludes| WalkRequest {
-            roots: vec![b"/x".to_vec(); roots],
+        let req = |paths, excludes| WalkRequest {
+            paths: vec![b"/x".to_vec(); paths],
             excludes: vec![b"/y".to_vec(); excludes],
             ..Default::default()
         };
-        assert!(check(&req(MAX_ROOTS, MAX_EXCLUDES)).is_ok());
-        assert!(check(&req(MAX_ROOTS + 1, 0)).is_err());
+        assert!(check(&req(MAX_PATHS, MAX_EXCLUDES)).is_ok());
+        assert!(check(&req(MAX_PATHS + 1, 0)).is_err());
         assert!(check(&req(1, MAX_EXCLUDES + 1)).is_err());
     }
 }

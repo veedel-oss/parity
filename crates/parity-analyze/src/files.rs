@@ -504,7 +504,7 @@ impl Iterator for Stream {
 // differing text files.
 pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Result<FileReport> {
     let req = WalkRequest {
-        roots: opts.roots.clone(),
+        paths: opts.roots.clone(),
         excludes: opts.excludes.clone(),
         hash: true,
         max_hash_size: opts.max_hash_size,
