@@ -127,9 +127,8 @@ fn parse_records(data: &[u8]) -> Vec<Package> {
             }
             continue;
         }
-        if line.starts_with(b" ") || line.starts_with(b"\t") {
-            continue;
-        }
+        // A continuation line starts with a space or tab, so it never
+        // matches a field name below. Verified by test ignores_continuation_lines.
         let Some(i) = line.iter().position(|&c| c == b':') else {
             continue;
         };
@@ -302,6 +301,12 @@ Architecture: all
                 pkg("plain", "", "2", OK),
             ]
         );
+    }
+
+    #[test]
+    fn ignores_continuation_lines() {
+        let db = b"Package: a\nStatus: install ok installed\nVersion: 1\nDescription: x\n Package: b\n\tVersion: 2\n";
+        assert_eq!(parse_database(db, &[]), vec![pkg("a", "", "1", OK)]);
     }
 
     #[test]
