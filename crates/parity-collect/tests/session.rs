@@ -13,7 +13,10 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("parity-test-{}-{name}", std::process::id()));
+        // Cargo's directory for integration tests, not TMPDIR from the
+        // environment.
+        let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("parity-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         // Canonical, so no symlink (for example /tmp on some systems) is in
