@@ -979,7 +979,10 @@ mod tests {
                 ("/srv/x/y", None),
             ]
         );
-        assert_eq!((out[0].kind, out[0].presence), ("directory", Presence::Both));
+        assert_eq!(
+            (out[0].kind, out[0].presence),
+            ("directory", Presence::Both)
+        );
         assert!(!out[0].differs() && out[5].differs());
 
         let out = add_parents(vec![diff("/a", true)], &[b"/".to_vec()]);

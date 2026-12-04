@@ -435,10 +435,7 @@ Result: differences found
         d.raw_path = b"/etc/new\nline/ lead".to_vec();
         d.path = show(&d.raw_path);
         let s = Report::new(t(), None, Some(files(vec![d], vec![])), vec![]).text();
-        assert!(
-            s.contains("\n~ \"/etc/new\\nline/ lead\" (file)\n"),
-            "{s}"
-        );
+        assert!(s.contains("\n~ \"/etc/new\\nline/ lead\" (file)\n"), "{s}");
     }
 
     #[test]
