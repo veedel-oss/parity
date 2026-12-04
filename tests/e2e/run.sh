@@ -468,6 +468,19 @@ check "filesystem new tree" 1 "^\+ /opt/app \(directory, 2 entries below\)$" \
 check "filesystem owner change" 1 "uid: 0 -> 1000" \
     --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2
 
+# With etc, the filesystem walk leaves out the etc dirs: each file once.
+rc=0
+out=$(timeout 600 "${bin}" compare --ssh-config "${work}/ssh_config" --become none \
+    --check etc,filesystem "${fresh_excludes[@]}" root@vm1 root@vm2) || rc=$?
+listed=$(grep -c '^~ /etc/adduser.conf (file)$' <<<"${out}" || true)
+if [[ ${rc} == 1 && ${listed} == 1 ]] &&
+    grep -qE '^Excluded: (.*, )?/etc, (.*, )?/usr/local/etc(, |$)' <<<"${out}"; then
+    ok "etc and filesystem"
+else
+    fail "etc and filesystem: exit ${rc} (want 1), /etc/adduser.conf listed ${listed} times (want 1), or the etc dirs not excluded from /"
+    head -40 <<<"${out}" | indent
+fi
+
 # ---------------------------------------------------------------------------
 # Expected reports
 # ---------------------------------------------------------------------------

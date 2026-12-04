@@ -22,6 +22,8 @@ By default this compares installed packages and the configuration directories (`
 parity compare --check packages,filesystem base-vm legacy-host
 ```
 
+With `--check packages,etc,filesystem`, the configuration directories get a section of their own and the file system section leaves them out.
+
 The `filesystem` comparison leaves out the [DEFAULT_FS_EXCLUDES](../crates/parity-analyze/src/default.rs), and `--no-default-excludes` disables those excludes. Add more excludes for paths that always differ and do not interest you:
 
 ```bash

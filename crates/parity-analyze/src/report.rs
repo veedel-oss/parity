@@ -15,9 +15,27 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub packages: Option<PackageDiff>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub files: Option<FileReport>,
+    pub etc: Option<EtcReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filesystem: Option<FilesystemReport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+// The files of `--check etc`.
+#[derive(Debug, Serialize)]
+pub struct EtcReport {
+    pub etc_dirs: Vec<String>,
+    #[serde(flatten)]
+    pub files: FileReport,
+}
+
+// The files of `--check filesystem`.
+#[derive(Debug, Serialize)]
+pub struct FilesystemReport {
+    pub filesystem_root: String,
+    #[serde(flatten)]
+    pub files: FileReport,
 }
 
 pub const EXIT_IDENTICAL: i32 = 0;
@@ -28,14 +46,16 @@ impl Report {
     pub fn new(
         targets: [String; 2],
         packages: Option<PackageDiff>,
-        files: Option<FileReport>,
+        etc: Option<EtcReport>,
+        filesystem: Option<FilesystemReport>,
         notes: Vec<String>,
     ) -> Self {
         let mut r = Report {
             targets,
             result: "identical",
             packages,
-            files,
+            etc,
+            filesystem,
             notes,
         };
         r.result = match r.exit_code() {
@@ -49,16 +69,21 @@ impl Report {
     // 0 identical, 1 different, 2 if the comparison was incomplete. Files
     // skipped on purpose do not count.
     pub fn exit_code(&self) -> i32 {
-        if self.files.as_ref().is_some_and(|f| !f.errors.is_empty()) {
+        if self.files().any(|f| !f.errors.is_empty()) {
             return EXIT_ERROR;
         }
         let pkgs = self.packages.as_ref().is_some_and(|p| !p.is_empty());
-        let files = self.files.as_ref().is_some_and(FileReport::has_differences);
-        if pkgs || files {
+        if pkgs || self.files().any(FileReport::has_differences) {
             EXIT_DIFFERENT
         } else {
             EXIT_IDENTICAL
         }
+    }
+
+    fn files(&self) -> impl Iterator<Item = &FileReport> {
+        let etc = self.etc.as_ref().map(|e| &e.files);
+        etc.into_iter()
+            .chain(self.filesystem.as_ref().map(|f| &f.files))
     }
 
     pub fn json(&self) -> String {
@@ -75,8 +100,11 @@ impl Report {
         if let Some(p) = &self.packages {
             text_packages(&mut o, p, a, b);
         }
-        if let Some(f) = &self.files {
-            text_files(&mut o, f, a, b);
+        if let Some(e) = &self.etc {
+            text_files(&mut o, &e.etc_dirs.join(", "), &e.files, a, b);
+        }
+        if let Some(f) = &self.filesystem {
+            text_files(&mut o, &f.filesystem_root, &f.files, a, b);
         }
         let _ = writeln!(
             o,
@@ -167,12 +195,11 @@ fn text_packages(out: &mut String, p: &PackageDiff, a: &str, b: &str) {
     table(out, &rows);
 }
 
-fn text_files(out: &mut String, f: &FileReport, a: &str, b: &str) {
+fn text_files(out: &mut String, below: &str, f: &FileReport, a: &str, b: &str) {
     let count = f.count();
     let _ = writeln!(
         out,
-        "\nFiles below {}: {}",
-        f.roots.join(", "),
+        "\nFiles below {below}: {}",
         if count == 0 {
             "identical".into()
         } else {
@@ -269,7 +296,6 @@ mod tests {
 
     fn files(differences: Vec<FileDiff>, errors: Vec<FileError>) -> FileReport {
         FileReport {
-            roots: vec!["/etc".into()],
             excludes: vec![],
             differences,
             skipped: vec![Skipped {
@@ -277,6 +303,20 @@ mod tests {
                 reason: "sensitive".into(),
             }],
             errors,
+        }
+    }
+
+    fn etc(files: FileReport) -> EtcReport {
+        EtcReport {
+            etc_dirs: vec!["/etc".into()],
+            files,
+        }
+    }
+
+    fn fs(files: FileReport) -> FilesystemReport {
+        FilesystemReport {
+            filesystem_root: "/".into(),
+            files,
         }
     }
 
@@ -308,7 +348,8 @@ mod tests {
         let r = Report::new(
             t(),
             Some(PackageDiff::default()),
-            Some(files(vec![], vec![])),
+            Some(etc(files(vec![], vec![]))),
+            None,
             vec![],
         );
         assert_eq!(
@@ -316,7 +357,13 @@ mod tests {
             (0, "identical"),
             "skipped files do not count"
         );
-        let r = Report::new(t(), None, Some(files(vec![diff("/etc/a")], vec![])), vec![]);
+        let r = Report::new(
+            t(),
+            None,
+            Some(etc(files(vec![diff("/etc/a")], vec![]))),
+            None,
+            vec![],
+        );
         assert_eq!((r.exit_code(), r.result), (1, "different"));
         let err = FileError {
             target: "host-a".into(),
@@ -326,10 +373,50 @@ mod tests {
         let r = Report::new(
             t(),
             None,
-            Some(files(vec![diff("/etc/a")], vec![err])),
+            Some(etc(files(vec![diff("/etc/a")], vec![err]))),
+            None,
             vec![],
         );
         assert_eq!((r.exit_code(), r.result), (2, "error"));
+
+        // The same for the filesystem section.
+        let r = Report::new(
+            t(),
+            None,
+            None,
+            Some(fs(files(vec![diff("/srv")], vec![]))),
+            vec![],
+        );
+        assert_eq!((r.exit_code(), r.result), (1, "different"));
+        let mut f = files(vec![], vec![]);
+        f.errors.push(FileError {
+            target: "host-b".into(),
+            path: "/srv".into(),
+            message: "I/O error".into(),
+        });
+        let r = Report::new(
+            t(),
+            None,
+            Some(etc(files(vec![], vec![]))),
+            Some(fs(f)),
+            vec![],
+        );
+        assert_eq!((r.exit_code(), r.result), (2, "error"));
+    }
+
+    #[test]
+    fn text_shows_etc_before_filesystem() {
+        let r = Report::new(
+            t(),
+            None,
+            Some(etc(files(vec![diff("/etc/a")], vec![]))),
+            Some(fs(files(vec![diff("/srv/b")], vec![]))),
+            vec![],
+        );
+        let s = r.text();
+        let etc = s.find("\nFiles below /etc: 1 difference\n").unwrap();
+        let fs = s.find("\nFiles below /: 1 difference\n").unwrap();
+        assert!(etc < fs && s[fs..].contains("~ /srv/b (file)"), "{s}");
     }
 
     #[test]
@@ -337,10 +424,11 @@ mod tests {
         let r = Report::new(
             t(),
             None,
-            Some(files(
+            Some(etc(files(
                 vec![diff("/etc/a"), diff("/etc/b"), diff("/etc/ssh/c")],
                 vec![],
-            )),
+            ))),
+            None,
             vec![],
         );
         let s = r.text();
@@ -355,14 +443,22 @@ mod tests {
         let r = Report::new(
             t(),
             Some(PackageDiff::default()),
-            Some(files(vec![diff("/etc/a")], vec![])),
+            Some(etc(files(vec![diff("/etc/a")], vec![]))),
+            None,
             vec![],
         );
         let v: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
         assert_eq!(v["result"], "different");
-        assert_eq!(v["files"]["differences"][0]["path"], "/etc/a");
-        assert_eq!(v["files"]["differences"][0]["content"]["status"], "diff");
-        assert!(v["files"]["differences"][0].get("raw_path").is_none());
+        assert_eq!(v["etc"]["differences"][0]["path"], "/etc/a");
+        assert_eq!(v["etc"]["differences"][0]["content"]["status"], "diff");
+        assert!(v["etc"]["differences"][0].get("raw_path").is_none());
+        assert_eq!(v["etc"]["etc_dirs"][0], "/etc");
+        assert!(v.get("filesystem").is_none());
+
+        let r = Report::new(t(), None, None, Some(fs(files(vec![], vec![]))), vec![]);
+        let v: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
+        assert_eq!(v["filesystem"]["filesystem_root"], "/");
+        assert!(v.get("etc").is_none());
     }
 
     fn pkg(name: &str, version: &str, status: &str) -> Package {
@@ -393,7 +489,7 @@ mod tests {
             pkg("nano", "7.0", ok),
         ];
         let p = crate::packages::compare(&a, &b);
-        let s = Report::new(t(), Some(p), None, vec!["one note".into()]).text();
+        let s = Report::new(t(), Some(p), None, None, vec!["one note".into()]).text();
         assert_eq!(
             s,
             "Comparing host-a (a) with host-b (b)
@@ -409,10 +505,10 @@ Result: differences found
 "
         );
         let one = crate::packages::compare(&a[..1], &[]);
-        let s = Report::new(t(), Some(one), None, vec![]).text();
+        let s = Report::new(t(), Some(one), None, None, vec![]).text();
         assert!(s.contains("Packages: 1 difference\n"), "{s}");
         let none = crate::packages::compare(&a, &a);
-        let s = Report::new(t(), Some(none), None, vec![]).text();
+        let s = Report::new(t(), Some(none), None, None, vec![]).text();
         assert!(
             s.contains("Packages: identical\n\nResult: identical\n"),
             "{s}"
@@ -425,7 +521,7 @@ Result: differences found
         d.content = Some(Content::Diff {
             diff: "@@ -1 +1 @@\n-a\r\n+a\n".into(),
         });
-        let s = Report::new(t(), None, Some(files(vec![d], vec![])), vec![]).text();
+        let s = Report::new(t(), None, Some(etc(files(vec![d], vec![]))), None, vec![]).text();
         assert!(s.contains("    -a\r\n    +a\n"), "{s:?}");
     }
 
@@ -434,7 +530,7 @@ Result: differences found
         let mut d = diff("");
         d.raw_path = b"/etc/new\nline/ lead".to_vec();
         d.path = show(&d.raw_path);
-        let s = Report::new(t(), None, Some(files(vec![d], vec![])), vec![]).text();
+        let s = Report::new(t(), None, Some(etc(files(vec![d], vec![]))), None, vec![]).text();
         assert!(s.contains("\n~ \"/etc/new\\nline/ lead\" (file)\n"), "{s}");
     }
 
@@ -482,7 +578,7 @@ Result: differences found
             vec![err],
         );
         f.excludes = vec!["/etc/skip".into(), "/etc/tmp".into()];
-        let s = Report::new(t(), None, Some(f), vec![]).text();
+        let s = Report::new(t(), None, Some(etc(f)), None, vec![]).text();
         assert_eq!(
             s,
             "Comparing host-a (a) with host-b (b)
@@ -529,7 +625,7 @@ Result: comparison incomplete, see the errors above
         );
         let mut f = files(vec![], vec![]);
         f.skipped.clear();
-        let s = Report::new(t(), None, Some(f), vec![]).text();
+        let s = Report::new(t(), None, Some(etc(f)), None, vec![]).text();
         assert!(
             s.ends_with("Files below /etc: identical\n\nResult: identical\n"),
             "{s}"

@@ -126,11 +126,11 @@ Packages are matched by name and architecture. A package differs if it is on one
 
 ### Files
 
-`--check etc` walks `/etc` and `/usr/local/etc` (`DEFAULT_ETC_DIRS` in [default.rs](../crates/parity-analyze/src/default.rs)), unless `--etc-dirs` names others. `--check filesystem` walks `/` without the default excludes (`DEFAULT_FS_EXCLUDES`).
+`--check etc` walks the etc dirs: `/etc` and `/usr/local/etc` (`DEFAULT_ETC_DIRS` in [default.rs](../crates/parity-analyze/src/default.rs)), unless `--etc-dirs` names others. `--check filesystem` walks the filesystem root `/` without the default excludes (`DEFAULT_FS_EXCLUDES`), and without the etc dirs when `etc` is checked too. Each check is a walk of its own and a section of its own in the report. An etc dir cannot contain `*`, as it is an exclude of the filesystem walk.
 
-Both targets get the same roots, sorted and without nested roots, so the two entry streams arrive in the same order and are merged like sorted lists. The CLI holds neither tree in memory.
+Both targets get the same paths to walk, sorted and without nested paths, so the two entry streams arrive in the same order and are merged like sorted lists. The CLI holds neither tree in memory.
 
-The streams also hold the directories above the roots. A path above a root is shown only where one target has something other than a directory there: a root below a symlink on one target and below a directory on the other shows the symlink against the directory, and what the root holds on the other target below it.
+The streams also hold the directories above the walked paths. Such a directory is shown only where one target has something other than a directory there: an etc dir below a symlink on one target and below a directory on the other shows the symlink against the directory, and what the etc dir holds on the other target below it.
 
 Compared for each path:
 
@@ -143,7 +143,7 @@ Compared for each path:
 | content hash | for regular files up to `--max-hash-size`, hashed while walking; larger ones are compared by metadata and listed as skipped |
 | modification time | only with `--with-mtime`, since it differs between any two installations |
 
-A directory present on one side only is reported once, with the number of entries below it. A directory with differences below it is listed as changed, in the text report and in JSON, with the number of differences below it. Directories above the roots are listed only when they differ themselves. A directory counts as a difference only when it has changes of its own.
+A directory present on one side only is reported once, with the number of entries below it. A directory with differences below it is listed as changed, in the text report and in JSON, with the number of differences below it. Directories above the walked paths are listed only when they differ themselves. A directory counts as a difference only when it has changes of its own.
 
 ### Content hash
 
@@ -161,7 +161,7 @@ An error for a single path, for example while hashing, is listed and makes the e
 
 Reports and messages name a target without its user name (see [decisions.md](decisions.md#output-name-and-distribution)).
 
-The report for people explains its markers first, as in `diff`: `-` only on the first target, `+` only on the second, `~` changed. Then each entry follows in the order of the walk, with a blank line between entries: the marker, the full path and its type, and the changes indented below, without columns, so a long path or type never moves other lines. `--format json` is for scripts, with the entries in the same order.
+The report for people explains its markers first, as in `diff`: `-` only on the first target, `+` only on the second, `~` changed. Then each entry follows in the order of the walk, with a blank line between entries: the marker, the full path and its type, and the changes indented below, without columns, so a long path or type never moves other lines. `--format json` is for scripts, with the entries in the same order, in the sections `etc` (with `etc_dirs`) and `filesystem` (with `filesystem_root`).
 
 Paths from a target, and the names, versions, architectures and status words of its packages, are quoted as git quotes paths, in the report for people, in JSON and in messages. A path stays as it is unless it contains a control character, `"`, `\`, bytes that are not UTF-8, or a mark that changes the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), or a name in it starts or ends with a space. Then it is put in double quotes, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"` and `\\`, and octal `\NNN` for each byte of any other such character. Other UTF-8 is shown as it is, as with git's `core.quotePath=false`. Lines of content diffs and the stderr lines of collect mode are shown as they are, as `diff` shows content.
 

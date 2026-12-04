@@ -15,7 +15,8 @@ use crate::error::{Error, Result};
 
 #[derive(Debug, Clone)]
 pub struct FileOptions {
-    pub roots: Vec<Vec<u8>>,
+    // Absolute paths to walk.
+    pub paths: Vec<Vec<u8>>,
     pub excludes: Vec<Vec<u8>>,
     pub max_hash_size: u64,
     pub sensitive: SensitivePolicy,
@@ -27,7 +28,6 @@ pub struct FileOptions {
 
 #[derive(Debug, Serialize)]
 pub struct FileReport {
-    pub roots: Vec<String>,
     pub excludes: Vec<String>,
     pub differences: Vec<FileDiff>,
     // Files whose content could not be compared on purpose.
@@ -190,12 +190,12 @@ pub fn is_within(path: &[u8], prefix: &[u8]) -> bool {
         || (path.starts_with(prefix) && (path.len() == prefix.len() || path[prefix.len()] == b'/'))
 }
 
-// Sorts roots in walk order and drops roots inside other roots, so both
+// Sorts paths in walk order and drops paths inside other paths, so both
 // targets produce one ordered stream.
-pub fn normalise_roots(mut roots: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-    roots.sort_by(|a, b| path_cmp(a, b));
+pub fn normalise_paths(mut paths: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    paths.sort_by(|a, b| path_cmp(a, b));
     let mut out: Vec<Vec<u8>> = Vec::new();
-    for r in roots {
+    for r in paths {
         if !out.iter().any(|o| is_within(&r, o)) {
             out.push(r);
         }
@@ -261,7 +261,6 @@ pub fn merge(
     let mut a = a.peekable();
     let mut b = b.peekable();
     let mut report = FileReport {
-        roots: opts.roots.iter().map(|r| show(r)).collect(),
         excludes: opts.excludes.iter().map(|r| show(r)).collect(),
         differences: Vec::new(),
         skipped: Vec::new(),
@@ -270,12 +269,12 @@ pub fn merge(
     let mut candidates = Vec::new();
     // Directory present on one side only, whose children are counted.
     let mut collapse: Option<(Presence, Vec<u8>, usize)> = None;
-    // Collect mode also sends the directories above the roots, down to the
+    // Collect mode also sends the directories above the paths, down to the
     // first that is not one: only that one matters.
     let above = |e: &Entry| {
         e.kind == FileKind::Directory
             && opts
-                .roots
+                .paths
                 .iter()
                 .any(|r| *r != e.path && is_within(r, &e.path))
     };
@@ -504,7 +503,7 @@ impl Iterator for Stream {
 // differing text files.
 pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Result<FileReport> {
     let req = WalkRequest {
-        paths: opts.roots.clone(),
+        paths: opts.paths.clone(),
         excludes: opts.excludes.clone(),
         hash: true,
         max_hash_size: opts.max_hash_size,
@@ -548,7 +547,7 @@ pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Resu
     // The connections are free again after the scope.
     fetch_contents(&mut merged, [ca, cb], opts, &targets)?;
     let mut report = merged.report;
-    report.differences = add_parents(std::mem::take(&mut report.differences), &opts.roots);
+    report.differences = add_parents(std::mem::take(&mut report.differences), &opts.paths);
     Ok(report)
 }
 
@@ -561,9 +560,9 @@ fn ancestors(p: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|a| a.len() < p.len())
 }
 
-// Adds the directories within the roots that differ only below, and counts
-// the differences below each listed directory. Expects walk order.
-fn add_parents(differences: Vec<FileDiff>, roots: &[Vec<u8>]) -> Vec<FileDiff> {
+// Adds the directories within the walked paths that differ only below, and
+// counts the differences below each listed directory. Expects walk order.
+fn add_parents(differences: Vec<FileDiff>, paths: &[Vec<u8>]) -> Vec<FileDiff> {
     let mut out: Vec<FileDiff> = Vec::with_capacity(differences.len());
     // Indexes into `out` of the entries above the current one.
     let mut stack: Vec<usize> = Vec::new();
@@ -576,7 +575,7 @@ fn add_parents(differences: Vec<FileDiff>, roots: &[Vec<u8>]) -> Vec<FileDiff> {
         }
         let listed = stack.last().map_or(0, |&i| out[i].raw_path.len());
         for a in ancestors(&d.raw_path) {
-            if a.len() > listed && roots.iter().any(|r| is_within(a, r)) {
+            if a.len() > listed && paths.iter().any(|p| is_within(a, p)) {
                 stack.push(out.len());
                 out.push(FileDiff {
                     path: show(a),
@@ -660,7 +659,7 @@ mod tests {
 
     fn opts() -> FileOptions {
         FileOptions {
-            roots: vec![b"/etc".to_vec()],
+            paths: vec![b"/etc".to_vec()],
             excludes: vec![],
             max_hash_size: 1 << 20,
             sensitive: SensitivePolicy::default(),
@@ -712,15 +711,15 @@ mod tests {
     }
 
     #[test]
-    fn roots_are_normalised() {
-        let r = normalise_roots(vec![
+    fn paths_are_normalised() {
+        let r = normalise_paths(vec![
             b"/usr/local/etc".to_vec(),
             b"/etc/ssh".to_vec(),
             b"/etc".to_vec(),
         ]);
         assert_eq!(r, vec![b"/etc".to_vec(), b"/usr/local/etc".to_vec()]);
         assert_eq!(
-            normalise_roots(vec![b"/etc".to_vec(), b"/".to_vec()]),
+            normalise_paths(vec![b"/etc".to_vec(), b"/".to_vec()]),
             vec![b"/".to_vec()]
         );
     }
@@ -1029,9 +1028,9 @@ mod tests {
     }
 
     #[test]
-    fn directories_above_the_roots_only_where_one_is_not() {
+    fn directories_above_the_paths_only_where_one_is_not() {
         let mut o = opts();
-        o.roots = vec![b"/srv/a/x".to_vec(), b"/srv/b/x".to_vec()];
+        o.paths = vec![b"/srv/a/x".to_vec(), b"/srv/b/x".to_vec()];
         let mut link = e("/srv/a", FileKind::Symlink);
         link.link_target = Some(b"/opt".to_vec());
         let mut srv = d("/srv");

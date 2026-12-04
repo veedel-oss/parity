@@ -24,7 +24,8 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 - **The user can add sensitive paths and opt in to more metadata,** but the hash and content of a sensitive file are never sent. The built-in list keeps secrets out of reports and terminals; it is no boundary against the root-capable user.
 - **File contents only on request,** for the diff of configuration files: the CLI fetches only files whose hashes differ, within a size limit.
 - **UIDs and GIDs as numbers.** Collect mode does no name lookups: no NSS, no libc user database.
-- **Symlinks are never followed, also not above a root.** A symlink is reported with its target and compared with what the other target has at that path. A root below a symlink is a difference, not an error: the symlink is shown against what the other target has there.
+- **Symlinks are never followed, also not above a walked path.** A symlink is reported with its target and compared with what the other target has at that path. An etc dir below a symlink is a difference, not an error: the symlink is shown against what the other target has there.
+- **`--check filesystem` leaves out what `--check etc` compares,** when both are checked, so each file is compared and listed once, in its own section. Alone, `filesystem` covers all of `/`, so no path is skipped without the user asking for it. `--etc-dirs` belongs to `etc` only.
 
 ## Where it runs
 

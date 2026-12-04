@@ -72,6 +72,9 @@ By default, `parity compare` compares the installed packages and the configurati
 # packages and the whole file system, without the default excludes (see --no-default-excludes)
 parity compare --check packages,filesystem host-a host-b
 
+# configuration directories, and the rest of the file system in a section of its own
+parity compare --check etc,filesystem host-a host-b
+
 # other configuration directories
 parity compare --check etc --etc-dirs /etc,/opt/app/etc host-a host-b
 
@@ -85,7 +88,7 @@ parity compare --become su host-a host-b
 | Option | Meaning |
 | --- | --- |
 | `--check LIST` | What to compare, comma separated: `packages`, `etc`, `filesystem`. Default: `packages,etc` |
-| `--etc-dirs PATHS` | Directories for `etc` instead of `/etc` and `/usr/local/etc`, comma separated |
+| `--etc-dirs PATHS` | Directories for `etc` instead of `/etc` and `/usr/local/etc`, comma separated, without `*`. With `filesystem` too, they are left out of `filesystem` |
 | `--exclude PATTERN` | Leave out a path and everything below it (`*` matches within a name, as in `/var/lib/*/tmp`), may be repeated |
 | `--no-default-excludes` | Disables the default excludes [DEFAULT_FS_EXCLUDES](crates/parity-analyze/src/default.rs) of `filesystem` |
 | `--sensitive PATTERN` | Treat more paths as sensitive (`*` matches within a name), may be repeated |
