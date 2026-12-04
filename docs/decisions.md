@@ -44,6 +44,16 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 - **Paths from a target are quoted as git quotes them** (see [architecture.md](architecture.md#errors-and-output)), so that every path is one line and different paths never look the same. File names come from the inspected machine, which may be the one that is compromised: unquoted, a newline in a name could add lines to the report that look like Parity's own, and an escape sequence would reach the terminal of whoever reads it. git's form is the one people know from diffs. JSON uses it too, so a script sees the same path as a person and nothing is lost; a script undoes it as for `git status --porcelain`.
 - **Package fields from the dpkg database are quoted as paths are,** for the same reason; a legitimate field never needs quoting.
 - **Content diffs are shown raw,** as `diff` and `git diff` show them, and so are the stderr lines of collect mode.
+- **File differences are listed without columns** (see [architecture.md](architecture.md#errors-and-output)): one entry per line with a marker as in `diff`, the full path and the type, the changes indented below, a blank line between entries. A long path or type never moves other lines, so the layout does not change with what a report contains, and each line found with `grep` names its full path. Ruled out:
+
+  | Alternative | Why not |
+  | --- | --- |
+  | columns padded with spaces | one long name or type shifts every other line |
+  | a heading per directory with the names below it | a path has to be put together from two places |
+  | indenting entries by depth | entries would mix with the changes indented below them, and the markers would leave the first column |
+
+- **A directory with differences below it is listed as changed,** in text and JSON, with their number, so a change deep in a tree shows at every level above it. It counts as a difference only with changes of its own, so the counts do not grow with the depth of a tree.
+- **Package differences are a table whose columns fit their content:** names, architectures and versions are single words.
 - **No rsync.** A comparison with rsync depends too much on the network setup: sudo on both targets, and SSH port forwarding between them for itemized changes.
 - **The name stays `parity`, and the crates are not published on crates.io** (`publish = false`). There `parity` is taken by an unrelated crate, the `parity-` prefix is in practice that of Parity Technologies (`parity-scale-codec`, `parity-wasm`, `parity-db`), and `cargo install` would not build the static musl binary a target needs. Releases are on GitHub, with the static binary and a Debian package made from it (see [maintaining.md](maintaining.md#releases)).
 - **The Debian package is called `parity` too.** No distribution has a package of that name: Repology lists only `parity-git` in the AUR, the discontinued Parity Ethereum client, whose binary was also called `parity`.
