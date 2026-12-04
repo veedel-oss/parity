@@ -126,7 +126,7 @@ Packages are matched by name and architecture. A package differs if it is on one
 
 ### Files
 
-`--check etc` walks the etc dirs: `/etc` and `/usr/local/etc` (`DEFAULT_ETC_DIRS` in [default.rs](../crates/parity-analyze/src/default.rs)), unless `--etc-dirs` names others. `--check filesystem` walks the filesystem root `/` without the default excludes (`DEFAULT_FS_EXCLUDES`), and without the etc dirs when `etc` is checked too. Each check is a walk of its own and a section of its own in the report. An etc dir cannot contain `*`, as it is an exclude of the filesystem walk.
+`--check etc` walks the etc dirs: `/etc` and `/usr/local/etc` (`DEFAULT_ETC_DIRS` in [default.rs](../crates/parity-analyze/src/default.rs)), unless `--etc-dirs` names others. `--check filesystem` walks the filesystem root `/` without the default excludes (`DEFAULT_FS_EXCLUDES`), and without the etc dirs when `etc` is checked too. The default excludes in `/etc` (`DEFAULT_ETC_EXCLUDES`) go to the walk that covers them: the etc walk when an etc dir holds them, the filesystem walk otherwise. Each check is a walk of its own and a section of its own in the report. An etc dir cannot contain `*`, as it is an exclude of the filesystem walk.
 
 Both targets get the same paths to walk, sorted and without nested paths, so the two entry streams arrive in the same order and are merged like sorted lists. The CLI holds neither tree in memory.
 

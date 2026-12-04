@@ -37,7 +37,7 @@ Open an issue first for:
 - a new, renamed or removed command or option. The names are fixed since the first release, and renaming one breaks the scripts that use it.
 - support for a further distribution's package database. Collect mode sends the raw database files and the CLI parses them, as for dpkg today.
 
-Additions to the built-in list of sensitive paths (`crates/parity-collect/src/sensitive.rs`) and to the default excludes [DEFAULT_FS_EXCLUDES](crates/parity-analyze/src/default.rs) are welcome as pull requests. Explain why the path holds secrets or always differs between machines.
+Additions to the built-in list of sensitive paths (`crates/parity-collect/src/sensitive.rs`) and to the default excludes [DEFAULT_ETC_EXCLUDES and DEFAULT_FS_EXCLUDES](crates/parity-analyze/src/default.rs) are welcome as pull requests. Explain why the path holds secrets or always differs between machines.
 
 ## Development setup
 

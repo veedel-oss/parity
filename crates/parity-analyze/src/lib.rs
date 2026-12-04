@@ -24,7 +24,7 @@ use files::FileOptions;
 use report::{EXIT_ERROR, EtcReport, FilesystemReport, Report};
 use ssh::{Become, Connection, SshOptions};
 
-pub use default::{DEFAULT_ETC_DIRS, DEFAULT_FS_EXCLUDES};
+pub use default::{DEFAULT_ETC_DIRS, DEFAULT_ETC_EXCLUDES, DEFAULT_FS_EXCLUDES};
 
 #[derive(Parser)]
 #[command(
@@ -126,7 +126,7 @@ enum Check {
     Packages,
     /// Configuration directories: /etc and /usr/local/etc, or --etc-dirs
     Etc,
-    /// The whole file system, except the default excludes (see --no-default-excludes) and what etc compares
+    /// The whole file system, except the default excludes and what etc compares
     Filesystem,
 }
 
@@ -143,9 +143,6 @@ struct CompareArgs {
     /// Path to leave out, with everything below it (`*` matches within a name), may be repeated
     #[arg(long = "exclude", value_name = "PATTERN")]
     excludes: Vec<String>,
-    /// Do not apply the default excludes of --check filesystem
-    #[arg(long)]
-    no_default_excludes: bool,
     /// Further sensitive path (`*` matches within a name), may be repeated
     #[arg(long = "sensitive", value_name = "PATTERN")]
     sensitive: Vec<String>,
@@ -340,18 +337,27 @@ fn file_checks(a: &CompareArgs) -> Result<FileChecks> {
             max_content_size: a.max_diff_size,
         }
     };
+    let defaults =
+        |list: &[&str]| -> Vec<Vec<u8>> { list.iter().map(|r| r.as_bytes().to_vec()).collect() };
+    // Each to the walk that would compare it.
+    let (etc_defaults, fs_etc_defaults): (Vec<_>, Vec<_>) = defaults(DEFAULT_ETC_EXCLUDES)
+        .into_iter()
+        .partition(|e| etc && etc_dirs.iter().any(|d| files::is_within(e, d)));
     let filesystem = fs.then(|| {
         let mut fs_excludes = excludes.clone();
-        if !a.no_default_excludes {
-            fs_excludes.extend(DEFAULT_FS_EXCLUDES.iter().map(|r| r.as_bytes().to_vec()));
-        }
+        fs_excludes.extend(defaults(DEFAULT_FS_EXCLUDES));
+        fs_excludes.extend(fs_etc_defaults);
         // What --check etc compares already.
         if etc {
             fs_excludes.extend(etc_dirs.iter().cloned());
         }
         walk(vec![FILESYSTEM_ROOT.to_vec()], fs_excludes)
     });
-    let etc = etc.then(|| walk(files::normalise_paths(etc_dirs), excludes));
+    let etc = etc.then(|| {
+        let mut etc_excludes = excludes;
+        etc_excludes.extend(etc_defaults);
+        walk(files::normalise_paths(etc_dirs), etc_excludes)
+    });
     Ok(FileChecks { etc, filesystem })
 }
 
@@ -470,7 +476,10 @@ mod tests {
         let c = checks(&[]).unwrap();
         let o = c.etc.unwrap();
         assert_eq!(o.paths, vec![b"/etc".to_vec(), b"/usr/local/etc".to_vec()]);
-        assert_eq!(o.excludes, Vec::<Vec<u8>>::new());
+        assert_eq!(
+            o.excludes,
+            vec![b"/etc/ld.so.cache".to_vec(), b"/etc/prelink.cache".to_vec()]
+        );
         assert!(c.filesystem.is_none());
 
         let Cmd::Compare(a) = parse(&[
@@ -492,8 +501,10 @@ mod tests {
         let o = c.filesystem.unwrap();
         assert_eq!(o.paths, vec![b"/".to_vec()]);
         assert!(o.excludes.contains(&b"/proc".to_vec()) && o.excludes.contains(&b"/srv".to_vec()));
-        // Without etc in --check, the filesystem walk covers the etc dirs.
+        // Without etc in --check, the filesystem walk covers the etc dirs,
+        // and the default excludes in them.
         assert!(!o.excludes.contains(&b"/etc".to_vec()));
+        assert!(o.excludes.contains(&b"/etc/ld.so.cache".to_vec()));
 
         let c = checks(&["--check", "packages"]).unwrap();
         assert!(c.etc.is_none() && c.filesystem.is_none());
@@ -509,24 +520,28 @@ mod tests {
             etc.paths,
             vec![b"/etc".to_vec(), b"/usr/local/etc".to_vec()]
         );
-        assert_eq!(etc.excludes, vec![b"/srv".to_vec()]);
+        assert_eq!(
+            etc.excludes,
+            vec![
+                b"/etc/ld.so.cache".to_vec(),
+                b"/etc/prelink.cache".to_vec(),
+                b"/srv".to_vec()
+            ]
+        );
         assert_eq!(fs.paths, vec![b"/".to_vec()]);
         for p in ["/etc", "/usr/local/etc", "/srv", "/proc"] {
             assert!(fs.excludes.contains(&p.as_bytes().to_vec()), "{p}");
         }
+        assert!(!fs.excludes.contains(&b"/etc/ld.so.cache".to_vec()));
+        assert!(etc.excludes.contains(&b"/etc/ld.so.cache".to_vec()));
 
-        let c = checks(&[
-            "--check",
-            "etc,filesystem",
-            "--etc-dirs",
-            "/opt/app/etc",
-            "--no-default-excludes",
-        ])
-        .unwrap();
-        assert_eq!(
-            c.filesystem.unwrap().excludes,
-            vec![b"/opt/app/etc".to_vec()]
-        );
+        // A default etc exclude outside the etc dirs stays with the
+        // filesystem walk.
+        let c = checks(&["--check", "etc,filesystem", "--etc-dirs", "/opt/app/etc"]).unwrap();
+        assert_eq!(c.etc.unwrap().excludes, Vec::<Vec<u8>>::new());
+        let fs = c.filesystem.unwrap().excludes;
+        assert!(fs.contains(&b"/etc/ld.so.cache".to_vec()));
+        assert!(fs.contains(&b"/opt/app/etc".to_vec()));
 
         // Everything is in the etc walk, nothing is left for the other.
         let c = checks(&["--check", "etc,filesystem", "--etc-dirs", "/"]).unwrap();
@@ -594,9 +609,9 @@ mod tests {
             }
         }
         // --become, --parity-path, --ssh-config and --ssh-option on three
-        // commands, --format on two and 10 options of compare only, for each
+        // commands, --format on two and 9 options of compare only, for each
         // of the three shells.
-        assert_eq!(checked, 3 * (4 * 3 + 2 + 10));
+        assert_eq!(checked, 3 * (4 * 3 + 2 + 9));
     }
 
     #[test]
