@@ -1,43 +1,53 @@
 #!/usr/bin/env python3
-"""Runs a command on a pseudo terminal and types passwords when asked.
+"""Runs parity on a pseudo terminal and types passwords when asked.
 
 Stands in for a person at the terminal in the e2e tests: the password goes
 to the terminal, as it would from a keyboard, never to Parity.
 
-    drive.py [--password PW]... [--interrupt-when SHELL-COMMAND] -- COMMAND...
+    drive.py [--password PW]... [--interrupt-on-input] -- ARG...
 
-Each password prompt gets the next password; the last one is repeated.
---interrupt-when types Ctrl-C as soon as SHELL-COMMAND succeeds. It is run
-every 0.2 seconds once every given password has been typed, so the test
-decides when Ctrl-C comes (for example once collect mode has a file open),
-not a delay that depends on how fast the machines are.
-Prints everything the command wrote and exits with its exit code (130 if it
-was interrupted).
+Runs the parity that run.sh builds, with ARGs. Each password prompt gets the
+next password; the last one is repeated. --interrupt-on-input types Ctrl-C
+as soon as a line or the end comes on standard input, once every given
+password has been typed, so the test decides when Ctrl-C comes (for example
+once collect mode has a file open), not a delay that depends on how fast the
+machines are.
+Prints everything parity wrote and exits with its exit code (130 if it was
+interrupted).
 """
 
 import os
 import pty
 import select
 import signal
-import subprocess
 import sys
 import time
+from pathlib import Path
+
+# As run.sh builds it. Never a program from the arguments, so this script
+# runs nothing else.
+PARITY = str(
+    Path(__file__).resolve().parents[2]
+    / "target"
+    / "x86_64-unknown-linux-musl"
+    / "release"
+    / "parity"
+)
 
 
 def main():
     args = sys.argv[1:]
     passwords = []
-    interrupt = None
+    interrupt = False
     while args and args[0] != "--":
         if args[0] == "--password":
             passwords.append(args[1].encode() + b"\n")
             args = args[2:]
-        elif args[0] == "--interrupt-when":
-            interrupt = args[1]
-            args = args[2:]
+        elif args[0] == "--interrupt-on-input":
+            interrupt = True
+            args = args[1:]
         else:
             sys.exit(f"unknown option {args[0]}")
-    cmd = args[1:]
     pid, fd = pty.fork()
     if pid == 0:
         # As at a terminal: default signal handling, even if this runs in the
@@ -45,28 +55,25 @@ def main():
         # Python ignored SIGPIPE. Ignored signals are inherited across exec.
         for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
             signal.signal(s, signal.SIG_DFL)
-        os.execvp(cmd[0], cmd)
+        os.execv(PARITY, [PARITY, *args[1:]])
+    stdin = sys.stdin.fileno()
     start = time.monotonic()
     out = b""
     seen = 0
     asked = 0
-    next_poll = 0.0
     while True:
-        if (
-            interrupt is not None
-            and asked >= len(passwords)
-            and time.monotonic() >= next_poll
-        ):
-            next_poll = time.monotonic() + 0.2
-            if ready(interrupt):
-                # Ctrl-C on the terminal: SIGINT to the foreground process group.
-                os.write(fd, b"\x03")
-                interrupt = None
+        watch = [fd]
+        if interrupt and asked >= len(passwords):
+            watch.append(stdin)
         try:
-            r, _, _ = select.select([fd], [], [], 0.1)
+            r, _, _ = select.select(watch, [], [], 0.1)
         except InterruptedError:
             continue
-        if r:
+        if stdin in r:
+            # Ctrl-C on the terminal: SIGINT to the foreground process group.
+            os.write(fd, b"\x03")
+            interrupt = False
+        if fd in r:
             try:
                 data = os.read(fd, 4096)
             except OSError:
@@ -90,22 +97,6 @@ def main():
     if os.WIFSIGNALED(status):
         sys.exit(128 + os.WTERMSIG(status))
     sys.exit(os.WEXITSTATUS(status))
-
-
-def ready(command):
-    try:
-        r = subprocess.run(
-            command,
-            shell=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-    except subprocess.TimeoutExpired:
-        return False
-    return r.returncode == 0
 
 
 main()

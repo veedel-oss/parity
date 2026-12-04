@@ -197,7 +197,7 @@ check() {
     shift
     local out rc=0
     out=$(timeout 600 python3 "${here}/drive.py" "${drive[@]}" -- \
-        "${bin}" "${subcommand}" --ssh-config "${work}/ssh_config" "$@" 2>&1) || rc=$?
+        "${subcommand}" --ssh-config "${work}/ssh_config" "$@" 2>&1) || rc=$?
     if [[ ${rc} =~ ^(${want})$ ]] && grep -qE -- "${pattern}" <<<"${out}"; then
         ok "${name}"
     else
@@ -222,7 +222,7 @@ check_output() {
     shift
     local out rc=0
     out=$(timeout 600 python3 "${here}/drive.py" "${drive[@]}" -- \
-        "${bin}" "$1" --ssh-config "${work}/ssh_config" "${@:2}" 2>&1) || rc=$?
+        "$1" --ssh-config "${work}/ssh_config" "${@:2}" 2>&1) || rc=$?
     {
         printf '## %s: parity %s (exit %s)\n' "${name}" "$*" "${rc}"
         printf '%s\n' "${out//parity ${version}/parity VERSION}" | tr -d '\r' |
@@ -585,11 +585,23 @@ interrupt_timeout=120
     for vm in "${vms[@]}"; do
         vroot "${vm}" 'truncate -s 64G /opt/big'
     done
-    hashing="ssh -F ${work}/ssh_config root@vm1 'find /proc/[0-9]*/fd -lname /opt/big 2>/dev/null | grep -q .'"
+    # A line once a process on vm1 has /opt/big open, or after the timeout.
+    hashing() {
+        local end=$((SECONDS + interrupt_timeout))
+        while ((SECONDS < end)); do
+            # shellcheck disable=SC2310 # vroot is one ssh command, set -e changes nothing in it
+            if vroot vm1 'find /proc/[0-9]*/fd -lname /opt/big 2>/dev/null | grep -q .'; then
+                break
+            fi
+            sleep 0.2
+        done
+        echo
+    }
     # 130: 128 + SIGINT.
+    # shellcheck disable=SC2312 # hashing always ends with the line, its exit code does not matter
     check "interrupt" 130 "" \
-        --password testerpw --password testerpw --interrupt-when "${hashing}" \
-        -- compare --check filesystem --max-hash-size 128G vm1 vm2
+        --password testerpw --password testerpw --interrupt-on-input \
+        -- compare --check filesystem --max-hash-size 128G vm1 vm2 < <(hashing)
     # The processes on the targets need a moment to exit.
     sleep 1
     check_no_processes_left
