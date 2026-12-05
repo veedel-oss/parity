@@ -7,6 +7,7 @@ mod commands;
 mod escalation;
 mod fresh;
 mod parity;
+mod reports;
 mod vms;
 mod workspace;
 
@@ -32,6 +33,7 @@ fn main() {
         ("commands", commands::TESTS),
         ("colours", colours::TESTS),
         ("fresh", fresh::TESTS),
+        ("reports", reports::TESTS),
     ]
     .into_iter()
     .flat_map(|(module, tests)| tests.iter().map(move |(name, test)| (module, *name, *test)))
