@@ -242,14 +242,14 @@ impl Vms {
 
     fn wait_for(&self, vm: &str, container: &Container<GenericImage>) -> Result<(), String> {
         eprintln!("waiting for {vm}");
-        for _ in 0..120 {
+        for _ in 0..600 {
             if self
                 .ssh(vm, "test -f /var/lib/cloud/instance/boot-finished")
                 .is_ok()
             {
                 return Ok(());
             }
-            sleep(Duration::from_secs(5));
+            sleep(Duration::from_secs(1));
         }
         let console = container.stdout_to_vec().unwrap_or_default();
         let console = String::from_utf8_lossy(&console);
