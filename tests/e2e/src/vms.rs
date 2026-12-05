@@ -59,10 +59,16 @@ impl Vms {
             .trim_start_matches("parity ")
             .to_owned();
 
-        let runner = GenericBuildableImage::new("parity-vm-runner", "latest")
-            .with_dockerfile(here.join("Dockerfile"))
-            .build_image()
-            .map_err(|e| format!("building the runner image: {e}"))?;
+        let runner = match std::env::var("PARITY_E2E_IMAGE") {
+            Ok(image) if !image.is_empty() => {
+                let (name, tag) = image.split_once(':').unwrap_or((&image, "latest"));
+                GenericImage::new(name, tag)
+            }
+            _ => GenericBuildableImage::new("parity-vm-runner", "latest")
+                .with_dockerfile(here.join("Dockerfile"))
+                .build_image()
+                .map_err(|e| format!("building the runner image: {e}"))?,
+        };
 
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
         let key = work.path().join("key");
