@@ -6,15 +6,15 @@ The e2e tests test what only a real system can show: an own kernel, real ssh, su
 
 The first test that runs boots two VMs, `vm1` and `vm2`, from the latest genericcloud image of the release from cloud.debian.org: the `latest` folder, without a checksum check. The image is cached in `~/.cache/parity-vm` and downloaded again when the server has a newer one. qemu runs in a container built from the [Dockerfile](Dockerfile) here, started with testcontainers: the disk and the cloud-init seed stay in the container, the VM's ssh port is published on the loopback only, and the containers are removed after the last test and on Ctrl-C.
 
-The static binary is built, installed in `/usr/local/bin` on both VMs and tested over real ssh, with sudo, with su and as root. `PARITY_E2E_BIN` names a binary built before instead, `PARITY_E2E_TESTS` a folder with the executables of the workspace tests, and `PARITY_E2E_IMAGE` a runner image already in docker: CI builds them and the e2e tests once and runs them on every OS. The tests run one at a time, since they change the VMs. `--list` and a filter work as for any cargo test, but with only one filter, such as `reports` or `reports::text`.
+The static binary is built, installed in `/usr/local/bin` on both VMs and tested over real ssh, with sudo, with su and as root. `PARITY_E2E_BIN` names a binary built before instead, `PARITY_E2E_TESTS` a folder with the executables of the workspace tests, and `PARITY_E2E_IMAGE` a runner image already in docker: CI builds them and the e2e tests once and runs them on every OS. The tests that only read the VMs run at the same time, four by default; the others run alone. `--list`, `--test-threads` and a filter work as for any cargo test, but with only one filter, such as `reports` or `reports::text`.
 
 ## How they are written
 
-- One test is one function in a module of [src/](src/), listed in the module's `TESTS`.
+- One test is one function in a module of [src/](src/), listed in the module's `TESTS` with what it needs of the VMs (`Access` in [src/main.rs](src/main.rs)): `Reads` if it only reads them, `Alone` if it changes them or no other test may run meanwhile, as for comparing whole file systems or looking for processes.
 - `vms.parity("compare --check packages vm1 vm2")` runs parity with the arguments of a command line, split at whitespace. `.password(...)` and `.run()` run it on a terminal and type the passwords when asked, as a person would; `.piped()` runs it without one.
 - Parity's own lines of an output are compared with an expectation in the test, `.own_lines(str![...])`; a whole report with a file in [expected/](expected/), `.is(file![...])`. `SNAPSHOTS=overwrite` writes what parity printed into them instead; check the diff before committing it.
-- A change to a VM is made with `vms.change(vm, setup, undo)`, which undoes it when the test ends, also when it fails.
-- The scenario of the expected reports ([scenario.sh](scenario.sh)) is a state a test asks for: `vms.with_scenario()` builds it on both VMs, `vms.without_scenario()` removes it. So the tests pass in any order and with any filter.
+- A change to a VM is made with `vms.change(vm, setup, undo)`, which undoes it when the test ends, also when it fails; only in a test that runs alone.
+- The scenario of the expected reports ([scenario.sh](scenario.sh)) is a state a test asks for with its access: `ReadsScenario` builds it on both VMs, `AloneWithoutScenario` removes it. So the tests pass in any order and with any filter.
 - No output of parity may contain `SECRET`, what the sensitive files of the scenario hold; every run checks it.
 
 ## What they cover

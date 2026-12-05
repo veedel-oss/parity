@@ -19,10 +19,23 @@ use vms::Vms;
 
 pub(crate) type Test = fn(&Vms) -> Result<(), Failed>;
 
+/// What a test needs of the VMs (README.md, How they are written). Tests
+/// that only read run at the same time, the others alone; in this order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Access {
+    /// Only reads, with or without the scenario.
+    Reads,
+    /// Only reads, with the scenario.
+    ReadsScenario,
+    /// Changes a VM, or needs no other test to run.
+    Alone,
+    /// As `Alone`, without the scenario.
+    AloneWithoutScenario,
+}
+
 fn main() {
     let mut args = Arguments::from_args();
-    // The tests change the VMs, so one at a time.
-    args.test_threads = Some(1);
+    args.test_threads.get_or_insert(4);
     let os = std::env::var("PARITY_E2E_OS").unwrap_or_default();
     if !args.list
         && let Err(e) = vms::image_url(&os)
@@ -34,7 +47,7 @@ fn main() {
     // Booted by the first test that runs, so --list or a filter that matches
     // nothing boots no VM.
     let vms: Arc<OnceLock<Result<Vms, String>>> = Arc::default();
-    let trials = [
+    let mut trials = [
         ("workspace", workspace::TESTS),
         ("escalation", escalation::TESTS),
         ("commands", commands::TESTS),
@@ -44,18 +57,28 @@ fn main() {
         ("safety", safety::TESTS),
     ]
     .into_iter()
-    .flat_map(|(module, tests)| tests.iter().map(move |(name, test)| (module, *name, *test)))
-    .map(|(module, name, test)| {
-        let vms = Arc::clone(&vms);
-        let os = os.clone();
-        Trial::test(format!("{module}::{name}"), move || {
-            match vms.get_or_init(|| Vms::boot(&os)) {
-                Ok(vms) => test(vms),
-                Err(e) => Err(format!("VMs did not come up: {e}").into()),
-            }
-        })
+    .flat_map(|(module, tests)| {
+        tests
+            .iter()
+            .map(move |(name, access, test)| (module, *name, *access, *test))
     })
-    .collect();
+    .collect::<Vec<_>>();
+    // Each state of the scenario once, and no test that runs alone between
+    // those that read.
+    trials.sort_by_key(|(_, _, access, _)| *access);
+    let trials = trials
+        .into_iter()
+        .map(|(module, name, access, test)| {
+            let vms = Arc::clone(&vms);
+            let os = os.clone();
+            Trial::test(format!("{module}::{name}"), move || {
+                match vms.get_or_init(|| Vms::boot(&os)) {
+                    Ok(vms) => vms.run_test(access, test),
+                    Err(e) => Err(format!("VMs did not come up: {e}").into()),
+                }
+            })
+        })
+        .collect();
 
     let conclusion = libtest_mimic::run(&args, trials);
     // exit() skips destructors: remove the containers first.

@@ -8,10 +8,10 @@ use std::process::Command;
 use libtest_mimic::Failed;
 use serde_json::Value;
 
-use crate::Test;
 use crate::vms::{NAMES, TARGET, Vms, prebuilt, run};
+use crate::{Access, Test};
 
-pub(crate) const TESTS: &[(&str, Test)] = &[("as_root", as_root)];
+pub(crate) const TESTS: &[(&str, Access, Test)] = &[("as_root", Access::Alone, as_root)];
 
 fn as_root(vms: &Vms) -> Result<(), Failed> {
     let tests = test_executables(vms)?;

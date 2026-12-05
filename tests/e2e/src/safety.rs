@@ -7,14 +7,19 @@ use std::time::{Duration, Instant};
 
 use libtest_mimic::Failed;
 
-use crate::Test;
 use crate::vms::{NAMES, Vms};
+use crate::{Access, Test};
 
-pub(crate) const TESTS: &[(&str, Test)] = &[
-    ("access_times_unchanged", access_times_unchanged),
-    ("no_processes_left", no_processes_left),
+pub(crate) const TESTS: &[(&str, Access, Test)] = &[
+    (
+        "access_times_unchanged",
+        Access::AloneWithoutScenario,
+        access_times_unchanged,
+    ),
+    ("no_processes_left", Access::Alone, no_processes_left),
     (
         "no_processes_left_after_ctrl_c",
+        Access::AloneWithoutScenario,
         no_processes_left_after_ctrl_c,
     ),
 ];
@@ -23,7 +28,6 @@ pub(crate) const TESTS: &[(&str, Test)] = &[
 /// first: then any read would show.
 fn access_times_unchanged(vms: &Vms) -> Result<(), Failed> {
     // Its files are sensitive only by the options of the report tests.
-    vms.without_scenario()?;
     let files = "/etc /etc/adduser.conf /etc/debian_version /usr/share/doc /var/lib/dpkg/status";
     let stat = format!("stat -c '%X %n' {files}");
     let mut before = Vec::new();
@@ -58,7 +62,6 @@ fn no_processes_left(vms: &Vms) -> Result<(), Failed> {
 /// failure.
 fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
     const TIMEOUT: Duration = Duration::from_secs(120);
-    vms.without_scenario()?;
     let _big = NAMES
         .iter()
         .map(|vm| vms.change(vm, "truncate -s 64G /opt/big", "rm -f /opt/big"))

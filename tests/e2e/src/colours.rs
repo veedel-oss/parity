@@ -4,17 +4,26 @@
 
 use libtest_mimic::Failed;
 
-use crate::Test;
 use crate::vms::Vms;
+use crate::{Access, Test};
 
-pub(crate) const TESTS: &[(&str, Test)] = &[
-    ("report_on_a_terminal", report_on_a_terminal),
-    ("error_on_a_terminal", error_on_a_terminal),
-    ("none_with_no_color", none_with_no_color),
-    ("none_on_a_dumb_terminal", none_on_a_dumb_terminal),
-    ("none_with_color_never", none_with_color_never),
+pub(crate) const TESTS: &[(&str, Access, Test)] = &[
+    ("report_on_a_terminal", Access::Reads, report_on_a_terminal),
+    ("error_on_a_terminal", Access::Reads, error_on_a_terminal),
+    ("none_with_no_color", Access::Reads, none_with_no_color),
+    (
+        "none_on_a_dumb_terminal",
+        Access::Reads,
+        none_on_a_dumb_terminal,
+    ),
+    (
+        "none_with_color_never",
+        Access::Reads,
+        none_with_color_never,
+    ),
     (
         "into_a_pipe_with_color_always",
+        Access::Reads,
         into_a_pipe_with_color_always,
     ),
 ];

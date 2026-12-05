@@ -2,14 +2,18 @@
 
 use libtest_mimic::Failed;
 
-use crate::Test;
 use crate::parity::Run;
 use crate::vms::Vms;
+use crate::{Access, Test};
 
-pub(crate) const TESTS: &[(&str, Test)] = &[
-    ("identical", identical),
-    ("journal", journal),
-    ("changes_show_up", changes_show_up),
+pub(crate) const TESTS: &[(&str, Access, Test)] = &[
+    ("identical", Access::AloneWithoutScenario, identical),
+    ("journal", Access::Alone, journal),
+    (
+        "changes_show_up",
+        Access::AloneWithoutScenario,
+        changes_show_up,
+    ),
 ];
 
 /// What any two installs differ in (docs/compare-with-base-install.md), the
@@ -23,7 +27,6 @@ fn compare(vms: &Vms) -> Run<'_> {
 }
 
 fn identical(vms: &Vms) -> Result<(), Failed> {
-    vms.without_scenario()?;
     compare(vms)
         .run()?
         .exit(0)?
@@ -56,7 +59,6 @@ fn journal(vms: &Vms) -> Result<(), Failed> {
 }
 
 fn changes_show_up(vms: &Vms) -> Result<(), Failed> {
-    vms.without_scenario()?;
     let _changes = vms.change(
         "vm2",
         "cp -a /etc/adduser.conf /run/adduser.conf &&

@@ -4,26 +4,43 @@
 use libtest_mimic::Failed;
 use snapbox::str;
 
-use crate::Test;
 use crate::vms::Vms;
+use crate::{Access, Test};
 
-pub(crate) const TESTS: &[(&str, Test)] = &[
-    ("ping_sudo", ping_sudo),
-    ("ping_su", ping_su),
-    ("ping_root_without_escalation", ping_root_without_escalation),
-    ("no_escalation_as_non_root", no_escalation_as_non_root),
-    ("wrong_password", wrong_password),
-    ("not_in_sudoers", not_in_sudoers),
-    ("wrong_su_password", wrong_su_password),
-    ("binary_not_found", binary_not_found),
-    ("ssh_failure", ssh_failure),
-    ("option_like_target", option_like_target),
+pub(crate) const TESTS: &[(&str, Access, Test)] = &[
+    ("ping_sudo", Access::Reads, ping_sudo),
+    ("ping_su", Access::Reads, ping_su),
+    (
+        "ping_root_without_escalation",
+        Access::Reads,
+        ping_root_without_escalation,
+    ),
+    (
+        "no_escalation_as_non_root",
+        Access::Reads,
+        no_escalation_as_non_root,
+    ),
+    ("wrong_password", Access::Reads, wrong_password),
+    ("not_in_sudoers", Access::Reads, not_in_sudoers),
+    ("wrong_su_password", Access::Reads, wrong_su_password),
+    ("binary_not_found", Access::Reads, binary_not_found),
+    ("ssh_failure", Access::Reads, ssh_failure),
+    ("option_like_target", Access::Reads, option_like_target),
     (
         "version_mismatch_before_password",
+        Access::Alone,
         version_mismatch_before_password,
     ),
-    ("binary_writable_by_others", binary_writable_by_others),
-    ("binary_owned_by_another_user", binary_owned_by_another_user),
+    (
+        "binary_writable_by_others",
+        Access::Alone,
+        binary_writable_by_others,
+    ),
+    (
+        "binary_owned_by_another_user",
+        Access::Alone,
+        binary_owned_by_another_user,
+    ),
 ];
 
 fn ping_sudo(vms: &Vms) -> Result<(), Failed> {

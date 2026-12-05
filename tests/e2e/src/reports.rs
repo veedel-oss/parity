@@ -6,22 +6,35 @@
 use libtest_mimic::Failed;
 use snapbox::file;
 
-use crate::Test;
 use crate::parity::Outcome;
 use crate::vms::Vms;
+use crate::{Access, Test};
 
-pub(crate) const TESTS: &[(&str, Test)] = &[
-    ("text", text),
-    ("json", json),
-    ("reverse", reverse),
-    ("sensitive_metadata", sensitive_metadata),
-    ("mtime", mtime),
-    ("max_hash_size", max_hash_size),
-    ("patterns", patterns),
-    ("builtin_sensitive_paths", builtin_sensitive_paths),
-    ("builtin_sensitive_metadata", builtin_sensitive_metadata),
+pub(crate) const TESTS: &[(&str, Access, Test)] = &[
+    ("text", Access::ReadsScenario, text),
+    ("json", Access::ReadsScenario, json),
+    ("reverse", Access::ReadsScenario, reverse),
+    (
+        "sensitive_metadata",
+        Access::ReadsScenario,
+        sensitive_metadata,
+    ),
+    ("mtime", Access::ReadsScenario, mtime),
+    ("max_hash_size", Access::ReadsScenario, max_hash_size),
+    ("patterns", Access::ReadsScenario, patterns),
+    (
+        "builtin_sensitive_paths",
+        Access::ReadsScenario,
+        builtin_sensitive_paths,
+    ),
+    (
+        "builtin_sensitive_metadata",
+        Access::ReadsScenario,
+        builtin_sensitive_metadata,
+    ),
     (
         "packages_as_dpkg_query_lists_them",
+        Access::ReadsScenario,
         packages_as_dpkg_query_lists_them,
     ),
 ];
@@ -38,7 +51,6 @@ const MAIN: &str = "--exclude /scenario/hash --exclude /scenario/mtime \
 /// `compare` with ARGS, as root without escalation, so without a terminal,
 /// and everything outside of /scenario excluded.
 fn report(vms: &Vms, args: &str) -> Result<Outcome, Failed> {
-    vms.with_scenario()?;
     vms.parity(&format!("compare --become none {OUTSIDE} {args}"))
         .piped()
 }
@@ -120,7 +132,6 @@ fn patterns(vms: &Vms) -> Result<(), Failed> {
 /// The sensitive files the scenario adds to /etc and /root, which the reports
 /// above exclude.
 fn builtin_sensitive(vms: &Vms, args: &str) -> Result<Outcome, Failed> {
-    vms.with_scenario()?;
     vms.parity(&format!(
         "compare --check filesystem --exclude /scenario {args} vm1 vm2"
     ))
@@ -148,7 +159,6 @@ fn builtin_sensitive_metadata(vms: &Vms) -> Result<(), Failed> {
 /// half-configured and removed (rc) are on vm2. The columns are joined with
 /// single spaces, since their widths depend on the OS.
 fn packages_as_dpkg_query_lists_them(vms: &Vms) -> Result<(), Failed> {
-    vms.with_scenario()?;
     let packages = vms.parity("packages --become none root@vm2").piped()?;
     packages.exit(0)?;
     let listed = columns(packages.text.lines().skip(1));

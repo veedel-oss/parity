@@ -2,12 +2,12 @@
 
 use libtest_mimic::Failed;
 
-use crate::Test;
 use crate::vms::Vms;
+use crate::{Access, Test};
 
-pub(crate) const TESTS: &[(&str, Test)] = &[
-    ("packages", packages),
-    ("compare_with_itself", compare_with_itself),
+pub(crate) const TESTS: &[(&str, Access, Test)] = &[
+    ("packages", Access::Reads, packages),
+    ("compare_with_itself", Access::Alone, compare_with_itself),
 ];
 
 fn packages(vms: &Vms) -> Result<(), Failed> {

@@ -2,12 +2,13 @@
 //! run). The containers are removed when `Vms` is dropped, and by the
 //! watchdog of testcontainers on Ctrl-C.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{PoisonError, RwLock};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -18,6 +19,13 @@ use testcontainers::core::{AccessMode, IntoContainerPort, Mount, WaitFor};
 use testcontainers::runners::{SyncBuilder, SyncRunner};
 use testcontainers::{Container, GenericBuildableImage, GenericImage, ImageExt};
 
+use crate::{Access, Test};
+
+thread_local! {
+    /// Whether the test on this thread runs alone, set by `Vms::run_test`.
+    static ALONE: Cell<bool> = const { Cell::new(false) };
+}
+
 pub(crate) const TARGET: &str = "x86_64-unknown-linux-musl";
 pub(crate) const NAMES: [&str; 2] = ["vm1", "vm2"];
 
@@ -27,7 +35,10 @@ pub(crate) struct Vms {
     pub(crate) bin: PathBuf,
     pub(crate) version: String,
     ssh_config: PathBuf,
-    scenario: Mutex<bool>,
+    /// Whether the scenario is built. A test that only reads holds it for
+    /// reading, one that runs alone for writing (README.md, How they are
+    /// written).
+    scenario: RwLock<bool>,
     containers: Vec<Container<GenericImage>>,
     _work: TempDir,
 }
@@ -101,7 +112,7 @@ impl Vms {
         let vms = Self {
             root,
             bin,
-            scenario: Mutex::new(false),
+            scenario: RwLock::new(false),
             version,
             ssh_config: ssh_config_path,
             containers,
@@ -172,14 +183,53 @@ impl Vms {
         check(&format!("ssh {target} {script}"), &out).map_err(Failed::from)
     }
 
+    /// Runs TEST with what ACCESS asks for: tests that only read run at the
+    /// same time, the others alone.
+    pub(crate) fn run_test(&self, access: Access, test: Test) -> Result<(), Failed> {
+        let scenario = match access {
+            Access::Reads | Access::Alone => None,
+            Access::ReadsScenario => Some(true),
+            Access::AloneWithoutScenario => Some(false),
+        };
+        if matches!(access, Access::Alone | Access::AloneWithoutScenario) {
+            let mut built = self
+                .scenario
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(want) = scenario {
+                self.set_scenario(&mut built, want)?;
+            }
+            ALONE.set(true);
+            return test(self);
+        }
+        loop {
+            let built = self.scenario.read().unwrap_or_else(PoisonError::into_inner);
+            if scenario.is_none_or(|want| *built == want) {
+                ALONE.set(false);
+                return test(self);
+            }
+            drop(built);
+            let mut built = self
+                .scenario
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.set_scenario(&mut built, scenario.unwrap_or_default())?;
+        }
+    }
+
     /// Runs SETUP as root on VM now, and UNDO when the guard is dropped, also
-    /// if the test fails.
+    /// if the test fails. Only in a test that runs alone.
     pub(crate) fn change<'a>(
         &'a self,
         vm: &'a str,
         setup: &str,
         undo: impl Into<String>,
     ) -> Result<Change<'a>, Failed> {
+        if !ALONE.get() {
+            return Err(
+                "vms.change in a test that does not run alone: declare it Access::Alone".into(),
+            );
+        }
         let change = Change {
             vms: self,
             vm,
@@ -189,31 +239,29 @@ impl Vms {
         Ok(change)
     }
 
-    /// The scenario of the expected reports (`scenario.sh`) on both VMs,
-    /// built by the first test that needs it.
-    pub(crate) fn with_scenario(&self) -> Result<(), Failed> {
-        let mut built = self.scenario.lock().unwrap_or_else(PoisonError::into_inner);
-        if !*built {
-            // Half-built is cleaned up by without_scenario.
+    /// Builds the scenario of the expected reports (`scenario.sh`) on both
+    /// VMs, or removes it, so that both VMs are as installed.
+    fn set_scenario(&self, built: &mut bool, want: bool) -> Result<(), Failed> {
+        if *built == want {
+            return Ok(());
+        }
+        if want {
+            // Half-built is cleaned up when it is removed.
             *built = true;
             let script = include_str!("../scenario.sh");
             self.root_with_input("vm1", "bash -s a", script)?;
             self.root_with_input("vm2", "bash -s b", script)?;
-        }
-        Ok(())
-    }
-
-    /// Both VMs as installed, for tests that compare them as a whole.
-    pub(crate) fn without_scenario(&self) -> Result<(), Failed> {
-        let mut built = self.scenario.lock().unwrap_or_else(PoisonError::into_inner);
-        if *built {
+        } else {
+            // dpkg keeps its database from before the purge, with the
+            // scenario's packages, in status-old.
             for vm in NAMES {
                 self.root(
                     vm,
                     "rm -rf /scenario /etc/ssh/ssh_host_scenario_key /root/.ssh/id_scenario \
                         /etc/ssl/private/scenario.key &&
                     dpkg --purge parity-scenario parity-scenario-app parity-scenario-conf \
-                        parity-scenario-rc parity-scenario-hold parity-scenario-half >/dev/null 2>&1",
+                        parity-scenario-rc parity-scenario-hold parity-scenario-half >/dev/null 2>&1 &&
+                    cp /var/lib/dpkg/status /var/lib/dpkg/status-old",
                 )?;
             }
             *built = false;
