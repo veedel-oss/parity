@@ -1,6 +1,7 @@
 //! The workspace tests, run as root on each VM: what only a real system can
 //! show to them.
 
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -8,7 +9,7 @@ use libtest_mimic::Failed;
 use serde_json::Value;
 
 use crate::Test;
-use crate::vms::{NAMES, TARGET, Vms, run};
+use crate::vms::{NAMES, TARGET, Vms, prebuilt, run};
 
 pub(crate) const TESTS: &[(&str, Test)] = &[("as_root", as_root)];
 
@@ -33,6 +34,13 @@ fn as_root(vms: &Vms) -> Result<(), Failed> {
 }
 
 fn test_executables(vms: &Vms) -> Result<Vec<PathBuf>, Failed> {
+    if let Some(dir) = prebuilt("PARITY_E2E_TESTS") {
+        let mut executables = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            executables.push(entry?.path());
+        }
+        return Ok(executables);
+    }
     let messages = run(Command::new("cargo")
         .args(["test", "--workspace", "--locked", "--target", TARGET])
         .args(["--no-run", "--message-format=json"])

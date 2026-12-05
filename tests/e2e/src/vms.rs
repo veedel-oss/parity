@@ -46,10 +46,14 @@ impl Vms {
         let image = format!("{os}.qcow2");
         download_image(&url, &cache.join(&image))?;
 
-        run(Command::new("cargo")
-            .args(["build", "--release", "--locked", "--target", TARGET])
-            .current_dir(&root))?;
-        let bin = root.join("target").join(TARGET).join("release/parity");
+        let bin = if let Some(bin) = prebuilt("PARITY_E2E_BIN") {
+            bin
+        } else {
+            run(Command::new("cargo")
+                .args(["build", "--release", "--locked", "--target", TARGET])
+                .current_dir(&root))?;
+            root.join("target").join(TARGET).join("release/parity")
+        };
         let version = run(Command::new(&bin).arg("--version"))?
             .trim()
             .trim_start_matches("parity ")
@@ -357,6 +361,14 @@ chpasswd:
         })
         .start()
         .map_err(|e| format!("starting {vm}: {e}"))
+}
+
+/// A path from the environment to what was built before (README.md, How they
+/// run).
+pub(crate) fn prebuilt(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 pub(crate) fn image_url(os: &str) -> Result<String, String> {

@@ -6,7 +6,7 @@ The e2e tests test what only a real system can show: an own kernel, real ssh, su
 
 The first test that runs boots two VMs, `vm1` and `vm2`, from the latest genericcloud image of the release from cloud.debian.org: the `latest` folder, without a checksum check. The image is cached in `~/.cache/parity-vm` and downloaded again when the server has a newer one. qemu runs in a container built from the [Dockerfile](Dockerfile) here, started with testcontainers: the disk and the cloud-init seed stay in the container, the VM's ssh port is published on the loopback only, and the containers are removed after the last test and on Ctrl-C.
 
-The static binary is built, installed in `/usr/local/bin` on both VMs and tested over real ssh, with sudo, with su and as root. The tests run one at a time, since they change the VMs. `--list` and a filter work as for any cargo test, but with only one filter, such as `reports` or `reports::text`.
+The static binary is built, installed in `/usr/local/bin` on both VMs and tested over real ssh, with sudo, with su and as root. `PARITY_E2E_BIN` names a binary built before instead, and `PARITY_E2E_TESTS` a folder with the executables of the workspace tests: CI builds them and the e2e tests once and runs them on every OS. The tests run one at a time, since they change the VMs. `--list` and a filter work as for any cargo test, but with only one filter, such as `reports` or `reports::text`.
 
 ## How they are written
 
