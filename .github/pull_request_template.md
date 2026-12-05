@@ -11,7 +11,7 @@
 ## Checklist
 
 - [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
-- [ ] e2e tests run locally (`tests/e2e/run.sh <os>`), or the reason why not is given above
+- [ ] e2e tests run locally (`make e2e OS=<os>`), or the reason why not is given above
 - [ ] README, help texts and `docs/architecture.md` describe the change, where needed
 - [ ] A user-visible change comes with one line for `CHANGELOG.md`
 - [ ] No new dependency in `parity-collect`, or the reason is given above

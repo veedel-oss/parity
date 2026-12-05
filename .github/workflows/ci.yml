@@ -24,22 +24,6 @@ jobs:
           shellcheck --version
           git ls-files -z '*.sh' | xargs -0 shellcheck
 
-  check_python:
-    name: ruff
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: ruff check
-        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
-        with:
-          src: "**/*.py"
-          args: check
-      - name: ruff format
-        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
-        with:
-          src: "**/*.py"
-          args: format --check
-
   check_docker:
     name: hadolint
     runs-on: ubuntu-26.04
@@ -61,12 +45,15 @@ jobs:
         # The version, components and targets from rust-toolchain.toml.
         run: rustup toolchain install
       - name: cargo fmt
-        # fuzz/ is a workspace of its own.
+        # fuzz/ and tests/e2e are workspaces of their own.
         run: |
           cargo fmt --all --check
           cargo fmt --manifest-path fuzz/Cargo.toml --check
+          cargo fmt --manifest-path tests/e2e/Cargo.toml --check
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path tests/e2e/Cargo.toml --all-targets --locked -- -D warnings
       - name: check crate boundaries
         run: |
           for pair in "parity-collect parity-analyze" "parity-analyze parity-collect"; do

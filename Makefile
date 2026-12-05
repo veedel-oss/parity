@@ -11,8 +11,7 @@ OS := debian-12
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct)
 
 # $(call each,PATTERN) COMMAND: COMMAND on the files matching PATTERN, also
-# uncommitted ones. Only *.py files go to ruff, as in CI: without paths,
-# ruff format also formats code blocks in Markdown.
+# uncommitted ones.
 each = git ls-files -z --cached --others --exclude-standard '$(1)' | xargs -0 -r
 
 DOCKERFILES := :(glob)**/Dockerfile
@@ -30,31 +29,29 @@ FUZZ_TIME ?= 60
 # Installs or updates the nightly; offline, the installed one stays.
 nightly = rustup toolchain install nightly --profile minimal || rustup run nightly rustc --version
 
-.PHONY: help fmt lint lint-rust lint-shell lint-python lint-docker lint-deps deny \
+.PHONY: help fmt lint lint-rust lint-shell lint-docker lint-deps deny \
 	build test static build-deb e2e mutants fuzz check clean
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z0-9-]+:.*## / { printf "  %-12s %s\n", $$1, $$2 }' \
 		$(MAKEFILE_LIST)
 
-fmt: ## Format the Rust and Python code
+fmt: ## Format the Rust code
 	cargo fmt --all
 	cargo fmt --manifest-path fuzz/Cargo.toml
-	$(call each,*.py) ruff format
+	cargo fmt --manifest-path tests/e2e/Cargo.toml
 
-lint: lint-rust lint-shell lint-python lint-docker lint-deps deny ## Run all lint checks
+lint: lint-rust lint-shell lint-docker lint-deps deny ## Run all lint checks
 
 lint-rust: ## Check the Rust formatting, run clippy
 	cargo fmt --all --check
 	cargo fmt --manifest-path fuzz/Cargo.toml --check
+	cargo fmt --manifest-path tests/e2e/Cargo.toml --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
+	cargo clippy --manifest-path tests/e2e/Cargo.toml --all-targets --locked -- -D warnings
 
 lint-shell: ## Run shellcheck on every *.sh file
 	$(call each,*.sh) shellcheck
-
-lint-python: ## Run ruff check and the ruff format check on every *.py file
-	$(call each,*.py) ruff check
-	$(call each,*.py) ruff format --check
 
 lint-docker: ## Run hadolint on every Dockerfile
 	$(call each,$(DOCKERFILES)) hadolint
@@ -110,7 +107,7 @@ build-deb: static ## Build the Debian package in target/, with dpkg-deb from doc
 		parity-deb packaging/deb/build.sh $(BIN) target
 
 e2e: ## Run the e2e tests on VMs with OS (make e2e OS=debian-10)
-	tests/e2e/run.sh $(OS)
+	PARITY_E2E_OS=$(OS) cargo test --locked --manifest-path tests/e2e/Cargo.toml
 
 deny: ## Check the dependencies for advisories, licenses, duplicates and sources
 	$(call install,cargo-deny)

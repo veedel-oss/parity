@@ -4,9 +4,10 @@
 #
 # Builds /scenario on a VM and adds sensitive files to /etc and /root/.ssh,
 # run as root: the same on both sides, apart from one of each kind of
-# difference a report shows. run.sh compares the reports of /scenario/main,
-# /scenario/mtime, /scenario/hash and /scenario/patterns with the files in
-# expected/. Sensitive files hold SECRET, which no report may show.
+# difference a report shows. src/reports.rs compares the reports of
+# /scenario/main, /scenario/mtime, /scenario/hash and /scenario/patterns with
+# the files in expected/. Sensitive files hold SECRET, which no output of
+# parity may show.
 
 set -euo pipefail
 
@@ -54,14 +55,15 @@ else
     printf '\0\1\2' >blob.bin
 fi
 
-# Larger than run.sh's --max-diff-size.
+# Larger than the --max-diff-size of src/reports.rs.
 if [[ ${side} == b ]]; then
     seq 2 601 >big.log
 else
     seq 1 600 >big.log
 fi
 
-# Sensitive in run.sh: only its type, mode, owner and group are compared.
+# Sensitive in src/reports.rs: only its type, mode, owner and group are
+# compared.
 printf 'SECRET-%s\n' "${side}" >secret.key
 chmod 0600 secret.key
 if [[ ${side} == b ]]; then
@@ -155,8 +157,8 @@ else
 fi
 
 # Sensitive by the built-in list, with a different content and size on each
-# side. The hard link in ${dir} is sensitive too, though run.sh excludes
-# /etc in the reports of ${dir}.
+# side. The hard link in ${dir} is sensitive too, though src/reports.rs
+# excludes /etc in the reports of ${dir}.
 if [[ ${side} == b ]]; then
     printf 'SECRET-b-longer\n' >/etc/ssh/ssh_host_scenario_key
 else
@@ -222,7 +224,8 @@ for name in $'new\nline' $'tab\there' $'latin\xe9' $'esc\e[31mred' -dash ' space
     printf '%s\n' "${side}" >"names/${name}"
 done
 
-# Compared with --with-mtime in run.sh: fixed times, one of them different.
+# Compared with --with-mtime in src/reports.rs: fixed times, one of them
+# different.
 cd "${top}"
 mkdir mtime
 printf 'same\n' >mtime/same
@@ -233,8 +236,8 @@ if [[ ${side} == b ]]; then
     touch -d '2021-06-15 12:30:00.5 UTC' mtime/touched
 fi
 
-# Compared with --max-hash-size 100 in run.sh: files above it differ only by
-# their metadata.
+# Compared with --max-hash-size 100 in src/reports.rs: files above it differ
+# only by their metadata.
 mkdir hash
 head -c 200 /dev/zero | tr '\0' "${side}" >hash/same-size
 head -c 200 /dev/zero | tr '\0' x >hash/mode
@@ -246,8 +249,8 @@ else
     head -c 200 /dev/zero | tr '\0' x >hash/other-size
 fi
 
-# Compared with --exclude and --sensitive patterns in run.sh: everything
-# differs, so only what the patterns leave out or hide is missing.
+# Compared with --exclude and --sensitive patterns in src/reports.rs:
+# everything differs, so only what the patterns leave out or hide is missing.
 mkdir -p patterns/one/cache patterns/one/two/cache patterns/secrets/sub
 for f in a.tmp keep one/cache/state one/two/cache/state log-2020-old log-2020-new; do
     printf '%s\n' "${side}" >"patterns/${f}"

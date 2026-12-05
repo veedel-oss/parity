@@ -57,7 +57,7 @@ cargo test --workspace --locked
 cargo build --release --locked --target x86_64-unknown-linux-musl
 ```
 
-`make check` runs all checks of CI, including shellcheck, ruff, hadolint and the dependency checks, and fails on warnings as CI does. `make help` lists the single steps, such as `make fmt`, `make lint`, `make test` and `make static`.
+`make check` runs all checks of CI, including shellcheck, hadolint and the dependency checks, and fails on warnings as CI does. `make help` lists the single steps, such as `make fmt`, `make lint`, `make test` and `make static`.
 
 ## Tests
 
@@ -66,19 +66,19 @@ cargo build --release --locked --target x86_64-unknown-linux-musl
 - Whatever only a real system can show (kernel behaviour, access times, `/proc`, real ssh, sudo and su) belongs in the e2e tests in `tests/e2e`.
 - Every mutant of `make mutants` is caught by a test, or skipped with the reason ([docs/maintaining.md](docs/maintaining.md#mutation-testing)). CI runs it once a week.
 
-The e2e tests boot two virtual machines from the latest Debian cloud image and test against them over real ssh:
+The e2e tests boot two virtual machines from the latest Debian cloud image and test against them over real ssh ([tests/e2e/README.md](tests/e2e/README.md)):
 
 ```bash
-tests/e2e/run.sh debian-12     # or debian-10, debian-11, debian-13
+make e2e OS=debian-12     # or debian-10, debian-11, debian-13
+# the same, here only the tests of the reports
+PARITY_E2E_OS=debian-12 cargo test --locked --manifest-path tests/e2e/Cargo.toml -- reports
 ```
 
-They need docker with access to `/dev/kvm`, plus `ssh`, `ssh-keygen`, `curl` and `python3`. The images are downloaded once and cached in `~/.cache/parity-vm`. CI runs them for all four releases on every pull request. If you cannot run them locally, say so in the pull request.
+They need docker with access to `/dev/kvm`, plus `ssh`, `ssh-keygen` and `curl`. The images are downloaded once and cached in `~/.cache/parity-vm`. CI runs them for all four releases on every pull request. If you cannot run them locally, say so in the pull request.
 
-A change to the report also changes the expected reports in `tests/e2e/expected/`. `UPDATE_EXPECTED=1 tests/e2e/run.sh debian-13` writes them anew; check their diff before you commit it.
+A change to the output also changes the expected reports in `tests/e2e/expected/` or the expectations in the tests. Run them with `SNAPSHOTS=overwrite` to write what parity printed into them; check the diff before you commit it.
 
 Shell scripts must pass `shellcheck` without findings, with all optional checks enabled (`.shellcheckrc`, which shellcheck reads by itself); CI checks every `*.sh` file in the repository, so give shell scripts that extension. Disable a check only where the code is intended, on that line and with the reason, for example `# shellcheck disable=SC2016 # expands on the VM`.
-
-Python scripts must pass `ruff check` with its default rules and `ruff format --check`, in the ruff version that `.github/workflows/ci.yml` installs, since the default rules change between ruff releases. CI checks every `*.py` file in the repository. Disable a rule only where the code is intended, on that line and with the reason, for example `# noqa: S602 # the test passes a shell command`.
 
 Dockerfiles must pass `hadolint` with the strict settings of `.hadolint.yaml`, which hadolint reads by itself: no findings down to style, base images only from Docker Hub, and no labels. Use the version that the hadolint action in `.github/workflows/ci.yml` pins. CI checks every file named `Dockerfile` in the repository, so give Dockerfiles that name. Disable a rule only where the code is intended, in a comment on the line before the instruction and with the reason, for example `# hadolint ignore=DL3008 # the archive keeps only the current versions`. Base images are pinned by digest, so a new one comes only with a reviewed change. Dependabot proposes new digests for every Dockerfile in the repository (`.github/dependabot.yml`).
 
@@ -110,7 +110,7 @@ The script prints the path of the package, here `target/parity_<version>_amd64.d
 - Branch from `main` and keep the history linear: rebase onto `main` instead of merging `main` into your branch.
 - Commit messages have a short subject in the imperative ("Match excludes as patterns") and a body that explains what changed and why, wrapped at 72 characters.
 - Describe how you tested the change, especially on real systems.
-- All checks must pass: formatting, clippy, shellcheck, ruff, hadolint, the tests, the static builds and the e2e tests.
+- All checks must pass: formatting, clippy, shellcheck, hadolint, the tests, the static builds and the e2e tests.
 
 ## License
 

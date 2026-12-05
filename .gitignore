@@ -1,7 +1,5 @@
 /target
 # tests/tools/Cargo.toml only pins tools.
 /tests/tools/Cargo.lock
-# python
-.ruff_cache
 # The e2e tests, a workspace of their own.
 /tests/e2e/target

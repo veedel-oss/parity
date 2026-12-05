@@ -37,6 +37,16 @@ updates:
       semver-minor-days: 14
       semver-major-days: 30
 
+  # The e2e tests, a workspace of their own.
+  - package-ecosystem: cargo
+    directory: /tests/e2e
+    schedule:
+      interval: daily
+    cooldown:
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 30
+
   # The tools of make, in a manifest that is never built.
   - package-ecosystem: cargo
     directory: /tests/tools

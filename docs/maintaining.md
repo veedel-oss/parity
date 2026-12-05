@@ -114,5 +114,5 @@ The maintainer sets these on GitHub, not in the repository, so that only the mai
 - Organisation: the maintainer is the only owner, the base permission gives members no write access, and two-factor authentication is required.
 - Repository: nobody else has write, maintain or admin access. Releases are immutable.
 - Rulesets: only organisation owners can push `v*` tags. The CI jobs are required status checks, so renaming a job needs a change of the ruleset.
-- Actions: only the actions the workflows use are allowed, those of GitHub, `astral-sh/ruff-action` and `hadolint/hadolint-action`, each pinned to a full-length commit SHA. The default `GITHUB_TOKEN` is read-only and cannot create or approve pull requests, and workflows from fork pull requests of external contributors need approval. Only the release job has write access.
+- Actions: only the actions the workflows use are allowed, those of GitHub and `hadolint/hadolint-action`, each pinned to a full-length commit SHA. The default `GITHUB_TOKEN` is read-only and cannot create or approve pull requests, and workflows from fork pull requests of external contributors need approval. Only the release job has write access.
 - Security: Dependabot alerts and security updates, Secret Protection (secret scanning and push protection) and private vulnerability reporting are enabled.
