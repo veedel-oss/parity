@@ -22,9 +22,9 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 - **No trace on the target.** Collect mode writes no files, no state, cache or temporary files, and leaves access times unchanged, which with plain reads `relatime` would still update about once a day (see [collect-mode.md](collect-mode.md#opening-files)). Its logs go to stderr and reach the CLI. sudo and su log the escalation as usual: that is the target's own audit trail.
 - **Sensitive paths reveal nothing about their content by default.** For paths such as `/etc/shadow`, `/etc/ssh/ssh_host_*_key` or `/home/*/.ssh`, collect mode reports only existence, type, mode, owner and group. Size, modification time, link target, device number, hash and content are withheld: a size can reveal the length of a secret, and a hash can give away a short one, as the content hash is not cryptographic (see [architecture.md](architecture.md#comparison)).
 - **The user can add sensitive paths and opt in to more metadata,** but the hash and content of a sensitive file are never sent. The built-in list keeps secrets out of reports and terminals; it is no boundary against the root-capable user.
-- **File contents only on request,** for the diff of configuration files: the CLI fetches only files whose hashes differ, within a size limit.
+- **File contents only on request,** for the diffs of text files: the CLI fetches only files whose hashes differ, within a size limit.
 - **UIDs and GIDs as numbers.** Collect mode does no name lookups: no NSS, no libc user database.
-- **Symlinks are never followed, also not above a walked path.** A symlink is reported with its target and compared with what the other target has at that path.
+- **Symlinks are never followed, also not on the way to a path that is walked or read.** A symlink is reported with its target and compared with what the other target has at that path.
 - **One file system check for all of `/`, on by default,** configuration directories included: each file is compared and listed once, in one section, and only the default excludes and `--exclude` leave a path out.
 
 ## Where it runs

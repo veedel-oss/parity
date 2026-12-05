@@ -33,7 +33,7 @@ Then the CLI sends requests, and collect mode answers each in order:
 | --- | --- |
 | `Ping` | `Pong` with the same nonce |
 | `DpkgStatus` | the raw `/var/lib/dpkg/status` in chunks, which the CLI parses |
-| `Walk` | the metadata of the directories above the given paths, down to the first that is not a directory, and of everything below the paths, in batches of at most 1000 entries, errors per path, then an end marker |
+| `Walk` | the metadata of one directory and of everything below it, in batches of at most 1000 entries, errors per path, then an end marker |
 | `ReadFile` | the content of one regular file in chunks of 256 KiB, at most 64 MiB, or an error |
 | `End` | `Bye`, and the session ends |
 

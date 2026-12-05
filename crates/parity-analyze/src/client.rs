@@ -73,7 +73,7 @@ pub trait Client: Transport {
         let mut names = Vec::new();
         let mut error = None;
         let req = WalkRequest {
-            paths: vec![packages::UPDATES_DIR.to_vec()],
+            path: packages::UPDATES_DIR.to_vec(),
             excludes: Vec::new(),
             hash: false,
             max_hash_size: 0,
@@ -323,7 +323,7 @@ mod tests {
         let mut c = FakeConnection::new("a", move |r| match r {
             Request::DpkgStatus => vec![Response::Chunk(status.clone()), Response::ChunkEnd],
             Request::Walk(w) => {
-                assert_eq!(w.paths, [packages::UPDATES_DIR]);
+                assert_eq!(w.path, packages::UPDATES_DIR);
                 vec![
                     Response::Entries(vec![
                         entry(&in_updates("0002"), FileKind::Regular),

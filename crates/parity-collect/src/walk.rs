@@ -12,7 +12,6 @@ use crate::pattern::{self, Pattern};
 use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
-pub(crate) const MAX_PATHS: usize = 64;
 pub(crate) const MAX_EXCLUDES: usize = 4096;
 pub(crate) const MAX_BATCH: u32 = 1000;
 pub(crate) const DEFAULT_BATCH: u32 = 500;
@@ -48,27 +47,19 @@ pub(crate) fn walk(
         batch_size,
         closed,
         out,
-        above: Vec::new(),
     };
-    for p in &req.paths {
-        w.walk_from(p)?;
-    }
+    w.walk_from(&req.path)?;
     w.flush()?;
     (w.out)(Response::WalkEnd)
 }
 
-// Checks the limits and paths of a request and returns its excludes as
+// Checks the limits and the path of a request and returns its excludes as
 // patterns.
 fn check(req: &WalkRequest) -> Result<Vec<Pattern>, String> {
-    if req.paths.len() > MAX_PATHS {
-        return Err(format!("more than {MAX_PATHS} paths"));
-    }
     if req.excludes.len() > MAX_EXCLUDES {
         return Err(format!("more than {MAX_EXCLUDES} excludes"));
     }
-    for p in &req.paths {
-        path::validate(p)?;
-    }
+    path::validate(&req.path)?;
     req.excludes.iter().map(|p| Pattern::new(p)).collect()
 }
 
@@ -80,8 +71,6 @@ struct Walker<'a, 'b> {
     batch_size: usize,
     closed: fn() -> bool,
     out: &'a mut Sink<'b>,
-    // Directories above the paths that were sent already.
-    above: Vec<Vec<u8>>,
 }
 
 impl Walker<'_, '_> {
@@ -122,55 +111,17 @@ impl Walker<'_, '_> {
         if self.excluded(start) {
             return Ok(());
         }
-        if start == b"/" {
-            let fd = match fs::open_dir(start) {
-                Ok(fd) => fd,
-                Err(e) => return self.error(start, e),
-            };
-            let st = match sys::fstat(fd.as_raw_fd()) {
-                Ok(st) => st,
-                Err(e) => return self.error(start, e),
-            };
-            let e = self.entry(None, start.to_vec(), &st);
-            self.push(e)?;
-            return self.descend(&fd, start);
-        }
-        // The directories above the path are sent too, down to the first
-        // that is not one, which is never followed (docs/collect-mode.md).
-        let mut dir = match sys::open(c"/", sys::PATH_FLAGS) {
+        let fd = match fs::open_dir(start) {
             Ok(fd) => fd,
+            Err(e) => return self.start_error(start, e),
+        };
+        let st = match sys::fstat(fd.as_raw_fd()) {
+            Ok(st) => st,
             Err(e) => return self.error(start, e),
         };
-        let names: Vec<&[u8]> = path::components(start).collect();
-        let mut p = Vec::with_capacity(start.len());
-        for (i, name) in names.iter().enumerate() {
-            p.push(b'/');
-            p.extend_from_slice(name);
-            let name = match sys::cstring(name) {
-                Ok(c) => c,
-                Err(e) => return self.error(start, e),
-            };
-            if i + 1 == names.len() {
-                return self.visit(&dir, &name, p);
-            }
-            let st = match sys::fstatat(dir.as_raw_fd(), &name) {
-                Ok(st) => st,
-                Err(e) => return self.start_error(start, e),
-            };
-            if !self.above.contains(&p) {
-                self.above.push(p.clone());
-                let e = self.entry(Some((&dir, &name)), p.clone(), &st);
-                self.push(e)?;
-            }
-            if sys::file_kind(st.st_mode) != FileKind::Directory {
-                return Ok(());
-            }
-            dir = match sys::openat(dir.as_raw_fd(), &name, sys::PATH_FLAGS) {
-                Ok(fd) => fd,
-                Err(e) => return self.start_error(start, e),
-            };
-        }
-        Ok(())
+        let e = self.entry(None, start.to_vec(), &st);
+        self.push(e)?;
+        self.descend(&fd, start)
     }
 
     fn start_error(&mut self, start: &[u8], e: io::Error) -> io::Result<()> {
@@ -229,7 +180,7 @@ impl Walker<'_, '_> {
         Ok(())
     }
 
-    // `at` is the parent directory and name, `None` for `/`.
+    // `at` is the parent directory and name, `None` for the start.
     fn entry(&mut self, at: Option<(&OwnedFd, &CStr)>, p: Vec<u8>, st: &libc::stat) -> Entry {
         let kind = sys::file_kind(st.st_mode);
         let sensitive = self.sensitive.matches(&p) || self.sensitive.is_link_of_sensitive(st);
@@ -277,7 +228,7 @@ fn unless_vanished(e: io::Error) -> Option<io::Error> {
     (e.kind() != io::ErrorKind::NotFound).then_some(e)
 }
 
-// The message for a path that cannot be reached, `None` for a missing one,
+// The message for a start that cannot be opened, `None` for a missing one,
 // which shows up as missing in the comparison.
 fn start_error(e: io::Error) -> Option<String> {
     let e = unless_vanished(e)?;
@@ -344,13 +295,12 @@ mod tests {
 
     #[test]
     fn limits() {
-        let req = |paths, excludes| WalkRequest {
-            paths: vec![b"/x".to_vec(); paths],
+        let req = |excludes| WalkRequest {
+            path: b"/x".to_vec(),
             excludes: vec![b"/y".to_vec(); excludes],
             ..Default::default()
         };
-        assert!(check(&req(MAX_PATHS, MAX_EXCLUDES)).is_ok());
-        assert!(check(&req(MAX_PATHS + 1, 0)).is_err());
-        assert!(check(&req(1, MAX_EXCLUDES + 1)).is_err());
+        assert!(check(&req(MAX_EXCLUDES)).is_ok());
+        assert!(check(&req(MAX_EXCLUDES + 1)).is_err());
     }
 }

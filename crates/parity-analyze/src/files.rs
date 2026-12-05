@@ -13,10 +13,11 @@ use serde::Serialize;
 use crate::client::{Client, FileResult, WalkItem};
 use crate::error::{Error, Result};
 
+// Where the walk starts.
+pub const ROOT: &[u8] = b"/";
+
 #[derive(Debug, Clone)]
 pub struct FileOptions {
-    // Absolute paths to walk.
-    pub paths: Vec<Vec<u8>>,
     pub excludes: Vec<Vec<u8>>,
     pub max_hash_size: u64,
     pub sensitive: SensitivePolicy,
@@ -256,15 +257,6 @@ pub fn merge(
     let mut candidates = Vec::new();
     // Directory present on one side only, whose children are counted.
     let mut collapse: Option<(Presence, Vec<u8>, usize)> = None;
-    // Collect mode also sends the directories above the paths, down to the
-    // first that is not one: only that one matters.
-    let above = |e: &Entry| {
-        e.kind == FileKind::Directory
-            && opts
-                .paths
-                .iter()
-                .any(|r| *r != e.path && is_within(r, &e.path))
-    };
 
     loop {
         let order = match (a.peek(), b.peek()) {
@@ -279,16 +271,10 @@ pub fn merge(
             Ordering::Equal => {
                 let (x, y) = (a.next().expect("peeked"), b.next().expect("peeked"));
                 collapse = None;
-                if above(&x) && above(&y) {
-                    continue;
-                }
                 compare_pair(&x, &y, opts, targets, &mut report, &mut candidates);
                 continue;
             }
         };
-        if above(&e) {
-            continue;
-        }
         if let Some((s, prefix, idx)) = &collapse
             && *s == side
             && is_within(&e.path, prefix)
@@ -490,7 +476,7 @@ impl Iterator for Stream {
 // differing text files.
 pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Result<FileReport> {
     let req = WalkRequest {
-        paths: opts.paths.clone(),
+        path: ROOT.to_vec(),
         excludes: opts.excludes.clone(),
         hash: true,
         max_hash_size: opts.max_hash_size,
@@ -534,7 +520,7 @@ pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Resu
     // The connections are free again after the scope.
     fetch_contents(&mut merged, [ca, cb], opts, &targets)?;
     let mut report = merged.report;
-    report.differences = add_parents(std::mem::take(&mut report.differences), &opts.paths);
+    report.differences = add_parents(std::mem::take(&mut report.differences));
     Ok(report)
 }
 
@@ -547,9 +533,9 @@ fn ancestors(p: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|a| a.len() < p.len())
 }
 
-// Adds the directories within the walked paths that differ only below, and
-// counts the differences below each listed directory. Expects walk order.
-fn add_parents(differences: Vec<FileDiff>, paths: &[Vec<u8>]) -> Vec<FileDiff> {
+// Adds the directories that differ only below, and counts the differences
+// below each listed directory. Expects walk order.
+fn add_parents(differences: Vec<FileDiff>) -> Vec<FileDiff> {
     let mut out: Vec<FileDiff> = Vec::with_capacity(differences.len());
     // Indexes into `out` of the entries above the current one.
     let mut stack: Vec<usize> = Vec::new();
@@ -562,7 +548,7 @@ fn add_parents(differences: Vec<FileDiff>, paths: &[Vec<u8>]) -> Vec<FileDiff> {
         }
         let listed = stack.last().map_or(0, |&i| out[i].raw_path.len());
         for a in ancestors(&d.raw_path) {
-            if a.len() > listed && paths.iter().any(|p| is_within(a, p)) {
+            if a.len() > listed {
                 stack.push(out.len());
                 out.push(FileDiff {
                     path: show(a),
@@ -646,7 +632,6 @@ mod tests {
 
     fn opts() -> FileOptions {
         FileOptions {
-            paths: vec![b"/etc".to_vec()],
             excludes: vec![],
             max_hash_size: 1 << 20,
             sensitive: SensitivePolicy::default(),
@@ -928,10 +913,7 @@ mod tests {
             ("/srv", true),
             ("/srv/x/y", false),
         ];
-        let out = add_parents(
-            paths.iter().map(|&(p, c)| diff(p, c)).collect(),
-            &[b"/etc".to_vec(), b"/srv/x".to_vec()],
-        );
+        let out = add_parents(paths.iter().map(|&(p, c)| diff(p, c)).collect());
         let got: Vec<_> = out
             .iter()
             .map(|d| (d.path.as_str(), d.differences_below))
@@ -939,6 +921,7 @@ mod tests {
         assert_eq!(
             got,
             [
+                ("/", Some(6)),
                 ("/etc", Some(4)),
                 ("/etc/a", Some(2)),
                 ("/etc/a/b", Some(1)),
@@ -955,12 +938,9 @@ mod tests {
             (out[0].kind, out[0].presence),
             ("directory", Presence::Both)
         );
-        assert!(!out[0].differs() && out[5].differs());
+        assert!(!out[0].differs() && out[6].differs());
 
-        let out = add_parents(vec![diff("/a", true)], &[b"/".to_vec()]);
-        let got: Vec<_> = out.iter().map(|d| d.path.as_str()).collect();
-        assert_eq!(got, ["/", "/a"]);
-        let out = add_parents(vec![diff("/", true), diff("/a", true)], &[b"/".to_vec()]);
+        let out = add_parents(vec![diff("/", true), diff("/a", true)]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].differences_below, Some(1));
     }
@@ -998,39 +978,6 @@ mod tests {
         link.link_target = None;
         let m = run(vec![link], vec![d("/etc/l")], &opts());
         assert!(!fields(&m).contains(&"link target"));
-    }
-
-    #[test]
-    fn directories_above_the_paths_only_where_one_is_not() {
-        let mut o = opts();
-        o.paths = vec![b"/srv/a/x".to_vec(), b"/srv/b/x".to_vec()];
-        let mut link = e("/srv/a", FileKind::Symlink);
-        link.link_target = Some(b"/opt".to_vec());
-        let mut srv = d("/srv");
-        srv.mode = 0o700;
-        let m = run(
-            vec![srv, link, d("/srv/b"), d("/srv/b/x")],
-            vec![d("/srv"), d("/srv/a"), d("/srv/a/x"), f("/srv/a/x/f")],
-            &o,
-        );
-        let got: Vec<_> = m
-            .report
-            .differences
-            .iter()
-            .map(|d| (d.path.as_str(), d.presence, d.entries_below))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("/srv/a", Presence::Both, None),
-                ("/srv/a/x", Presence::OnlyB, Some(1)),
-                ("/srv/b/x", Presence::OnlyA, None),
-            ]
-        );
-        assert_eq!(m.report.differences[0].changes[0].field, "type");
-        // Not a directory on one side only, nothing on the other.
-        let m = run(vec![e("/srv/a", FileKind::Symlink)], vec![], &o);
-        assert_eq!(m.report.differences.len(), 1);
     }
 
     #[test]
@@ -1102,12 +1049,13 @@ mod tests {
         // Each side has its own hashes and contents of /etc/a and /etc/s.
         let side = |target: &str, hash: u8, text: &'static str, walk_error: bool| {
             FakeConnection::new(target, move |r| match r {
-                Request::Walk(_) => {
+                Request::Walk(w) => {
+                    assert_eq!(w.path, ROOT);
                     let mut a = f("/etc/a");
                     a.hash = HashState::Xxh3([hash; 16]);
                     let mut s = f("/etc/s");
                     s.hash = HashState::Xxh3([hash; 16]);
-                    let mut v = vec![Response::Entries(vec![d("/etc"), a, s])];
+                    let mut v = vec![Response::Entries(vec![d("/"), d("/etc"), a, s])];
                     if walk_error {
                         v.push(Response::WalkError {
                             path: b"/etc/x".to_vec(),
@@ -1139,6 +1087,7 @@ mod tests {
         assert_eq!(
             contents,
             [
+                ("/", None),
                 ("/etc", None),
                 ("/etc/a", Some(&Content::Diff { diff })),
                 ("/etc/s", Some(&Content::Sensitive)),

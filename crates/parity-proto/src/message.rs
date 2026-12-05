@@ -52,7 +52,7 @@ pub enum Request {
     // Raw content of the dpkg status database, as [`Response::Chunk`]s
     // followed by [`Response::ChunkEnd`].
     DpkgStatus,
-    // File metadata below the given paths, as batches of
+    // File metadata of a path and everything below it, as batches of
     // [`Response::Entries`] and [`Response::WalkError`], then
     // [`Response::WalkEnd`].
     Walk(WalkRequest),
@@ -63,8 +63,8 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WalkRequest {
-    // Absolute paths to walk.
-    pub paths: Vec<Vec<u8>>,
+    // Absolute path of the directory to walk.
+    pub path: Vec<u8>,
     // Absolute paths that are skipped together with everything below them.
     // `*` matches any run of bytes within one component.
     pub excludes: Vec<Vec<u8>>,
@@ -179,7 +179,7 @@ impl Request {
             Request::DpkgStatus => e.u8(3),
             Request::Walk(w) => {
                 e.u8(4);
-                e.list(&w.paths, |e, p| e.bytes(p));
+                e.bytes(&w.path);
                 e.list(&w.excludes, |e, p| e.bytes(p));
                 e.bool(w.hash);
                 e.u64(w.max_hash_size);
@@ -203,7 +203,7 @@ impl Request {
             2 => Request::End,
             3 => Request::DpkgStatus,
             4 => Request::Walk(WalkRequest {
-                paths: d.list(4, Decoder::bytes)?,
+                path: d.bytes()?,
                 excludes: d.list(4, Decoder::bytes)?,
                 hash: d.bool()?,
                 max_hash_size: d.u64()?,
@@ -473,7 +473,7 @@ mod tests {
             Request::End,
             Request::DpkgStatus,
             Request::Walk(WalkRequest {
-                paths: vec![b"/etc".to_vec()],
+                path: b"/etc".to_vec(),
                 excludes: vec![b"/etc/x".to_vec(), b"/proc".to_vec()],
                 hash: true,
                 max_hash_size: 1 << 30,
@@ -575,7 +575,7 @@ mod tests {
             assert!(Response::decode(&full[..n]).is_err());
         }
         let full = Request::Walk(WalkRequest {
-            paths: vec![b"/".to_vec()],
+            path: b"/".to_vec(),
             ..Default::default()
         })
         .encode();

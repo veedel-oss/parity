@@ -4,8 +4,8 @@
 
 First release.
 
-- `parity compare <a> <b>` compares two Linux machines over SSH: installed Debian packages, configuration directories (`/etc` and `/usr/local/etc`, or `--etc-dirs`) including unified diffs of changed text files, and with `--check filesystem` the whole file system.
-- Reports as a table grouped by directory, or as JSON with `--format json`. Exit codes: 0 identical, 1 different, 2 error.
+- `parity compare <a> <b>` compares two Linux machines over SSH: the installed Debian packages and the whole file system, with unified diffs of changed text files. `--check` limits it to one of them, `--exclude` leaves out paths, and a list of default excludes leaves out `/proc`, caches, logs and the like.
+- Reports list each difference with its full path and the changes below it, or come as JSON with `--format json`. Exit codes: 0 identical, 1 different, 2 error.
 - Packages are read from the dpkg database including pending journal entries (`/var/lib/dpkg/updates`), as `dpkg-query` sees them; version, architecture and the full status (for example a package on hold) are compared.
 - `parity packages <target>` lists installed Debian packages with their status as `dpkg -l` abbreviates it, `parity ping <target>` checks that collect mode starts.
 - `parity completion bash|fish|zsh` prints the shell completion script, for example for `source <(parity completion bash)` in `~/.bashrc`.

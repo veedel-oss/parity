@@ -259,5 +259,5 @@ if [[ ${side} == b ]]; then
     chmod 0600 patterns/secrets/sub/key patterns/cert.pem
 fi
 
-# The directories above mtime: the walk starts at /.
+# The directories above mtime, as the walk starts at /.
 touch -d '2020-01-01 00:00:00 UTC' mtime "${top}" /

@@ -281,8 +281,6 @@ fn run(cli: Cli) -> Result<i32> {
     }
 }
 
-const FILESYSTEM_ROOT: &[u8] = b"/";
-
 fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
     if !a.check.contains(&Check::Filesystem) {
         return Ok(None);
@@ -301,7 +299,6 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
         .map(|r| files::check_path(r))
         .collect::<Result<_>>()?;
     Ok(Some(FileOptions {
-        paths: vec![FILESYSTEM_ROOT.to_vec()],
         excludes,
         max_hash_size: a.max_hash_size,
         sensitive: SensitivePolicy {
@@ -353,7 +350,7 @@ fn compare(a: &CompareArgs) -> Result<i32> {
 
     let filesystem = match &file_opts {
         Some(o) => Some(FilesystemReport {
-            filesystem_root: files::show(FILESYSTEM_ROOT),
+            filesystem_root: files::show(files::ROOT),
             files: files::compare([&mut ca, &mut cb], o)?,
         }),
         None => None,
@@ -420,7 +417,6 @@ mod tests {
     #[test]
     fn file_option_defaults() {
         let o = options(&[]).unwrap();
-        assert_eq!(o.paths, vec![b"/".to_vec()]);
         let defaults: Vec<Vec<u8>> = DEFAULT_FS_EXCLUDES
             .iter()
             .map(|r| r.as_bytes().to_vec())
