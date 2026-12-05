@@ -2,19 +2,21 @@
 #
 # Usage: scenario.sh a|b
 #
-# Builds /scenario on a VM and adds files to /etc and /root/.ssh, run as
-# root: the same on both sides, apart from one of each kind of difference a
-# report shows. run.sh compares the report with the files in expected/.
-# Sensitive files hold SECRET, which no report may show.
+# Builds /scenario on a VM and adds sensitive files to /etc and /root/.ssh,
+# run as root: the same on both sides, apart from one of each kind of
+# difference a report shows. run.sh compares the reports of /scenario/main,
+# /scenario/mtime, /scenario/hash and /scenario/patterns with the files in
+# expected/. Sensitive files hold SECRET, which no report may show.
 
 set -euo pipefail
 
 side=$1
-dir=/scenario
+top=/scenario
+dir=${top}/main
 
 umask 022
-rm -rf "${dir}"
-mkdir -p "${dir}/etc/app" "${dir}/cache"
+rm -rf "${top}"
+mkdir -p "${dir}/etc/app"
 cd "${dir}"
 
 printf 'listen 80\n' >etc/app/same.conf
@@ -72,6 +74,14 @@ else
     printf 'file\n' >thing
 fi
 
+# A symlink against a directory with a file below it.
+if [[ ${side} == b ]]; then
+    mkdir symlink-or-dir
+    printf 'dir\n' >symlink-or-dir/file
+else
+    ln -s etc symlink-or-dir
+fi
+
 if [[ ${side} == b ]]; then
     printf 'new\n' >'new file.conf'
 else
@@ -83,7 +93,7 @@ fi
 # install_package NAME VERSION FILE CONTENT [POSTINST]
 #
 # Builds and installs a package of our own, so its version is the same on
-# every OS. FILE is an absolute path; below /etc it is a conffile.
+# every OS. FILE is an absolute path; below ${dir}/conf it is a conffile.
 install_package() {
     local name=$1 version=$2 file=$3 content=$4 postinst=${5:-} pkg
     pkg=$(mktemp -d)
@@ -98,7 +108,7 @@ Architecture: all
 Maintainer: Parity e2e tests <tests@example.com>
 Description: package of the e2e scenario
 EOS
-    if [[ ${file} == /etc/* ]]; then
+    if [[ ${file} == "${dir}"/conf/* ]]; then
         printf '%s\n' "${file}" >"${pkg}/DEBIAN/conffiles"
     fi
     if [[ -n ${postinst} ]]; then
@@ -124,13 +134,13 @@ else
 fi
 
 # The same version on both sides, with its conffile changed by hand on one.
-install_package parity-scenario-conf 1.0 /etc/default/parity-scenario-conf 'MODE=default'
+install_package parity-scenario-conf 1.0 "${dir}/conf/parity-scenario-conf" 'MODE=default'
 if [[ ${side} == b ]]; then
-    printf 'MODE=custom\n' >/etc/default/parity-scenario-conf
+    printf 'MODE=custom\n' >"${dir}/conf/parity-scenario-conf"
 fi
 
 # Removed on one side, which keeps its conffile: state config-files (rc).
-install_package parity-scenario-rc 1.0 /etc/default/parity-scenario-rc 'KEPT=yes'
+install_package parity-scenario-rc 1.0 "${dir}/conf/parity-scenario-rc" 'KEPT=yes'
 if [[ ${side} == b ]]; then
     dpkg --remove parity-scenario-rc >/dev/null
 fi
@@ -144,16 +154,9 @@ else
     install_package parity-scenario-half 1.0 "${dir}/pkg-half/file" 'half'
 fi
 
-# Changes in /etc.
-if [[ ${side} == b ]]; then
-    printf 'ENABLED=yes\nINTERVAL=60\n' >/etc/default/parity-scenario
-    printf '0 * * * * root true\n' >/etc/cron.d/parity-scenario
-else
-    printf 'ENABLED=no\nINTERVAL=60\n' >/etc/default/parity-scenario
-fi
-
 # Sensitive by the built-in list, with a different content and size on each
-# side. The hard link in /scenario is sensitive too.
+# side. The hard link in ${dir} is sensitive too, though run.sh excludes
+# /etc in the reports of ${dir}.
 if [[ ${side} == b ]]; then
     printf 'SECRET-b-longer\n' >/etc/ssh/ssh_host_scenario_key
 else
@@ -211,24 +214,16 @@ else
     chmod 4755 special/setuid
 fi
 
-# Given to --etc-dirs in run.sh, none of them followed: a symlink on both
-# sides with another target, a symlink against a directory, a path on one
-# side only, and a path below a symlink on one side and a directory on the
-# other.
-mkdir symlink-test
-if [[ ${side} == b ]]; then
-    ln -s /scenario/etc symlink-test/link
-    mkdir symlink-test/link-or-dir symlink-test/only symlink-test/via symlink-test/via/app
-    printf 'only\n' >symlink-test/only/file
-    printf 'app\n' >symlink-test/via/app/file
-    printf 'dir\n' >symlink-test/link-or-dir/file
-else
-    ln -s /scenario/text symlink-test/link
-    ln -s /scenario/etc symlink-test/link-or-dir
-    ln -s /scenario/etc symlink-test/via
-fi
+# Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
+# an escape sequence, a leading - and a leading space. On both sides with a
+# different content, so each also gets a diff header.
+mkdir names
+for name in $'new\nline' $'tab\there' $'latin\xe9' $'esc\e[31mred' -dash ' space'; do
+    printf '%s\n' "${side}" >"names/${name}"
+done
 
 # Compared with --with-mtime in run.sh: fixed times, one of them different.
+cd "${top}"
 mkdir mtime
 printf 'same\n' >mtime/same
 printf 'touched\n' >mtime/touched
@@ -237,7 +232,6 @@ touch -h -d '2020-01-01 00:00:00 UTC' mtime/same mtime/touched mtime/link
 if [[ ${side} == b ]]; then
     touch -d '2021-06-15 12:30:00.5 UTC' mtime/touched
 fi
-touch -d '2020-01-01 00:00:00 UTC' mtime
 
 # Compared with --max-hash-size 100 in run.sh: files above it differ only by
 # their metadata.
@@ -265,13 +259,5 @@ if [[ ${side} == b ]]; then
     chmod 0600 patterns/secrets/sub/key patterns/cert.pem
 fi
 
-# Names that are hard to show: a newline, a tab, a byte that is not UTF-8,
-# an escape sequence, a leading - and a leading space. On both sides with a
-# different content, so each also gets a diff header.
-mkdir names
-for name in $'new\nline' $'tab\there' $'latin\xe9' $'esc\e[31mred' -dash ' space'; do
-    printf '%s\n' "${side}" >"names/${name}"
-done
-
-# Excluded in run.sh.
-printf '%s\n' "${side}" >cache/state
+# The directories above mtime: the walk starts at /.
+touch -d '2020-01-01 00:00:00 UTC' mtime "${top}" /

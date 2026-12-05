@@ -1,11 +1,17 @@
 Comparing vm1 (a) with vm2 (b)
 
-Files below /scenario/mtime: 1 difference
+Files below /: 1 difference
 (- only on vm1, + only on vm2, ~ changed)
+
+~ / (directory, 1 difference below)
+
+~ /scenario (directory, 1 difference below)
 
 ~ /scenario/mtime (directory, 1 difference below)
 
 ~ /scenario/mtime/touched (file)
     mtime: 1577836800.000000000 -> 1623760200.500000000
+
+Excluded: /bin, /boot, /dev, /etc, /etc/ld.so.cache, /etc/prelink.cache, /home, /initrd.img, /initrd.img.old, /lib*, /lost+found, /media, /mnt, /opt, /proc, /root, /run, /sbin, /scenario/hash, /scenario/main, /scenario/patterns, /srv, /swap, /swap.img, /sys, /tmp, /usr, /var, /var/cache, /var/lib/*/tmp, /var/lib/apt/lists, /var/lib/systemd, /var/lock, /var/log, /var/run, /var/spool, /var/tmp, /vmlinuz, /vmlinuz.old
 
 Result: differences found

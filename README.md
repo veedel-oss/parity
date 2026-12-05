@@ -15,8 +15,8 @@ It also helps with infrastructure as code for existing systems: compare a legacy
 ## Features
 
 - Compares installed package versions
-- Compares configuration directories such as `/etc`, including the content of the files
-- Compares the file systems of two machines (paths, permissions, ownership, size and checksums)
+- Compares the file systems of two machines (paths, permissions, ownership, size and checksums), configuration such as `/etc` included
+- Shows a diff for every text file whose content differs
 - Gives a fast overview of whether two systems differ, and where
 - Read-only: Parity reports differences and never changes a system
 - Runs on any Linux you can reach over SSH, old or new: one fully static binary written in Rust, no libraries or runtimes needed on the target systems
@@ -66,17 +66,14 @@ parity compare host-a ssh://user@host-b:2222
 
 Targets are ssh destinations (`host`, `user@host` or `ssh://[user@]host[:port]`), so host aliases, users, ports and jump hosts from your `~/.ssh/config` apply.
 
-By default, `parity compare` compares the installed packages and the configuration directories `/etc` and `/usr/local/etc`, with a diff for every text file whose content differs. `--check` selects what to compare:
+By default, `parity compare` compares the installed packages and the whole file system, apart from the [default excludes](crates/parity-analyze/src/default.rs), with a diff for every text file whose content differs. `--check` selects what to compare:
 
 ```bash
-# packages and the whole file system, without the default excludes
-parity compare --check packages,filesystem host-a host-b
+# only the installed packages
+parity compare --check packages host-a host-b
 
-# configuration directories, and the rest of the file system in a section of its own
-parity compare --check etc,filesystem host-a host-b
-
-# other configuration directories
-parity compare --check etc --etc-dirs /etc,/opt/app/etc host-a host-b
+# only the file system
+parity compare --check filesystem host-a host-b
 
 # leave out paths that always differ
 parity compare --exclude /etc/hostname --exclude /etc/machine-id host-a host-b
@@ -87,8 +84,7 @@ parity compare --become su host-a host-b
 
 | Option | Meaning |
 | --- | --- |
-| `--check LIST` | What to compare, comma separated: `packages`, `etc`, `filesystem`. Default: `packages,etc`. `etc` and `filesystem` leave out the [default excludes](crates/parity-analyze/src/default.rs) |
-| `--etc-dirs PATHS` | Directories for `etc` instead of `/etc` and `/usr/local/etc`, comma separated, without `*`. With `filesystem` too, they are left out of `filesystem` |
+| `--check LIST` | What to compare, comma separated: `packages`, `filesystem`. Default: `packages,filesystem`. `filesystem` leaves out the [default excludes](crates/parity-analyze/src/default.rs) |
 | `--exclude PATTERN` | Leave out a path and everything below it (`*` matches within a name, as in `/var/lib/*/tmp`), may be repeated |
 | `--sensitive PATTERN` | Treat more paths as sensitive (`*` matches within a name), may be repeated |
 | `--reveal-sensitive-metadata` | Also report size, modification time and link target of sensitive paths. Their hash and content are never sent |

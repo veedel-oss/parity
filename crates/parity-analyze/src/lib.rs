@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 
-use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use parity_proto::SensitivePolicy;
 
 pub mod client;
@@ -21,10 +21,10 @@ pub mod ssh;
 use client::Client;
 use error::{Error, Result};
 use files::FileOptions;
-use report::{EXIT_ERROR, EtcReport, FilesystemReport, Report};
+use report::{EXIT_ERROR, FilesystemReport, Report};
 use ssh::{Become, Connection, SshOptions};
 
-pub use default::{DEFAULT_ETC_DIRS, DEFAULT_ETC_EXCLUDES, DEFAULT_FS_EXCLUDES};
+pub use default::DEFAULT_FS_EXCLUDES;
 
 #[derive(Parser)]
 #[command(
@@ -124,9 +124,7 @@ enum Format {
 enum Check {
     /// Installed Debian packages
     Packages,
-    /// Configuration directories: /etc and /usr/local/etc, or --etc-dirs
-    Etc,
-    /// The whole file system, except the default excludes and what etc compares
+    /// The whole file system, except the default excludes
     Filesystem,
 }
 
@@ -135,11 +133,13 @@ struct CompareArgs {
     #[command(flatten)]
     conn: ConnArgs,
     /// What to compare, comma separated
-    #[arg(long, value_enum, value_delimiter = ',', default_values = ["packages", "etc"])]
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "packages,filesystem"
+    )]
     check: Vec<Check>,
-    /// Directories for --check etc instead of /etc and /usr/local/etc, comma separated
-    #[arg(long = "etc-dirs", value_name = "PATHS", value_delimiter = ',', action = ArgAction::Set)]
-    etc_dirs: Vec<String>,
     /// Path to leave out, with everything below it (`*` matches within a name), may be repeated
     #[arg(long = "exclude", value_name = "PATTERN")]
     excludes: Vec<String>,
@@ -281,88 +281,41 @@ fn run(cli: Cli) -> Result<i32> {
     }
 }
 
-// The file comparisons of `--check`, each with its own walk.
-struct FileChecks {
-    etc: Option<FileOptions>,
-    filesystem: Option<FileOptions>,
-}
-
 const FILESYSTEM_ROOT: &[u8] = b"/";
 
-fn file_checks(a: &CompareArgs) -> Result<FileChecks> {
-    let etc = a.check.contains(&Check::Etc);
-    let fs = a.check.contains(&Check::Filesystem);
-    if !a.etc_dirs.is_empty() && !etc {
-        return Err(Error("--etc-dirs needs etc in --check".into()));
+fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
+    if !a.check.contains(&Check::Filesystem) {
+        return Ok(None);
     }
-    // An etc dir is an exclude of the filesystem walk, where `*` would match
-    // other paths.
-    if let Some(d) = a.etc_dirs.iter().find(|d| d.contains('*')) {
-        return Err(Error(format!("--etc-dirs takes paths without '*': {d}")));
-    }
-    let etc_dirs: Vec<Vec<u8>> = if a.etc_dirs.is_empty() {
-        DEFAULT_ETC_DIRS
-            .iter()
-            .map(|d| d.as_bytes().to_vec())
-            .collect()
-    } else {
-        a.etc_dirs
-            .iter()
-            .map(|d| files::check_path(d))
-            .collect::<Result<_>>()?
-    };
-    let excludes: Vec<Vec<u8>> = a
+    let mut excludes: Vec<Vec<u8>> = a
         .excludes
         .iter()
         .map(|r| files::check_path(r))
         .collect::<Result<_>>()?;
-    let extra: Vec<Vec<u8>> = a
+    excludes.extend(DEFAULT_FS_EXCLUDES.iter().map(|r| r.as_bytes().to_vec()));
+    excludes.sort();
+    excludes.dedup();
+    let extra = a
         .sensitive
         .iter()
         .map(|r| files::check_path(r))
         .collect::<Result<_>>()?;
-    let walk = |paths, mut excludes: Vec<Vec<u8>>| {
-        excludes.sort();
-        excludes.dedup();
-        FileOptions {
-            paths,
-            excludes,
-            max_hash_size: a.max_hash_size,
-            sensitive: SensitivePolicy {
-                extra: extra.clone(),
-                metadata: a.reveal_sensitive_metadata,
-            },
-            compare_mtime: a.with_mtime,
-            content: !a.no_diff,
-            max_content_size: a.max_diff_size,
-        }
-    };
-    let defaults =
-        |list: &[&str]| -> Vec<Vec<u8>> { list.iter().map(|r| r.as_bytes().to_vec()).collect() };
-    // Each to the walk that would compare it.
-    let (etc_defaults, fs_etc_defaults): (Vec<_>, Vec<_>) = defaults(DEFAULT_ETC_EXCLUDES)
-        .into_iter()
-        .partition(|e| etc && etc_dirs.iter().any(|d| files::is_within(e, d)));
-    let filesystem = fs.then(|| {
-        let mut fs_excludes = excludes.clone();
-        fs_excludes.extend(defaults(DEFAULT_FS_EXCLUDES));
-        fs_excludes.extend(fs_etc_defaults);
-        // What --check etc compares already.
-        if etc {
-            fs_excludes.extend(etc_dirs.iter().cloned());
-        }
-        walk(vec![FILESYSTEM_ROOT.to_vec()], fs_excludes)
-    });
-    let etc = etc.then(|| {
-        let mut etc_excludes = excludes;
-        etc_excludes.extend(etc_defaults);
-        walk(files::normalise_paths(etc_dirs), etc_excludes)
-    });
-    Ok(FileChecks { etc, filesystem })
+    Ok(Some(FileOptions {
+        paths: vec![FILESYSTEM_ROOT.to_vec()],
+        excludes,
+        max_hash_size: a.max_hash_size,
+        sensitive: SensitivePolicy {
+            extra,
+            metadata: a.reveal_sensitive_metadata,
+        },
+        compare_mtime: a.with_mtime,
+        content: !a.no_diff,
+        max_content_size: a.max_diff_size,
+    }))
 }
 
 fn compare(a: &CompareArgs) -> Result<i32> {
-    let checks = file_checks(a)?;
+    let file_opts = file_options(a)?;
     let opts = a.conn.options();
     for t in [&a.target_a, &a.target_b] {
         ssh::validate_target(t)?;
@@ -398,14 +351,7 @@ fn compare(a: &CompareArgs) -> Result<i32> {
         None
     };
 
-    let etc = match &checks.etc {
-        Some(o) => Some(EtcReport {
-            etc_dirs: o.paths.iter().map(|d| files::show(d)).collect(),
-            files: files::compare([&mut ca, &mut cb], o)?,
-        }),
-        None => None,
-    };
-    let filesystem = match &checks.filesystem {
+    let filesystem = match &file_opts {
         Some(o) => Some(FilesystemReport {
             filesystem_root: files::show(FILESYSTEM_ROOT),
             files: files::compare([&mut ca, &mut cb], o)?,
@@ -415,7 +361,7 @@ fn compare(a: &CompareArgs) -> Result<i32> {
     ca.close()?;
     cb.close()?;
 
-    let report = Report::new(targets, packages, etc, filesystem, notes);
+    let report = Report::new(targets, packages, filesystem, notes);
     match a.format {
         Format::Text => print!("{}", report.text()),
         Format::Json => print!("{}", report.json()),
@@ -460,7 +406,7 @@ mod tests {
         );
     }
 
-    fn checks(args: &[&str]) -> Result<FileChecks> {
+    fn options(args: &[&str]) -> Option<FileOptions> {
         let args: Vec<&str> = std::iter::once("compare")
             .chain(args.iter().copied())
             .chain(["a", "b"])
@@ -468,88 +414,34 @@ mod tests {
         let Cmd::Compare(a) = parse(&args).unwrap().cmd else {
             panic!()
         };
-        file_checks(&a)
+        file_options(&a).unwrap()
     }
 
     #[test]
     fn file_option_defaults() {
-        let c = checks(&[]).unwrap();
-        let o = c.etc.unwrap();
-        assert_eq!(o.paths, vec![b"/etc".to_vec(), b"/usr/local/etc".to_vec()]);
-        assert_eq!(
-            o.excludes,
-            vec![b"/etc/ld.so.cache".to_vec(), b"/etc/prelink.cache".to_vec()]
-        );
-        assert!(c.filesystem.is_none());
-
-        let Cmd::Compare(a) = parse(&[
-            "compare",
-            "--check",
-            "filesystem",
-            "--exclude",
-            "/srv",
-            "a",
-            "b",
-        ])
-        .unwrap()
-        .cmd
-        else {
-            panic!()
-        };
-        let c = file_checks(&a).unwrap();
-        assert!(c.etc.is_none());
-        let o = c.filesystem.unwrap();
+        let o = options(&[]).unwrap();
         assert_eq!(o.paths, vec![b"/".to_vec()]);
-        assert!(o.excludes.contains(&b"/proc".to_vec()) && o.excludes.contains(&b"/srv".to_vec()));
-        // Without etc in --check, the filesystem walk covers the etc dirs,
-        // and the default excludes in them.
-        assert!(!o.excludes.contains(&b"/etc".to_vec()));
-        assert!(o.excludes.contains(&b"/etc/ld.so.cache".to_vec()));
+        let defaults: Vec<Vec<u8>> = DEFAULT_FS_EXCLUDES
+            .iter()
+            .map(|r| r.as_bytes().to_vec())
+            .collect();
+        assert_eq!(o.excludes.len(), defaults.len());
+        assert!(defaults.iter().all(|d| o.excludes.contains(d)));
 
-        let c = checks(&["--check", "packages"]).unwrap();
-        assert!(c.etc.is_none() && c.filesystem.is_none());
+        let o = options(&["--exclude", "/srv", "--exclude", "/proc"]).unwrap();
+        assert_eq!(o.excludes.len(), defaults.len() + 1);
+        assert!(o.excludes.contains(&b"/srv".to_vec()));
+        assert!(o.excludes.is_sorted());
 
-        assert!(checks(&["--etc-dirs", "etc"]).is_err());
+        assert!(options(&["--check", "packages"]).is_none());
     }
 
     #[test]
-    fn filesystem_leaves_out_what_etc_compares() {
-        let c = checks(&["--check", "etc,filesystem", "--exclude", "/srv"]).unwrap();
-        let (etc, fs) = (c.etc.unwrap(), c.filesystem.unwrap());
-        assert_eq!(
-            etc.paths,
-            vec![b"/etc".to_vec(), b"/usr/local/etc".to_vec()]
-        );
-        assert_eq!(
-            etc.excludes,
-            vec![
-                b"/etc/ld.so.cache".to_vec(),
-                b"/etc/prelink.cache".to_vec(),
-                b"/srv".to_vec()
-            ]
-        );
-        assert_eq!(fs.paths, vec![b"/".to_vec()]);
-        for p in ["/etc", "/usr/local/etc", "/srv", "/proc"] {
-            assert!(fs.excludes.contains(&p.as_bytes().to_vec()), "{p}");
-        }
-        assert!(!fs.excludes.contains(&b"/etc/ld.so.cache".to_vec()));
-        assert!(etc.excludes.contains(&b"/etc/ld.so.cache".to_vec()));
-
-        // A default etc exclude outside the etc dirs stays with the
-        // filesystem walk.
-        let c = checks(&["--check", "etc,filesystem", "--etc-dirs", "/opt/app/etc"]).unwrap();
-        assert_eq!(c.etc.unwrap().excludes, Vec::<Vec<u8>>::new());
-        let fs = c.filesystem.unwrap().excludes;
-        assert!(fs.contains(&b"/etc/ld.so.cache".to_vec()));
-        assert!(fs.contains(&b"/opt/app/etc".to_vec()));
-
-        // Everything is in the etc walk, nothing is left for the other.
-        let c = checks(&["--check", "etc,filesystem", "--etc-dirs", "/"]).unwrap();
-        assert_eq!(c.etc.unwrap().paths, vec![b"/".to_vec()]);
-        assert!(c.filesystem.unwrap().excludes.contains(&b"/".to_vec()));
-
-        let e = checks(&["--etc-dirs", "/opt/*/etc"]).err().unwrap();
-        assert!(e.0.contains("'*'"), "{}", e.0);
+    fn checks_by_default() {
+        let Cmd::Compare(a) = parse(&["compare", "a", "b"]).unwrap().cmd else {
+            panic!()
+        };
+        assert!(a.check == [Check::Packages, Check::Filesystem]);
     }
 
     #[test]
@@ -609,52 +501,9 @@ mod tests {
             }
         }
         // --become, --parity-path, --ssh-config and --ssh-option on three
-        // commands, --format on two and 9 options of compare only, for each
+        // commands, --format on two and 8 options of compare only, for each
         // of the three shells.
-        assert_eq!(checked, 3 * (4 * 3 + 2 + 9));
-    }
-
-    #[test]
-    fn etc_dirs() {
-        let Cmd::Compare(a) = parse(&["compare", "--etc-dirs", "/opt/app/etc,/etc", "a", "b"])
-            .unwrap()
-            .cmd
-        else {
-            panic!()
-        };
-        let o = file_checks(&a).unwrap().etc.unwrap();
-        assert_eq!(o.paths, vec![b"/etc".to_vec(), b"/opt/app/etc".to_vec()]);
-
-        // One comma separated list, the option is given once.
-        assert!(
-            parse(&[
-                "compare",
-                "--etc-dirs",
-                "/etc",
-                "--etc-dirs",
-                "/srv",
-                "a",
-                "b"
-            ])
-            .is_err()
-        );
-
-        // Without etc in --check the directories would not be compared.
-        let Cmd::Compare(a) = parse(&[
-            "compare",
-            "--check",
-            "packages,filesystem",
-            "--etc-dirs",
-            "/srv",
-            "a",
-            "b",
-        ])
-        .unwrap()
-        .cmd
-        else {
-            panic!()
-        };
-        assert!(file_checks(&a).err().unwrap().0.contains("--etc-dirs"));
+        assert_eq!(checked, 3 * (4 * 3 + 2 + 8));
     }
 
     #[test]
@@ -683,7 +532,7 @@ mod tests {
         assert_eq!(o.parity_path, "/opt/parity");
         assert_eq!(o.ssh_config, Some("/c".into()));
         assert_eq!(o.ssh_options, ["A=b"]);
-        assert!(!file_checks(&a).unwrap().etc.unwrap().content);
+        assert!(!file_options(&a).unwrap().unwrap().content);
         let Cmd::Compare(a) = parse(&["compare", "--become", "none", "a", "b"])
             .unwrap()
             .cmd
@@ -691,6 +540,6 @@ mod tests {
             panic!()
         };
         assert_eq!(a.conn.options().become_, Become::None);
-        assert!(file_checks(&a).unwrap().etc.unwrap().content);
+        assert!(file_options(&a).unwrap().unwrap().content);
     }
 }

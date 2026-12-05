@@ -183,7 +183,8 @@ indent() { sed 's/^/    /'; }
 #
 # Passes if the exit code matches the regular expression EXIT and a line of
 # the output matches the extended regular expression PATTERN. The options of
-# drive.py are described there.
+# drive.py are described there. Keeps the output in $work/check-N.out, for
+# check_also.
 check() {
     local name=$1 want=$2 pattern=$3
     shift 3
@@ -198,11 +199,26 @@ check() {
     local out rc=0
     out=$(timeout 600 python3 "${here}/drive.py" "${drive[@]}" -- \
         "${subcommand}" --ssh-config "${work}/ssh_config" "$@" 2>&1) || rc=$?
+    checks=$((checks + 1))
+    printf '%s\n' "${out}" >"${work}/check-${checks}.out"
     if [[ ${rc} =~ ^(${want})$ ]] && grep -qE -- "${pattern}" <<<"${out}"; then
         ok "${name}"
     else
         fail "${name}: exit ${rc} (want ${want}), pattern '${pattern}'"
         head -40 <<<"${out}" | indent
+    fi
+}
+
+# check_also NAME PATTERN
+#
+# Passes if a line of the output of the last check matches the extended
+# regular expression PATTERN.
+check_also() {
+    if grep -qE -- "$2" "${work}/check-${checks}.out"; then
+        ok "$1"
+    else
+        fail "$1: pattern '$2'"
+        head -40 "${work}/check-${checks}.out" | indent
     fi
 }
 
@@ -346,6 +362,7 @@ for vm in "${vms[@]}"; do
 done
 
 failures=0
+checks=0
 
 # ---------------------------------------------------------------------------
 # Workspace tests as root
@@ -377,16 +394,14 @@ check_output "ping su" 0 --password rootpw -- ping --become su vm1
 check_output "ping none as root" 0 -- ping --become none root@vm1
 check "packages" 0 "^ *ii +bash +amd64" \
     --password testerpw -- packages vm1
+# The whole file system, without /proc, /sys, /dev and /run by default.
+# Reading /proc/kmsg, bound to a path that is walked, would block until the
+# kernel logs something.
+vroot vm1 'touch /opt/kmsg && mount --bind /proc/kmsg /opt/kmsg'
 check "compare with itself" 0 "Result: identical" \
     --password testerpw -- compare vm1 vm1
-
-# /proc, /sys, /dev and /run are excluded by default, so never exit 2.
-check "filesystem" '[01]' "Result" \
-    --password testerpw -- compare --check filesystem vm1 vm1
-
-# Reading /proc/kmsg would block until the kernel logs something.
-check "pseudo fs never read" 0 "Result: identical" \
-    --password testerpw -- compare --check etc --etc-dirs /proc/kmsg vm1 vm1
+check_also "pseudo fs never read" '^  /opt/kmsg: on a pseudo file system'
+vroot vm1 'umount /opt/kmsg && rm /opt/kmsg'
 
 # ---------------------------------------------------------------------------
 # Escalation, connection and binary errors
@@ -432,12 +447,9 @@ fresh_excludes=(
     --exclude /var/lib/dhcp
     --exclude /var/lib/sudo
 )
-check "identical config" 0 "Result: identical" \
+check "identical" 0 "Result: identical" \
     --password testerpw -- compare "${fresh_excludes[@]}" vm1 vm2
-check "sensitive skipped" 0 "/etc/shadow: sensitive path" \
-    --password testerpw -- compare "${fresh_excludes[@]}" vm1 vm2
-check "identical filesystem" 0 '"result": "identical"' \
-    --password testerpw -- compare --check filesystem --format json "${fresh_excludes[@]}" vm1 vm2
+check_also "sensitive skipped" '^  /etc/shadow: sensitive path'
 
 # A pending journal entry counts, as for dpkg-query: bash's record, on hold.
 vroot vm2 '
@@ -458,45 +470,30 @@ vroot vm2 '
     touch /opt/app/lib/x
     chown 1000 /var/lib/dpkg/info/bash.list'
 check "content diff" 1 "^ +\+\+\+ vm2:/etc/adduser.conf" \
-    --password testerpw -- compare --check etc "${fresh_excludes[@]}" vm1 vm2
-check "config change" 1 "^ +\+extra" \
-    --password testerpw -- compare --check etc "${fresh_excludes[@]}" vm1 vm2
-check "filesystem mode change" 1 "mode: 0755 -> 4755" \
-    --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2
-check "filesystem new tree" 1 "^\+ /opt/app \(directory, 2 entries below\)$" \
-    --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2
-check "filesystem owner change" 1 "uid: 0 -> 1000" \
-    --password testerpw -- compare --check filesystem "${fresh_excludes[@]}" vm1 vm2
-
-# With etc, the filesystem walk leaves out the etc dirs: each file once.
-rc=0
-out=$(timeout 600 "${bin}" compare --ssh-config "${work}/ssh_config" --become none \
-    --check etc,filesystem "${fresh_excludes[@]}" root@vm1 root@vm2) || rc=$?
-listed=$(grep -c '^~ /etc/adduser.conf (file)$' <<<"${out}" || true)
-if [[ ${rc} == 1 && ${listed} == 1 ]] &&
-    grep -qE '^Excluded: (.*, )?/etc, (.*, )?/usr/local/etc(, |$)' <<<"${out}"; then
-    ok "etc and filesystem"
-else
-    fail "etc and filesystem: exit ${rc} (want 1), /etc/adduser.conf listed ${listed} times (want 1), or the etc dirs not excluded from /"
-    head -40 <<<"${out}" | indent
-fi
+    --password testerpw -- compare "${fresh_excludes[@]}" vm1 vm2
+check_also "config change" "^ +\+extra"
+check_also "mode change" "mode: 0755 -> 4755"
+check_also "new tree" "^\+ /opt/app \(directory, 2 entries below\)$"
+check_also "owner change" "uid: 0 -> 1000"
 
 # ---------------------------------------------------------------------------
 # Expected reports
 # ---------------------------------------------------------------------------
 
 # The whole report, as text and as JSON, for one of each kind of difference
-# (scenario.sh). Only the packages and the paths the scenario touches are
-# compared, so the reports are the same on every OS. /etc/shadow differs
-# anyway, by the salts of the passwords.
+# (scenario.sh). Everything but one directory of /scenario is excluded, so
+# the reports are the same on every OS: the other directories of /scenario,
+# and the top-level directories the default excludes leave.
 vroot vm1 'bash -s a' <"${here}/scenario.sh"
 vroot vm2 'bash -s b' <"${here}/scenario.sh"
-scenario_dirs=/scenario,/etc/default,/etc/cron.d,/etc/shadow,/etc/ssh/ssh_host_scenario_key,/etc/ssl/private,/root/.ssh
+outside=(
+    --exclude /bin --exclude /etc --exclude /home --exclude '/lib*' --exclude /opt
+    --exclude /root --exclude /sbin --exclude /srv --exclude /usr --exclude /var
+)
 scenario=(
-    --become none --etc-dirs "${scenario_dirs}"
-    --exclude /scenario/cache --exclude /scenario/hash --exclude /scenario/patterns
-    --exclude /scenario/symlink-test
-    --sensitive /scenario/secret.key
+    --become none "${outside[@]}"
+    --exclude /scenario/hash --exclude /scenario/mtime --exclude /scenario/patterns
+    --sensitive /scenario/main/secret.key
     --max-diff-size 1024
 )
 check_expected "expected report text" 1 "${here}/expected/report.txt" \
@@ -507,24 +504,30 @@ check_expected "expected report reverse" 1 "${here}/expected/report-reverse.txt"
     -- compare "${scenario[@]}" root@vm2 root@vm1
 check_expected "expected report sensitive metadata" 1 "${here}/expected/report-sensitive-metadata.txt" \
     -- compare "${scenario[@]}" --reveal-sensitive-metadata root@vm1 root@vm2
-# Paths given to --etc-dirs that are symlinks, on one side only or below a
-# symlink.
-check_expected "expected report symlink-test" 1 "${here}/expected/report-symlink-test.txt" \
-    -- compare --become none --check etc \
-    --etc-dirs /scenario/symlink-test/link,/scenario/symlink-test/link-or-dir,/scenario/symlink-test/missing,/scenario/symlink-test/only,/scenario/symlink-test/via/app \
-    root@vm1 root@vm2
 check_expected "expected report mtime" 1 "${here}/expected/report-mtime.txt" \
-    -- compare --become none --check etc --etc-dirs /scenario/mtime --with-mtime \
-    root@vm1 root@vm2
+    -- compare --become none --check filesystem "${outside[@]}" \
+    --exclude /scenario/hash --exclude /scenario/main --exclude /scenario/patterns \
+    --with-mtime root@vm1 root@vm2
 check_expected "expected report max-hash-size" 1 "${here}/expected/report-max-hash-size.txt" \
-    -- compare --become none --check etc --etc-dirs /scenario/hash --max-hash-size 100 \
-    root@vm1 root@vm2
+    -- compare --become none --check filesystem "${outside[@]}" \
+    --exclude /scenario/main --exclude /scenario/mtime --exclude /scenario/patterns \
+    --max-hash-size 100 root@vm1 root@vm2
 check_expected "expected report patterns" 1 "${here}/expected/report-patterns.txt" \
-    -- compare --become none --check etc --etc-dirs /scenario/patterns \
+    -- compare --become none --check filesystem "${outside[@]}" \
+    --exclude /scenario/hash --exclude /scenario/main --exclude /scenario/mtime \
     --exclude '/scenario/patterns/*.tmp' --exclude '/scenario/patterns/*/cache' \
     --exclude '/scenario/patterns/log-*-old' \
     --sensitive /scenario/patterns/secrets --sensitive '/scenario/patterns/*.pem' \
     root@vm1 root@vm2
+# The sensitive files the scenario adds to /etc and /root, which the reports
+# above exclude. /scenario holds files sensitive only by the patterns above.
+check "built-in sensitive paths" 1 '^  /etc/ssh/ssh_host_scenario_key: sensitive path' \
+    --password testerpw -- compare --check filesystem --exclude /scenario vm1 vm2
+check_also "built-in sensitive directory" '^  /root/\.ssh/id_scenario: sensitive path'
+check_also "sensitive path on one side" '^\+ /etc/ssl/private/scenario\.key \(file\)$'
+check "built-in sensitive paths, metadata" 1 '^~ /etc/ssh/ssh_host_scenario_key \(file\)$' \
+    --password testerpw -- compare --check filesystem --exclude /scenario \
+    --reveal-sensitive-metadata vm1 vm2
 # The whole package list, against dpkg-query, while the scenario's packages
 # on hold, half-configured and removed (rc) are on vm2. The columns are
 # joined with single spaces, since their widths depend on the OS.
@@ -548,8 +551,8 @@ else
     ok "no sensitive content in the reports"
 fi
 for vm in "${vms[@]}"; do
-    vroot "${vm}" 'rm -rf /scenario /etc/default/parity-scenario /etc/cron.d/parity-scenario \
-        /etc/ssh/ssh_host_scenario_key /root/.ssh/id_scenario /etc/ssl/private/scenario.key'
+    vroot "${vm}" 'rm -rf /scenario /etc/ssh/ssh_host_scenario_key /root/.ssh/id_scenario \
+        /etc/ssl/private/scenario.key'
 done
 vroot vm1 'dpkg --purge parity-scenario-app parity-scenario-conf parity-scenario-rc \
     parity-scenario-hold parity-scenario-half >/dev/null'

@@ -1,7 +1,11 @@
 Comparing vm1 (a) with vm2 (b)
 
-Files below /scenario/patterns: 5 differences
+Files below /: 5 differences
 (- only on vm1, + only on vm2, ~ changed)
+
+~ / (directory, 5 differences below)
+
+~ /scenario (directory, 5 differences below)
 
 ~ /scenario/patterns (directory, 5 differences below)
 
@@ -50,6 +54,6 @@ Skipped on purpose (3):
   /scenario/patterns/secrets/key: sensitive path, content not compared
   /scenario/patterns/secrets/sub/key: sensitive path, content not compared
 
-Excluded: /scenario/patterns/*.tmp, /scenario/patterns/*/cache, /scenario/patterns/log-*-old
+Excluded: /bin, /boot, /dev, /etc, /etc/ld.so.cache, /etc/prelink.cache, /home, /initrd.img, /initrd.img.old, /lib*, /lost+found, /media, /mnt, /opt, /proc, /root, /run, /sbin, /scenario/hash, /scenario/main, /scenario/mtime, /scenario/patterns/*.tmp, /scenario/patterns/*/cache, /scenario/patterns/log-*-old, /srv, /swap, /swap.img, /sys, /tmp, /usr, /var, /var/cache, /var/lib/*/tmp, /var/lib/apt/lists, /var/lib/systemd, /var/lock, /var/log, /var/run, /var/spool, /var/tmp, /vmlinuz, /vmlinuz.old
 
 Result: differences found

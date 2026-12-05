@@ -190,19 +190,6 @@ pub fn is_within(path: &[u8], prefix: &[u8]) -> bool {
         || (path.starts_with(prefix) && (path.len() == prefix.len() || path[prefix.len()] == b'/'))
 }
 
-// Sorts paths in walk order and drops paths inside other paths, so both
-// targets produce one ordered stream.
-pub fn normalise_paths(mut paths: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-    paths.sort_by(|a, b| path_cmp(a, b));
-    let mut out: Vec<Vec<u8>> = Vec::new();
-    for r in paths {
-        if !out.iter().any(|o| is_within(&r, o)) {
-            out.push(r);
-        }
-    }
-    out
-}
-
 // Checks a path given on the command line: absolute and normalised, the
 // same rules collect mode applies.
 pub fn check_path(p: &str) -> Result<Vec<u8>> {
@@ -707,20 +694,6 @@ mod tests {
         assert_eq!(
             v,
             ["/", "/etc", "/etc/a", "/etc/a/b", "/etc/a-b", "/etc/ab"]
-        );
-    }
-
-    #[test]
-    fn paths_are_normalised() {
-        let r = normalise_paths(vec![
-            b"/usr/local/etc".to_vec(),
-            b"/etc/ssh".to_vec(),
-            b"/etc".to_vec(),
-        ]);
-        assert_eq!(r, vec![b"/etc".to_vec(), b"/usr/local/etc".to_vec()]);
-        assert_eq!(
-            normalise_paths(vec![b"/etc".to_vec(), b"/".to_vec()]),
-            vec![b"/".to_vec()]
         );
     }
 

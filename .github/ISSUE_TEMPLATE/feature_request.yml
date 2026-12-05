@@ -25,9 +25,8 @@ body:
     attributes:
       label: Area
       options:
-        - Packages
-        - Configuration directories (--check etc)
-        - Whole file system (--check filesystem)
+        - Packages (--check packages)
+        - File system (--check filesystem)
         - Reports and output
         - Connection and privilege escalation
         - Support for another distribution

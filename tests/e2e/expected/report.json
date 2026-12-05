@@ -101,107 +101,76 @@
       }
     ]
   },
-  "etc": {
-    "etc_dirs": [
-      "/etc/cron.d",
-      "/etc/default",
-      "/etc/shadow",
-      "/etc/ssh/ssh_host_scenario_key",
-      "/etc/ssl/private",
-      "/root/.ssh",
-      "/scenario"
-    ],
+  "filesystem": {
+    "filesystem_root": "/",
     "excludes": [
-      "/scenario/cache",
+      "/bin",
+      "/boot",
+      "/dev",
+      "/etc",
+      "/etc/ld.so.cache",
+      "/etc/prelink.cache",
+      "/home",
+      "/initrd.img",
+      "/initrd.img.old",
+      "/lib*",
+      "/lost+found",
+      "/media",
+      "/mnt",
+      "/opt",
+      "/proc",
+      "/root",
+      "/run",
+      "/sbin",
       "/scenario/hash",
+      "/scenario/mtime",
       "/scenario/patterns",
-      "/scenario/symlink-test"
+      "/srv",
+      "/swap",
+      "/swap.img",
+      "/sys",
+      "/tmp",
+      "/usr",
+      "/var",
+      "/var/cache",
+      "/var/lib/*/tmp",
+      "/var/lib/apt/lists",
+      "/var/lib/systemd",
+      "/var/lock",
+      "/var/log",
+      "/var/run",
+      "/var/spool",
+      "/var/tmp",
+      "/vmlinuz",
+      "/vmlinuz.old"
     ],
     "differences": [
       {
-        "path": "/etc/cron.d",
+        "path": "/",
         "presence": "both",
         "type": "directory",
-        "differences_below": 1
-      },
-      {
-        "path": "/etc/cron.d/parity-scenario",
-        "presence": "only_b",
-        "type": "file"
-      },
-      {
-        "path": "/etc/default",
-        "presence": "both",
-        "type": "directory",
-        "differences_below": 2
-      },
-      {
-        "path": "/etc/default/parity-scenario",
-        "presence": "both",
-        "type": "file",
-        "changes": [
-          {
-            "field": "size",
-            "a": "23",
-            "b": "24"
-          },
-          {
-            "field": "content",
-            "a": "47b9f4b2d189",
-            "b": "9bce8b3affab"
-          }
-        ],
-        "content": {
-          "status": "diff",
-          "diff": "--- vm1:/etc/default/parity-scenario\n+++ vm2:/etc/default/parity-scenario\n@@ -1,2 +1,2 @@\n-ENABLED=no\n+ENABLED=yes\n INTERVAL=60\n"
-        }
-      },
-      {
-        "path": "/etc/default/parity-scenario-conf",
-        "presence": "both",
-        "type": "file",
-        "changes": [
-          {
-            "field": "size",
-            "a": "13",
-            "b": "12"
-          },
-          {
-            "field": "content",
-            "a": "ded05289a946",
-            "b": "5108e187f9d8"
-          }
-        ],
-        "content": {
-          "status": "diff",
-          "diff": "--- vm1:/etc/default/parity-scenario-conf\n+++ vm2:/etc/default/parity-scenario-conf\n@@ -1 +1 @@\n-MODE=default\n+MODE=custom\n"
-        }
-      },
-      {
-        "path": "/etc/ssl/private",
-        "presence": "both",
-        "type": "directory",
-        "differences_below": 1
-      },
-      {
-        "path": "/etc/ssl/private/scenario.key",
-        "presence": "only_b",
-        "type": "file"
+        "differences_below": 34
       },
       {
         "path": "/scenario",
         "presence": "both",
         "type": "directory",
-        "differences_below": 31
+        "differences_below": 34
       },
       {
-        "path": "/scenario/app",
+        "path": "/scenario/main",
+        "presence": "both",
+        "type": "directory",
+        "differences_below": 34
+      },
+      {
+        "path": "/scenario/main/app",
         "presence": "both",
         "type": "directory",
         "differences_below": 1
       },
       {
-        "path": "/scenario/app/app.conf",
+        "path": "/scenario/main/app/app.conf",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -213,11 +182,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- vm1:/scenario/app/app.conf\n+++ vm2:/scenario/app/app.conf\n@@ -1 +1 @@\n-version 1.0\n+version 1.1\n"
+          "diff": "--- vm1:/scenario/main/app/app.conf\n+++ vm2:/scenario/main/app/app.conf\n@@ -1 +1 @@\n-version 1.0\n+version 1.1\n"
         }
       },
       {
-        "path": "/scenario/big.log",
+        "path": "/scenario/main/big.log",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -237,7 +206,7 @@
         }
       },
       {
-        "path": "/scenario/blob.bin",
+        "path": "/scenario/main/blob.bin",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -252,7 +221,34 @@
         }
       },
       {
-        "path": "/scenario/etc",
+        "path": "/scenario/main/conf",
+        "presence": "both",
+        "type": "directory",
+        "differences_below": 1
+      },
+      {
+        "path": "/scenario/main/conf/parity-scenario-conf",
+        "presence": "both",
+        "type": "file",
+        "changes": [
+          {
+            "field": "size",
+            "a": "13",
+            "b": "12"
+          },
+          {
+            "field": "content",
+            "a": "ded05289a946",
+            "b": "5108e187f9d8"
+          }
+        ],
+        "content": {
+          "status": "diff",
+          "diff": "--- vm1:/scenario/main/conf/parity-scenario-conf\n+++ vm2:/scenario/main/conf/parity-scenario-conf\n@@ -1 +1 @@\n-MODE=default\n+MODE=custom\n"
+        }
+      },
+      {
+        "path": "/scenario/main/etc",
         "presence": "both",
         "type": "directory",
         "differences_below": 2,
@@ -265,13 +261,13 @@
         ]
       },
       {
-        "path": "/scenario/etc/app",
+        "path": "/scenario/main/etc/app",
         "presence": "both",
         "type": "directory",
         "differences_below": 1
       },
       {
-        "path": "/scenario/etc/app/app.conf",
+        "path": "/scenario/main/etc/app/app.conf",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -283,11 +279,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- vm1:/scenario/etc/app/app.conf\n+++ vm2:/scenario/etc/app/app.conf\n@@ -1,3 +1,3 @@\n listen 80\n-workers 4\n+workers 8\n log info\n"
+          "diff": "--- vm1:/scenario/main/etc/app/app.conf\n+++ vm2:/scenario/main/etc/app/app.conf\n@@ -1,3 +1,3 @@\n listen 80\n-workers 4\n+workers 8\n log info\n"
         }
       },
       {
-        "path": "/scenario/etc/motd",
+        "path": "/scenario/main/etc/motd",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -299,7 +295,7 @@
         ]
       },
       {
-        "path": "/scenario/link",
+        "path": "/scenario/main/link",
         "presence": "both",
         "type": "symlink",
         "changes": [
@@ -311,13 +307,13 @@
         ]
       },
       {
-        "path": "/scenario/names",
+        "path": "/scenario/main/names",
         "presence": "both",
         "type": "directory",
         "differences_below": 6
       },
       {
-        "path": "\"/scenario/names/ space\"",
+        "path": "\"/scenario/main/names/ space\"",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -329,11 +325,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- \"vm1:/scenario/names/ space\"\n+++ \"vm2:/scenario/names/ space\"\n@@ -1 +1 @@\n-a\n+b\n"
+          "diff": "--- \"vm1:/scenario/main/names/ space\"\n+++ \"vm2:/scenario/main/names/ space\"\n@@ -1 +1 @@\n-a\n+b\n"
         }
       },
       {
-        "path": "/scenario/names/-dash",
+        "path": "/scenario/main/names/-dash",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -345,11 +341,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- vm1:/scenario/names/-dash\n+++ vm2:/scenario/names/-dash\n@@ -1 +1 @@\n-a\n+b\n"
+          "diff": "--- vm1:/scenario/main/names/-dash\n+++ vm2:/scenario/main/names/-dash\n@@ -1 +1 @@\n-a\n+b\n"
         }
       },
       {
-        "path": "\"/scenario/names/esc\\033[31mred\"",
+        "path": "\"/scenario/main/names/esc\\033[31mred\"",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -361,11 +357,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- \"vm1:/scenario/names/esc\\033[31mred\"\n+++ \"vm2:/scenario/names/esc\\033[31mred\"\n@@ -1 +1 @@\n-a\n+b\n"
+          "diff": "--- \"vm1:/scenario/main/names/esc\\033[31mred\"\n+++ \"vm2:/scenario/main/names/esc\\033[31mred\"\n@@ -1 +1 @@\n-a\n+b\n"
         }
       },
       {
-        "path": "\"/scenario/names/latin\\351\"",
+        "path": "\"/scenario/main/names/latin\\351\"",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -377,11 +373,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- \"vm1:/scenario/names/latin\\351\"\n+++ \"vm2:/scenario/names/latin\\351\"\n@@ -1 +1 @@\n-a\n+b\n"
+          "diff": "--- \"vm1:/scenario/main/names/latin\\351\"\n+++ \"vm2:/scenario/main/names/latin\\351\"\n@@ -1 +1 @@\n-a\n+b\n"
         }
       },
       {
-        "path": "\"/scenario/names/new\\nline\"",
+        "path": "\"/scenario/main/names/new\\nline\"",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -393,11 +389,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- \"vm1:/scenario/names/new\\nline\"\n+++ \"vm2:/scenario/names/new\\nline\"\n@@ -1 +1 @@\n-a\n+b\n"
+          "diff": "--- \"vm1:/scenario/main/names/new\\nline\"\n+++ \"vm2:/scenario/main/names/new\\nline\"\n@@ -1 +1 @@\n-a\n+b\n"
         }
       },
       {
-        "path": "\"/scenario/names/tab\\there\"",
+        "path": "\"/scenario/main/names/tab\\there\"",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -409,22 +405,22 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- \"vm1:/scenario/names/tab\\there\"\n+++ \"vm2:/scenario/names/tab\\there\"\n@@ -1 +1 @@\n-a\n+b\n"
+          "diff": "--- \"vm1:/scenario/main/names/tab\\there\"\n+++ \"vm2:/scenario/main/names/tab\\there\"\n@@ -1 +1 @@\n-a\n+b\n"
         }
       },
       {
-        "path": "/scenario/new file.conf",
+        "path": "/scenario/main/new file.conf",
         "presence": "only_b",
         "type": "file"
       },
       {
-        "path": "/scenario/old",
+        "path": "/scenario/main/old",
         "presence": "only_a",
         "type": "directory",
         "entries_below": 2
       },
       {
-        "path": "/scenario/owned",
+        "path": "/scenario/main/owned",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -441,13 +437,13 @@
         ]
       },
       {
-        "path": "/scenario/pkg",
+        "path": "/scenario/main/pkg",
         "presence": "only_b",
         "type": "directory",
         "entries_below": 1
       },
       {
-        "path": "/scenario/secret.key",
+        "path": "/scenario/main/secret.key",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -459,13 +455,13 @@
         ]
       },
       {
-        "path": "/scenario/special",
+        "path": "/scenario/main/special",
         "presence": "both",
         "type": "directory",
         "differences_below": 7
       },
       {
-        "path": "/scenario/special/broken",
+        "path": "/scenario/main/special/broken",
         "presence": "both",
         "type": "symlink",
         "changes": [
@@ -477,7 +473,7 @@
         ]
       },
       {
-        "path": "/scenario/special/device",
+        "path": "/scenario/main/special/device",
         "presence": "both",
         "type": "char device",
         "changes": [
@@ -489,7 +485,7 @@
         ]
       },
       {
-        "path": "/scenario/special/fifo-or-file",
+        "path": "/scenario/main/special/fifo-or-file",
         "presence": "both",
         "type": "fifo",
         "changes": [
@@ -501,7 +497,7 @@
         ]
       },
       {
-        "path": "/scenario/special/setgid",
+        "path": "/scenario/main/special/setgid",
         "presence": "both",
         "type": "directory",
         "changes": [
@@ -513,7 +509,7 @@
         ]
       },
       {
-        "path": "/scenario/special/setuid",
+        "path": "/scenario/main/special/setuid",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -525,12 +521,12 @@
         ]
       },
       {
-        "path": "/scenario/special/socket",
+        "path": "/scenario/main/special/socket",
         "presence": "only_b",
         "type": "socket"
       },
       {
-        "path": "/scenario/special/sticky",
+        "path": "/scenario/main/special/sticky",
         "presence": "both",
         "type": "directory",
         "changes": [
@@ -542,13 +538,41 @@
         ]
       },
       {
-        "path": "/scenario/text",
+        "path": "/scenario/main/symlink-or-dir",
+        "presence": "both",
+        "type": "symlink",
+        "differences_below": 1,
+        "changes": [
+          {
+            "field": "type",
+            "a": "symlink",
+            "b": "directory"
+          },
+          {
+            "field": "mode",
+            "a": "0777",
+            "b": "0755"
+          },
+          {
+            "field": "link target",
+            "a": "etc",
+            "b": "-"
+          }
+        ]
+      },
+      {
+        "path": "/scenario/main/symlink-or-dir/file",
+        "presence": "only_b",
+        "type": "file"
+      },
+      {
+        "path": "/scenario/main/text",
         "presence": "both",
         "type": "directory",
         "differences_below": 5
       },
       {
-        "path": "/scenario/text/crlf",
+        "path": "/scenario/main/text/crlf",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -565,11 +589,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- vm1:/scenario/text/crlf\n+++ vm2:/scenario/text/crlf\n@@ -1,2 +1,2 @@\n-listen 80\r\n-log info\r\n+listen 80\n+log info\n"
+          "diff": "--- vm1:/scenario/main/text/crlf\n+++ vm2:/scenario/main/text/crlf\n@@ -1,2 +1,2 @@\n-listen 80\r\n-log info\r\n+listen 80\n+log info\n"
         }
       },
       {
-        "path": "/scenario/text/empty",
+        "path": "/scenario/main/text/empty",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -586,11 +610,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- vm1:/scenario/text/empty\n+++ vm2:/scenario/text/empty\n@@ -0,0 +1 @@\n+now with content\n"
+          "diff": "--- vm1:/scenario/main/text/empty\n+++ vm2:/scenario/main/text/empty\n@@ -0,0 +1 @@\n+now with content\n"
         }
       },
       {
-        "path": "/scenario/text/encoding",
+        "path": "/scenario/main/text/encoding",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -610,7 +634,7 @@
         }
       },
       {
-        "path": "/scenario/text/no-final-newline",
+        "path": "/scenario/main/text/no-final-newline",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -627,11 +651,11 @@
         ],
         "content": {
           "status": "diff",
-          "diff": "--- vm1:/scenario/text/no-final-newline\n+++ vm2:/scenario/text/no-final-newline\n@@ -1,3 +1,3 @@\n one\n two\n-three\n+three\n\\ No newline at end of file\n"
+          "diff": "--- vm1:/scenario/main/text/no-final-newline\n+++ vm2:/scenario/main/text/no-final-newline\n@@ -1,3 +1,3 @@\n one\n two\n-three\n+three\n\\ No newline at end of file\n"
         }
       },
       {
-        "path": "/scenario/text/nul",
+        "path": "/scenario/main/text/nul",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -651,7 +675,7 @@
         }
       },
       {
-        "path": "/scenario/thing",
+        "path": "/scenario/main/thing",
         "presence": "both",
         "type": "file",
         "changes": [
@@ -670,27 +694,11 @@
     ],
     "skipped": [
       {
-        "path": "/etc/shadow",
+        "path": "/scenario/main/hardlink.key",
         "reason": "sensitive path, content not compared"
       },
       {
-        "path": "/etc/ssh/ssh_host_scenario_key",
-        "reason": "sensitive path, content not compared"
-      },
-      {
-        "path": "/root/.ssh/authorized_keys",
-        "reason": "sensitive path, content not compared"
-      },
-      {
-        "path": "/root/.ssh/id_scenario",
-        "reason": "sensitive path, content not compared"
-      },
-      {
-        "path": "/scenario/hardlink.key",
-        "reason": "sensitive path, content not compared"
-      },
-      {
-        "path": "/scenario/secret.key",
+        "path": "/scenario/main/secret.key",
         "reason": "sensitive path, content not compared"
       }
     ],

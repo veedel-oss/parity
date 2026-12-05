@@ -51,8 +51,8 @@ Priority: optional
 Homepage: https://github.com/veedel-oss/parity
 Description: Compare two Linux machines and show where they differ
  Parity compares two Linux machines over SSH and shows where they differ:
- installed Debian packages, configuration directories such as /etc including
- the content of the files, and the whole file system.
+ installed Debian packages, and the whole file system, with a diff for every
+ text file whose content differs, such as in /etc.
  .
  The same static binary is the CLI on the workstation and the collector on
  each target, which the CLI starts over SSH with sudo or su for one run. The

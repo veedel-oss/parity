@@ -1,18 +1,4 @@
-//! Defaults of the comparison:
-//!  - The directories of `--check etc`
-//!  - The excluded paths of `--check etc` and `--check filesystem`
-
-// Directories of --check etc, unless --etc-dirs replaces them.
-pub const DEFAULT_ETC_DIRS: &[&str] = &["/etc", "/usr/local/etc"];
-
-// Excluded by default from the walk that covers them: the etc dirs, or the
-// whole file system. Files that each machine builds for itself.
-pub const DEFAULT_ETC_EXCLUDES: &[&str] = &[
-    // dynamic linker cache
-    "/etc/ld.so.cache",
-    // prelinking cache for libraries.
-    "/etc/prelink.cache",
-];
+//! Defaults of the comparison: the excluded paths of `--check filesystem`.
 
 // Excluded by default when comparing the whole file system: virtual and
 // runtime file systems, temporary files, caches and logs.
@@ -56,6 +42,10 @@ pub const DEFAULT_FS_EXCLUDES: &[&str] = &[
     // common mount path
     "/media",
     "/mnt",
+    // dynamic linker cache
+    "/etc/ld.so.cache",
+    // prelinking cache for libraries.
+    "/etc/prelink.cache",
     // fsck data fragments
     "/lost+found",
     // apt metadata

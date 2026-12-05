@@ -16,18 +16,10 @@ Put the base first, so `+` (only on the system) marks what was added and `-` wha
 parity compare base-vm legacy-host
 ```
 
-By default this compares installed packages and the configuration directories (`/etc` and `/usr/local/etc`, or `--etc-dirs`), including a diff for every text file whose content differs. To include the whole file system:
+By default this compares the installed packages and the whole file system, including a diff for every text file whose content differs. It leaves out the [default excludes](../crates/parity-analyze/src/default.rs). Add more excludes for paths that always differ and do not interest you:
 
 ```bash
-parity compare --check packages,filesystem base-vm legacy-host
-```
-
-With `--check packages,etc,filesystem`, the configuration directories get a section of their own and the file system section leaves them out.
-
-The comparisons leave out the [DEFAULT_ETC_EXCLUDES and DEFAULT_FS_EXCLUDES](../crates/parity-analyze/src/default.rs). Add more excludes for paths that always differ and do not interest you:
-
-```bash
-parity compare --check filesystem \
+parity compare \
   --exclude /etc/hostname --exclude /etc/machine-id --exclude /var/lib/dhcp \
   base-vm legacy-host
 ```

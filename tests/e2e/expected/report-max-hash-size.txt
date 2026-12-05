@@ -1,7 +1,11 @@
 Comparing vm1 (a) with vm2 (b)
 
-Files below /scenario/hash: 3 differences
+Files below /: 3 differences
 (- only on vm1, + only on vm2, ~ changed)
+
+~ / (directory, 3 differences below)
+
+~ /scenario (directory, 3 differences below)
 
 ~ /scenario/hash (directory, 3 differences below)
 
@@ -22,5 +26,7 @@ Files below /scenario/hash: 3 differences
 Skipped on purpose (2):
   /scenario/hash/mode: larger than the hash size limit, content not compared
   /scenario/hash/same-size: larger than the hash size limit, content not compared
+
+Excluded: /bin, /boot, /dev, /etc, /etc/ld.so.cache, /etc/prelink.cache, /home, /initrd.img, /initrd.img.old, /lib*, /lost+found, /media, /mnt, /opt, /proc, /root, /run, /sbin, /scenario/main, /scenario/mtime, /scenario/patterns, /srv, /swap, /swap.img, /sys, /tmp, /usr, /var, /var/cache, /var/lib/*/tmp, /var/lib/apt/lists, /var/lib/systemd, /var/lock, /var/log, /var/run, /var/spool, /var/tmp, /vmlinuz, /vmlinuz.old
 
 Result: differences found

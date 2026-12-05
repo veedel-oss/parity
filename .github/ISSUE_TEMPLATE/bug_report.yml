@@ -42,7 +42,7 @@ body:
       label: Command
       description: The command you ran.
       render: shell
-      placeholder: parity compare --check etc host-a host-b
+      placeholder: parity compare --exclude /var/lib/dhcp host-a host-b
     validations:
       required: true
   - type: textarea

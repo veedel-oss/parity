@@ -14,10 +14,10 @@ The static binary is installed in `/usr/local/bin` on both VMs and tested over r
 - `ping`, `packages` and `compare` with sudo, with su and as root
 - the whole package list of `packages`, against `dpkg-query`
 - escalation and connection errors, and the checks of the installed binary, with the exact messages and output of `ping` in [expected/commands.txt](expected/commands.txt)
-- two fresh installs compare as identical, and changes made to one show up, with `--check etc,filesystem` each in one section only
+- a machine compared with itself is identical, and `/proc/kmsg`, bound to another path, is never read
+- two fresh installs compare as identical, and changes made to one show up
 - the whole report, as text and as JSON, and with the two machines swapped, against the files in [expected/](expected/), for a scenario ([scenario.sh](scenario.sh)) with:
   - one of each kind of difference
-  - changes in `/etc`
   - packages:
     - installed on one side
     - in another version on each side
@@ -28,7 +28,6 @@ The static binary is installed in `/usr/local/bin` on both VMs and tested over r
   - modification times, compared with `--with-mtime`
   - files above `--max-hash-size`, compared by metadata only
   - `--exclude` and `--sensitive` patterns with `*`, and a sensitive directory
-  - paths given to `--etc-dirs` that are symlinks, on one side only, or below a symlink
 - no report shows the content of a sensitive path, built in or added, or of a hard link to one, also with `--reveal-sensitive-metadata`
 - dpkg's journal
 - access times on ext4
