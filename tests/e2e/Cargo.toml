@@ -1,0 +1,30 @@
+# The e2e tests (README.md), a workspace of their own and never part of a
+# build or release.
+[package]
+name = "parity-e2e"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+autobins = false
+autotests = false
+
+[workspace]
+
+[[test]]
+name = "e2e"
+path = "src/main.rs"
+harness = false
+
+[dependencies]
+expectrl = "0.9.0"
+libtest-mimic = "0.8.2"
+regex = "1.13.2"
+serde_json = "1.0.154"
+snapbox = "1.2.2"
+tempfile = "3.27.0"
+testcontainers = { version = "0.28.0", features = ["blocking", "watchdog"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# snapbox writes its inline expectations so, with SNAPSHOTS=overwrite.
+needless_raw_string_hashes = "allow"

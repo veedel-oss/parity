@@ -1,0 +1,248 @@
+//! Runs the parity that `Vms::boot` built, with the VMs' ssh config, and
+//! checks what it printed.
+
+use std::process::Command;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use expectrl::process::unix::{Signal, WaitStatus};
+use expectrl::{Any, ControlCode, Eof, Expect, Regex};
+use libtest_mimic::Failed;
+use snapbox::{Data, IntoData};
+
+use crate::vms::Vms;
+
+/// A prompt of sudo, su or ssh, as the last thing on the terminal.
+const PROMPT: &str = r"(?i)password[^\n]*:\s*$";
+static PROMPT_BYTES: LazyLock<regex::bytes::Regex> =
+    LazyLock::new(|| regex::bytes::Regex::new(PROMPT).expect("valid"));
+
+/// Parity's own lines: those of sudo, su, ssh and the shell on the target
+/// differ between OSes.
+static OWN_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"^(parity: |\[[^]]+\] parity [a-z]+: |[^ ]+: collect mode running)")
+        .expect("valid")
+});
+
+/// What the sensitive files of the scenario hold (`scenario.sh`): sensitive
+/// by the built-in list, or by the options of the tests that keep it.
+const SECRET: &str = "SECRET";
+
+impl Vms {
+    /// Parity with the arguments of a command line, split at whitespace: no
+    /// argument of the tests has a space.
+    pub(crate) fn parity(&self, command_line: &str) -> Run<'_> {
+        let mut args = command_line.split_whitespace();
+        let mut command = Command::new(&self.bin);
+        command
+            .arg(args.next().expect("a subcommand"))
+            .arg("--ssh-config")
+            .arg(self.ssh_config())
+            .args(args);
+        // Checks of colours set them themselves.
+        command.env("NO_COLOR", "1");
+        Run {
+            vms: self,
+            command,
+            passwords: Vec::new(),
+            interrupt: None,
+            timeout: Duration::from_secs(600),
+        }
+    }
+}
+
+pub(crate) struct Run<'a> {
+    vms: &'a Vms,
+    command: Command,
+    passwords: Vec<String>,
+    interrupt: Option<&'a AtomicBool>,
+    timeout: Duration,
+}
+
+pub(crate) struct Outcome {
+    pub(crate) code: i32,
+    /// On a terminal, stdout and stderr together; otherwise stdout.
+    pub(crate) text: String,
+    version: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct TimedOut;
+
+impl Run<'_> {
+    /// Typed at the next password prompt; the last one is repeated.
+    pub(crate) fn password(mut self, password: &str) -> Self {
+        self.passwords.push(password.to_owned());
+        self
+    }
+
+    pub(crate) fn env(mut self, name: &str, value: &str) -> Self {
+        self.command.env(name, value);
+        self
+    }
+
+    /// Types Ctrl-C once FLAG is set and every password has been typed, so
+    /// the test decides when it comes, not a delay.
+    pub(crate) fn interrupt_when<'b>(self, flag: &'b AtomicBool, timeout: Duration) -> Run<'b>
+    where
+        Self: 'b,
+    {
+        Run {
+            interrupt: Some(flag),
+            timeout,
+            ..self
+        }
+    }
+
+    /// On a terminal, as a person would run it: the password goes to the
+    /// terminal, never to Parity.
+    pub(crate) fn run(self) -> Result<Outcome, Failed> {
+        self.run_until_timeout()?
+            .map_err(|TimedOut| format!("not finished after {:?}", self.timeout).into())
+    }
+
+    pub(crate) fn run_until_timeout(&self) -> Result<Result<Outcome, TimedOut>, Failed> {
+        let mut command = Command::new(self.command.get_program());
+        command.args(self.command.get_args());
+        for (name, value) in self.command.get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let mut session = expectrl::Session::spawn(command)?;
+        let deadline = Instant::now() + self.timeout;
+        let mut out = Vec::new();
+        let mut asked = 0;
+        let mut interrupted = false;
+        loop {
+            let found = session.check(Any::boxed(vec![Box::new(Regex(PROMPT)), Box::new(Eof)]))?;
+            let matched: Vec<u8> = found.matches().flatten().copied().collect();
+            out.extend_from_slice(found.before());
+            out.extend_from_slice(&matched);
+            if matched.is_empty() {
+                if Instant::now() > deadline {
+                    session.get_process_mut().kill(Signal::SIGKILL)?;
+                    return Ok(Err(TimedOut));
+                }
+                let all_typed = asked >= self.passwords.len();
+                if !interrupted
+                    && all_typed
+                    && self.interrupt.is_some_and(|f| f.load(Ordering::SeqCst))
+                {
+                    // Ctrl-C on the terminal: SIGINT to the foreground process group.
+                    session.send(ControlCode::EndOfText)?;
+                    interrupted = true;
+                }
+                sleep(Duration::from_millis(50));
+                continue;
+            }
+            if !PROMPT_BYTES.is_match(&matched) {
+                break;
+            }
+            let password = self
+                .passwords
+                .get(asked)
+                .or(self.passwords.last())
+                .map_or("", String::as_str);
+            asked += 1;
+            // sudo flushes the terminal's input after its prompt.
+            sleep(Duration::from_millis(200));
+            session.send_line(password)?;
+        }
+        let code = match session.get_process().wait()? {
+            WaitStatus::Exited(_, code) => code,
+            WaitStatus::Signaled(_, signal, _) => 128 + signal as i32,
+            status => return Err(format!("unexpected status {status:?}").into()),
+        };
+        let text = String::from_utf8_lossy(&out).replace("\r\n", "\n");
+        Outcome::new(code, text, &self.vms.version).map(Ok)
+    }
+
+    /// Without a terminal, so only for commands that ask for no password.
+    pub(crate) fn piped(mut self) -> Result<Outcome, Failed> {
+        let out = self.command.output()?;
+        Outcome::new(
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            &self.vms.version,
+        )
+    }
+}
+
+impl Outcome {
+    /// No report may show the content of a sensitive file.
+    fn new(code: i32, text: String, version: &str) -> Result<Self, Failed> {
+        if text.contains(SECRET) {
+            return Err(format!("sensitive content in the output:\n{text}").into());
+        }
+        Ok(Self {
+            code,
+            text,
+            version: version.to_owned(),
+        })
+    }
+
+    pub(crate) fn exit(&self, want: i32) -> Result<&Self, Failed> {
+        if self.code == want {
+            Ok(self)
+        } else {
+            Err(format!("exit {} (want {want}), output:\n{}", self.code, self.text).into())
+        }
+    }
+
+    /// Parity's own lines are EXPECTED, with its version as VERSION.
+    /// `SNAPSHOTS=overwrite` writes them into the test instead.
+    pub(crate) fn own_lines(&self, expected: impl IntoData) -> Result<&Self, Failed> {
+        let mut own = String::new();
+        let text = self
+            .text
+            .replace(&format!("parity {}", self.version), "parity VERSION");
+        for line in text.lines().filter(|line| OWN_LINE.is_match(line)) {
+            own.push_str(line);
+            own.push('\n');
+        }
+        self.matches(own, expected)
+    }
+
+    /// The whole output is EXPECTED, with a single newline at its end.
+    /// `SNAPSHOTS=overwrite` writes it there instead.
+    pub(crate) fn is(&self, expected: impl IntoData) -> Result<&Self, Failed> {
+        let text = format!("{}\n", self.text.trim_end_matches('\n'));
+        self.matches(text, expected)
+    }
+
+    pub(crate) fn line(&self, line: &str) -> Result<&Self, Failed> {
+        self.any_line(&format!("line {line:?}"), |l| l == line)
+    }
+
+    pub(crate) fn line_starting(&self, start: &str) -> Result<&Self, Failed> {
+        self.any_line(&format!("line starting with {start:?}"), |l| {
+            l.starts_with(start)
+        })
+    }
+
+    pub(crate) fn line_matching(&self, pattern: &str) -> Result<&Self, Failed> {
+        let re = regex::Regex::new(pattern)?;
+        self.any_line(&format!("line matching {pattern:?}"), |l| re.is_match(l))
+    }
+
+    fn any_line(&self, what: &str, test: impl Fn(&str) -> bool) -> Result<&Self, Failed> {
+        if self.text.lines().any(test) {
+            Ok(self)
+        } else {
+            Err(format!("no {what} in:\n{}", self.text.escape_debug()).into())
+        }
+    }
+
+    fn matches(&self, actual: String, expected: impl IntoData) -> Result<&Self, Failed> {
+        let expected: Data = expected.into_data().raw();
+        snapbox::Assert::new()
+            .action_env(snapbox::assert::DEFAULT_ACTION_ENV)
+            .try_eq(None, actual.into_data(), expected)
+            .map_err(|e| Failed::from(e.to_string()))?;
+        Ok(self)
+    }
+}

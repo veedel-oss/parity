@@ -1,0 +1,48 @@
+//! The e2e tests on two VMs (README.md next to Cargo.toml):
+//! `PARITY_E2E_OS=debian-12 cargo test --manifest-path tests/e2e/Cargo.toml`.
+//! Filters and `--list` work as for any cargo test.
+
+mod colours;
+mod escalation;
+mod parity;
+mod vms;
+
+use std::sync::{Arc, OnceLock};
+
+use libtest_mimic::{Arguments, Failed, Trial};
+use vms::Vms;
+
+pub(crate) type Test = fn(&Vms) -> Result<(), Failed>;
+
+fn main() {
+    let mut args = Arguments::from_args();
+    // The tests change the VMs, so one at a time.
+    args.test_threads = Some(1);
+    let os = std::env::var("PARITY_E2E_OS").unwrap_or_default();
+
+    // Booted by the first test that runs, so --list or a filter that matches
+    // nothing boots no VM.
+    let vms: Arc<OnceLock<Result<Vms, String>>> = Arc::default();
+    let trials = [
+        ("escalation", escalation::TESTS),
+        ("colours", colours::TESTS),
+    ]
+    .into_iter()
+    .flat_map(|(module, tests)| tests.iter().map(move |(name, test)| (module, *name, *test)))
+    .map(|(module, name, test)| {
+        let vms = Arc::clone(&vms);
+        let os = os.clone();
+        Trial::test(format!("{module}::{name}"), move || {
+            match vms.get_or_init(|| Vms::boot(&os)) {
+                Ok(vms) => test(vms),
+                Err(e) => Err(format!("VMs did not come up: {e}").into()),
+            }
+        })
+    })
+    .collect();
+
+    let conclusion = libtest_mimic::run(&args, trials);
+    // exit() skips destructors: remove the containers first.
+    drop(vms);
+    conclusion.exit();
+}
