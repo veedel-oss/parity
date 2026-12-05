@@ -24,6 +24,12 @@ fn main() {
     // The tests change the VMs, so one at a time.
     args.test_threads = Some(1);
     let os = std::env::var("PARITY_E2E_OS").unwrap_or_default();
+    if !args.list
+        && let Err(e) = vms::image_url(&os)
+    {
+        eprintln!("error: {e}");
+        std::process::exit(2);
+    }
 
     // Booted by the first test that runs, so --list or a filter that matches
     // nothing boots no VM.

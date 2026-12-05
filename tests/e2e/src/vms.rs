@@ -359,20 +359,20 @@ chpasswd:
         .map_err(|e| format!("starting {vm}: {e}"))
 }
 
-fn image_url(os: &str) -> Result<String, String> {
-    let (release, codename) = match os {
-        "debian-10" => (10, "buster"),
-        "debian-11" => (11, "bullseye"),
-        "debian-12" => (12, "bookworm"),
-        "debian-13" => (13, "trixie"),
-        _ => {
-            return Err(format!(
-                "set PARITY_E2E_OS to one of debian-10 to debian-13, not '{os}'"
-            ));
+pub(crate) fn image_url(os: &str) -> Result<String, String> {
+    let images = include_str!("../images.txt");
+    let mut known = Vec::new();
+    for line in images.lines().filter(|line| !line.starts_with('#')) {
+        if let Some((name, url)) = line.split_once(' ') {
+            if name == os {
+                return Ok(url.to_owned());
+            }
+            known.push(name);
         }
-    };
-    Ok(format!(
-        "https://cloud.debian.org/images/cloud/{codename}/latest/debian-{release}-genericcloud-amd64.qcow2"
+    }
+    Err(format!(
+        "set PARITY_E2E_OS to one of {}, not '{os}'",
+        known.join(", ")
     ))
 }
 
