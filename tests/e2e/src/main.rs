@@ -3,9 +3,12 @@
 //! Filters and `--list` work as for any cargo test.
 
 mod colours;
+mod commands;
 mod escalation;
+mod fresh;
 mod parity;
 mod vms;
+mod workspace;
 
 use std::sync::{Arc, OnceLock};
 
@@ -24,8 +27,11 @@ fn main() {
     // nothing boots no VM.
     let vms: Arc<OnceLock<Result<Vms, String>>> = Arc::default();
     let trials = [
+        ("workspace", workspace::TESTS),
         ("escalation", escalation::TESTS),
+        ("commands", commands::TESTS),
         ("colours", colours::TESTS),
+        ("fresh", fresh::TESTS),
     ]
     .into_iter()
     .flat_map(|(module, tests)| tests.iter().map(move |(name, test)| (module, *name, *test)))

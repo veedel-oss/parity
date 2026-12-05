@@ -1,0 +1,51 @@
+//! The workspace tests, run as root on each VM: what only a real system can
+//! show to them.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use libtest_mimic::Failed;
+use serde_json::Value;
+
+use crate::Test;
+use crate::vms::{NAMES, TARGET, Vms, run};
+
+pub(crate) const TESTS: &[(&str, Test)] = &[("as_root", as_root)];
+
+fn as_root(vms: &Vms) -> Result<(), Failed> {
+    let tests = test_executables(vms)?;
+    for vm in NAMES {
+        vms.ssh(vm, "rm -rf /tmp/parity-tests && mkdir /tmp/parity-tests")?;
+        vms.copy(vm, &tests, "/tmp/parity-tests/")?;
+        vms.root(
+            vm,
+            r#"cd /tmp || exit 1
+            for t in /tmp/parity-tests/*; do
+                "$t" -q --test-threads=1 >/tmp/parity-tests.log 2>&1 || {
+                    tail -40 /tmp/parity-tests.log >&2
+                    exit 1
+                }
+            done"#,
+        )
+        .map_err(|e| format!("on {vm}: {}", e.message().unwrap_or_default()))?;
+    }
+    Ok(())
+}
+
+fn test_executables(vms: &Vms) -> Result<Vec<PathBuf>, Failed> {
+    let messages = run(Command::new("cargo")
+        .args(["test", "--workspace", "--locked", "--target", TARGET])
+        .args(["--no-run", "--message-format=json"])
+        .current_dir(&vms.root))?;
+    let mut executables = Vec::new();
+    for line in messages.lines() {
+        let message: Value = serde_json::from_str(line)?;
+        if message["reason"] == "compiler-artifact"
+            && message["profile"]["test"] == true
+            && let Some(executable) = message["executable"].as_str()
+        {
+            executables.push(PathBuf::from(executable));
+        }
+    }
+    Ok(executables)
+}
