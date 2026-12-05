@@ -1,5 +1,6 @@
-# The checks and builds of CI (.github/workflows/ci.yml) with the same
-# commands; change both together. `make help` lists the targets.
+# The checks and builds of CI (.github/workflows/ci.yml, and e2e.yml for
+# tests/e2e) with the same commands; change both together. `make help` lists
+# the targets.
 
 SHELL := bash
 .SHELLFLAGS := -euo pipefail -c
@@ -112,6 +113,8 @@ e2e: ## Run the e2e tests on VMs with OS (make e2e OS=debian-10)
 deny: ## Check the dependencies for advisories, licenses, duplicates and sources
 	$(call install,cargo-deny)
 	$(call tool,cargo-deny) --locked check
+	$(call tool,cargo-deny) --manifest-path tests/e2e/Cargo.toml --config tests/e2e/deny.toml \
+		--locked check advisories sources
 
 # With the current nightly, as fuzz.
 mutants: ## Run mutation testing over the workspace (make mutants JOBS=8)

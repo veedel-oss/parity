@@ -1,0 +1,17 @@
+# cargo-deny for the e2e tests, advisories and sources only: they are never
+# shipped (docs/maintaining.md, Dependencies).
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+unmaintained = "all"
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar, through testcontainers; no maintained release" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils, through nix 0.26 of expectrl; no maintained release" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

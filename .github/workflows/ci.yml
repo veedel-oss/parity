@@ -45,15 +45,12 @@ jobs:
         # The version, components and targets from rust-toolchain.toml.
         run: rustup toolchain install
       - name: cargo fmt
-        # fuzz/ and tests/e2e are workspaces of their own.
+        # fuzz/ is a workspace of its own; e2e.yml checks tests/e2e.
         run: |
           cargo fmt --all --check
           cargo fmt --manifest-path fuzz/Cargo.toml --check
-          cargo fmt --manifest-path tests/e2e/Cargo.toml --check
       - name: cargo clippy
-        run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy --manifest-path tests/e2e/Cargo.toml --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: check crate boundaries
         run: |
           for pair in "parity-collect parity-analyze" "parity-analyze parity-collect"; do
@@ -91,6 +88,7 @@ jobs:
           fi
           echo "$PWD/$root/bin" >> "$GITHUB_PATH"
       - name: cargo deny
+        # e2e.yml checks tests/e2e.
         run: cargo-deny --locked check
       - name: cargo build
         run: cargo build --workspace --all-targets --locked

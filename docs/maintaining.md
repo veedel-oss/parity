@@ -91,6 +91,8 @@ The cargo tools that `make` runs, cargo-deny, cargo-fuzz and cargo-mutants, are 
 
 `make deny` runs [cargo-deny](https://embarkstudios.github.io/cargo-deny/) with `deny.toml`, in CI on every push and pull request. It fails on a RustSec advisory, including unmaintained crates, on a yanked release, on a license not compatible with AGPL-3.0-or-later, on two versions of one crate, and on a crate from anywhere but crates.io. It checks the dependencies of the musl target and of the build machine. A new advisory can make CI fail without a change in the repository.
 
+The e2e tests in `tests/e2e` are never shipped, so `make deny` checks their dependencies only for advisories and sources, with `tests/e2e/deny.toml`; in CI `e2e.yml` does. It ignores an unmaintained crate only when no maintained release exists, with the reason.
+
 ## Mutation testing
 
 `make mutants` runs [cargo-mutants](https://mutants.rs) over the workspace. It changes the code in small ways, one change at a time, and runs all tests for each. A change that no test notices, a missed mutant, is a gap in the tests. It builds and tests with the current nightly, as fuzzing does: `RUSTUP_TOOLCHAIN=nightly` selects it over `rust-toolchain.toml`. The settings are in `.cargo/mutants.toml`, the report goes to `target/mutants.out`.
