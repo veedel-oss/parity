@@ -48,9 +48,10 @@ jobs:
             --locked check advisories sources
 
   # The binary, the workspace tests and the e2e tests, for every OS the same
-  # (tests/e2e/README.md, How they run).
+  # (tests/e2e/README.md, How they run); only from code that passed lint.
   build:
     name: e2e build
+    needs: lint
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
