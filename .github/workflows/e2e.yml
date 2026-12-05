@@ -13,6 +13,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_BUILD_WARNINGS: deny
+  # Keeps the cached target folders small; nothing is built twice in a job.
+  CARGO_INCREMENTAL: 0
 
 jobs:
   lint:
@@ -23,6 +25,15 @@ jobs:
       - name: Install Rust
         # The version and components from rust-toolchain.toml.
         run: rustup toolchain install
+      # Saved once per Cargo.lock and toolchain; the code of the e2e tests is
+      # checked again each time.
+      - name: Cache crates and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            tests/e2e/target
+          key: e2e-lint-${{ hashFiles('tests/e2e/Cargo.lock', 'rust-toolchain.toml') }}
       - name: cargo fmt
         run: cargo fmt --manifest-path tests/e2e/Cargo.toml --check
       - name: cargo clippy
@@ -58,6 +69,16 @@ jobs:
       - name: Install Rust
         # The version and targets from rust-toolchain.toml.
         run: rustup toolchain install
+      # Saved once per Cargo.lock and toolchain; the code of the repository is
+      # built again each time.
+      - name: Cache crates and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            tests/e2e/target
+          key: e2e-build-${{ hashFiles('Cargo.lock', 'tests/e2e/Cargo.lock', 'rust-toolchain.toml') }}
       - name: cargo build
         run: |
           cargo build --release --locked --target x86_64-unknown-linux-musl
