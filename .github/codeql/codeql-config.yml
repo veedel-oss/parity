@@ -1,0 +1,9 @@
+# The configuration of .github/workflows/codeql.yml.
+queries:
+  - uses: security-extended
+
+# The e2e tests are never shipped. They type the fixed passwords of their
+# throwaway VMs and run curl and ssh with paths from the environment, which
+# CodeQL reports as hard-coded credentials and injections.
+paths-ignore:
+  - tests/e2e

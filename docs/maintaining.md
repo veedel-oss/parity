@@ -93,6 +93,10 @@ The cargo tools that `make` runs, cargo-deny, cargo-fuzz and cargo-mutants, are 
 
 The e2e tests in `tests/e2e` are never shipped, so `make deny` checks their dependencies only for advisories and sources, with `tests/e2e/deny.toml`; in CI `e2e.yml` does. It ignores an unmaintained crate only when no maintained release exists, with the reason.
 
+## Code scanning
+
+`.github/workflows/codeql.yml` runs CodeQL on the Rust code and the workflows with the `security-extended` queries, on every push to `main`, every pull request and once a week. `.github/codeql/codeql-config.yml` leaves out `tests/e2e`: the e2e tests are never shipped, and the fixed passwords of their VMs and the paths they pass to curl and ssh are no findings. CodeQL's default setup on GitHub is off, since it cannot leave out a path.
+
 ## Mutation testing
 
 `make mutants` runs [cargo-mutants](https://mutants.rs) over the workspace. It changes the code in small ways, one change at a time, and runs all tests for each. A change that no test notices, a missed mutant, is a gap in the tests. It builds and tests with the current nightly, as fuzzing does: `RUSTUP_TOOLCHAIN=nightly` selects it over `rust-toolchain.toml`. The settings are in `.cargo/mutants.toml`, the report goes to `target/mutants.out`.
