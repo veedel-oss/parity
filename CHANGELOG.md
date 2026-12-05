@@ -8,6 +8,7 @@ First release.
 - Reports list each difference with its full path and the changes below it, or come as JSON with `--format json`. Exit codes: 0 identical, 1 different, 2 error.
 - Packages are read from the dpkg database including pending journal entries (`/var/lib/dpkg/updates`), as `dpkg-query` sees them; version, architecture and the full status (for example a package on hold) are compared.
 - `parity packages <target>` lists installed Debian packages with their status as `dpkg -l` abbreviates it, `parity ping <target>` checks that collect mode starts.
+- Colours on a terminal, as in `git diff`, for the report, the package list and error messages. `--color always|never` overrides the detection, and `NO_COLOR` turns them off.
 - `parity completion bash|fish|zsh` prints the shell completion script, for example for `source <(parity completion bash)` in `~/.bashrc`.
 - Privilege escalation on the targets with sudo (default), su or none (`--become`). The password is typed on your terminal and goes to sudo or su directly; Parity never sees it.
 - Read-only on the targets: no files written, access times unchanged, symlinks never followed, pseudo file systems never read.

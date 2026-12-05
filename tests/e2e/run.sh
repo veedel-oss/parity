@@ -19,6 +19,9 @@ target=x86_64-unknown-linux-musl
 cache=${XDG_CACHE_HOME:-${HOME}/.cache}/parity-vm
 # Also their ssh host names.
 vms=(vm1 vm2)
+# The checks on a terminal match lines without colours; those of colours set
+# it themselves.
+export NO_COLOR=1
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -433,6 +436,35 @@ vroot vm1 'rm -r /opt/open'
 check_outputs "${here}/expected/commands.txt"
 
 check_no_processes_left
+
+# ---------------------------------------------------------------------------
+# Colours
+# ---------------------------------------------------------------------------
+
+# On a terminal with --color auto, unless NO_COLOR is set or TERM is dumb
+# (docs/architecture.md, Colours).
+NO_COLOR='' TERM=xterm check "colours on a terminal" 0 $'^\e\\[1;32mResult: identical\e\\[0m$' \
+    --password testerpw -- compare --check packages vm1 vm1
+NO_COLOR='' TERM=xterm check "error in colour on a terminal" 2 $'^\e\\[1;31mparity:\e\\[0m parity not found' \
+    -- ping --parity-path /opt/none/parity vm1
+NO_COLOR=1 TERM=xterm check "no colours with NO_COLOR" 2 '^parity: parity not found' \
+    -- ping --parity-path /opt/none/parity vm1
+NO_COLOR='' TERM=dumb check "no colours on a dumb terminal" 2 '^parity: parity not found' \
+    -- ping --parity-path /opt/none/parity vm1
+NO_COLOR='' TERM=xterm check "no colours with --color never" 0 '^Result: identical$' \
+    --password testerpw -- compare --color never --check packages vm1 vm1
+# Into a pipe only with --color always.
+piped=$("${bin}" compare --ssh-config "${work}/ssh_config" --color always \
+    --become none --check packages root@vm1 root@vm1) || true
+piped+=$'\n'$("${bin}" packages --ssh-config "${work}/ssh_config" --color always \
+    --become none root@vm1) || true
+if grep -q $'^\e\\[1;32mResult: identical\e\\[0m$' <<<"${piped}" &&
+    grep -q $'^  \e\\[1mSTATUS\e\\[0m' <<<"${piped}"; then
+    ok "colours into a pipe with --color always"
+else
+    fail "colours into a pipe with --color always"
+    head -40 <<<"${piped}" | cat -v | indent
+fi
 
 # ---------------------------------------------------------------------------
 # Two fresh installs

@@ -11,6 +11,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use parity_proto::SensitivePolicy;
 
 pub mod client;
+pub mod color;
 mod default;
 pub mod error;
 pub mod files;
@@ -19,6 +20,7 @@ pub mod report;
 pub mod ssh;
 
 use client::Client;
+use color::{Colors, Style, When};
 use error::{Error, Result};
 use files::FileOptions;
 use report::{EXIT_ERROR, FilesystemReport, Report};
@@ -49,6 +51,9 @@ enum Cmd {
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         format: Format,
+        /// When to colour the list and the error messages
+        #[arg(long, value_enum, value_name = "WHEN", default_value = "auto")]
+        color: When,
         /// ssh destination: host, user@host or ssh://[user@]host[:port]
         target: String,
     },
@@ -164,6 +169,9 @@ struct CompareArgs {
     /// Output format
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
+    /// When to colour the report and the error messages
+    #[arg(long, value_enum, value_name = "WHEN", default_value = "auto")]
+    color: When,
     /// First target, an ssh destination: host, user@host or ssh://[user@]host[:port]
     target_a: String,
     /// Second target, an ssh destination
@@ -199,6 +207,22 @@ impl ConnArgs {
     }
 }
 
+impl Cmd {
+    // Only compare and packages have --color; the errors of the others are
+    // coloured as with --color auto.
+    fn color(&self) -> When {
+        match self {
+            Cmd::Compare(a) => a.color,
+            Cmd::Packages { color, .. } => *color,
+            Cmd::Ping { .. } | Cmd::Completion { .. } => When::Auto,
+        }
+    }
+}
+
+fn error_line(e: &Error, c: Colors) -> String {
+    format!("{} {e}", c.paint(Style::BoldRed, "parity:"))
+}
+
 // See docs/architecture.md, Command line.
 fn completion(shell: Shell) -> Vec<u8> {
     let generator = match shell {
@@ -223,10 +247,11 @@ pub fn main(args: Vec<OsString>) -> i32 {
             return if e.use_stderr() { EXIT_ERROR } else { 0 };
         }
     };
+    let color = cli.cmd.color();
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("parity: {e}");
+            eprintln!("{}", error_line(&e, color::of(color, &std::io::stderr())));
             EXIT_ERROR
         }
     }
@@ -249,6 +274,7 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Packages {
             conn,
             format,
+            color,
             target,
         } => {
             let mut c = Connection::open(&target, &conn.options())?;
@@ -261,7 +287,10 @@ fn run(cli: Cli) -> Result<i32> {
                 )));
             };
             match format {
-                Format::Text => print!("{}", report::packages_text(&list)),
+                Format::Text => print!(
+                    "{}",
+                    report::packages_text(&list, color::of(color, &std::io::stdout()))
+                ),
                 Format::Json => println!(
                     "{}",
                     serde_json::to_string_pretty(&list).expect("serialises")
@@ -360,7 +389,7 @@ fn compare(a: &CompareArgs) -> Result<i32> {
 
     let report = Report::new(targets, packages, filesystem, notes);
     match a.format {
-        Format::Text => print!("{}", report.text()),
+        Format::Text => print!("{}", report.text(color::of(a.color, &std::io::stdout()))),
         Format::Json => print!("{}", report.json()),
     }
     Ok(report.exit_code())
@@ -497,9 +526,35 @@ mod tests {
             }
         }
         // --become, --parity-path, --ssh-config and --ssh-option on three
-        // commands, --format on two and 8 options of compare only, for each
-        // of the three shells.
-        assert_eq!(checked, 3 * (4 * 3 + 2 + 8));
+        // commands, --format and --color on two and 8 options of compare
+        // only, for each of the three shells.
+        assert_eq!(checked, 3 * (4 * 3 + 2 * 2 + 8));
+    }
+
+    #[test]
+    fn color_option() {
+        let color = |args: &[&str]| parse(args).unwrap().cmd.color();
+        assert_eq!(color(&["compare", "a", "b"]), When::Auto);
+        assert_eq!(
+            color(&["compare", "--color", "never", "a", "b"]),
+            When::Never
+        );
+        assert_eq!(color(&["packages", "--color", "always", "a"]), When::Always);
+        assert_eq!(color(&["packages", "a"]), When::Auto);
+        assert_eq!(color(&["ping", "a"]), When::Auto);
+        assert_eq!(color(&["completion", "bash"]), When::Auto);
+        assert!(parse(&["compare", "--color", "sometimes", "a", "b"]).is_err());
+        assert!(parse(&["ping", "--color", "never", "a"]).is_err());
+    }
+
+    #[test]
+    fn error_lines() {
+        let e = Error("no route".into());
+        assert_eq!(error_line(&e, Colors(false)), "parity: no route");
+        assert_eq!(
+            error_line(&e, Colors(true)),
+            "\x1b[1;31mparity:\x1b[0m no route"
+        );
     }
 
     #[test]

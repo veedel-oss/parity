@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+use crate::color::{Colors, Style};
 use crate::files::{Content, FileReport, Presence};
 use crate::packages::{Package, PackageDiff};
 
@@ -73,28 +74,29 @@ impl Report {
         serde_json::to_string_pretty(self).expect("report serialises") + "\n"
     }
 
-    pub fn text(&self) -> String {
+    pub fn text(&self, colors: Colors) -> String {
         let [a, b] = &self.targets;
         let mut o = String::new();
-        let _ = writeln!(o, "Comparing {a} (a) with {b} (b)");
+        let heading = format!("Comparing {a} (a) with {b} (b)");
+        let _ = writeln!(o, "{}", colors.paint(Style::Bold, &heading));
         for n in &self.notes {
             let _ = writeln!(o, "Note: {n}");
         }
         if let Some(p) = &self.packages {
-            text_packages(&mut o, p, a, b);
+            text_packages(&mut o, colors, p, a, b);
         }
         if let Some(f) = &self.filesystem {
-            text_files(&mut o, &f.filesystem_root, &f.files, a, b);
+            text_files(&mut o, colors, &f.filesystem_root, &f.files, a, b);
         }
-        let _ = writeln!(
-            o,
-            "\nResult: {}",
-            match self.result {
-                "identical" => "identical",
-                "different" => "differences found",
-                _ => "comparison incomplete, see the errors above",
-            }
-        );
+        let (style, result) = match self.result {
+            "identical" => (Style::BoldGreen, "identical"),
+            "different" => (Style::BoldYellow, "differences found"),
+            _ => (
+                Style::BoldRed,
+                "comparison incomplete, see the errors above",
+            ),
+        };
+        let _ = writeln!(o, "\n{}", colors.paint(style, &format!("Result: {result}")));
         o
     }
 }
@@ -103,98 +105,121 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn table(o: &mut String, rows: &[Vec<String>]) {
+// Cells are padded outside their colour, so the columns line up as without.
+fn table(o: &mut String, colors: Colors, rows: &[Vec<(String, Style)>]) {
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths: Vec<usize> = (0..cols)
-        .map(|c| {
+        .map(|i| {
             rows.iter()
-                .filter_map(|r| r.get(c))
-                .map(|s| s.chars().count())
+                .filter_map(|r| r.get(i))
+                .map(|(s, _)| s.chars().count())
                 .max()
                 .unwrap_or(0)
         })
         .collect();
     for r in rows {
         let mut line = String::from("  ");
-        for (cell, w) in r.iter().zip(&widths) {
-            let _ = write!(line, "{cell:<w$}  ");
+        for ((cell, style), w) in r.iter().zip(&widths) {
+            let pad = w - cell.chars().count();
+            let _ = write!(line, "{}{:pad$}  ", colors.paint(*style, cell), "");
         }
         let _ = writeln!(o, "{}", line.trim_end());
     }
 }
 
-fn text_packages(out: &mut String, p: &PackageDiff, a: &str, b: &str) {
+fn header(names: &[&str]) -> Vec<(String, Style)> {
+    names.iter().map(|n| ((*n).into(), Style::Bold)).collect()
+}
+
+fn text_packages(out: &mut String, colors: Colors, p: &PackageDiff, a: &str, b: &str) {
     let count = p.only_a.len() + p.only_b.len() + p.changed.len();
-    let _ = writeln!(
-        out,
-        "\nPackages: {}",
+    let heading = format!(
+        "Packages: {}",
         if count == 0 {
             "identical".into()
         } else {
             plural(count, "difference", "differences")
         }
     );
+    let _ = writeln!(out, "\n{}", colors.paint(Style::Bold, &heading));
     if count == 0 {
         return;
     }
-    let mut rows = vec![vec![
-        "PACKAGE".into(),
-        "ARCH".into(),
-        format!("{a} (a)"),
-        format!("{b} (b)"),
-    ]];
+    let mut rows = vec![header(&[
+        "PACKAGE",
+        "ARCH",
+        &format!("{a} (a)"),
+        &format!("{b} (b)"),
+    ])];
     let show = |version: &str, status: &crate::packages::Status| match status.note() {
         None => version.to_string(),
         Some(count) => format!("{version} ({count})"),
     };
-    for x in &p.only_a {
+    let only = |x: &Package, on_a: bool| {
+        let (version, none) = (show(&x.version, &x.status), "-".to_string());
+        let (va, vb, style) = if on_a {
+            (version, none, Style::Red)
+        } else {
+            (none, version, Style::Green)
+        };
+        vec![
+            (x.name.clone(), style),
+            (x.arch.clone(), style),
+            (va, style),
+            (vb, style),
+        ]
+    };
+    rows.extend(p.only_a.iter().map(|x| only(x, true)));
+    rows.extend(p.only_b.iter().map(|x| only(x, false)));
+    for x in &p.changed {
         rows.push(vec![
-            x.name.clone(),
-            x.arch.clone(),
-            show(&x.version, &x.status),
-            "-".into(),
-        ]);
-    }
-    for x in &p.only_b {
-        rows.push(vec![
-            x.name.clone(),
-            x.arch.clone(),
-            "-".into(),
-            show(&x.version, &x.status),
-        ]);
-    }
-    for c in &p.changed {
-        rows.push(vec![
-            c.name.clone(),
-            c.arch.clone(),
-            show(&c.a.version, &c.a.status),
-            show(&c.b.version, &c.b.status),
+            (x.name.clone(), Style::Plain),
+            (x.arch.clone(), Style::Plain),
+            (show(&x.a.version, &x.a.status), Style::Red),
+            (show(&x.b.version, &x.b.status), Style::Green),
         ]);
     }
     rows[1..].sort();
-    table(out, &rows);
+    table(out, colors, &rows);
 }
 
-fn text_files(out: &mut String, below: &str, f: &FileReport, a: &str, b: &str) {
+// The header lines up to the first hunk bold, then as git colours them.
+fn diff_style(line: &str, in_hunk: bool) -> Style {
+    match line.as_bytes().first() {
+        _ if !in_hunk => Style::Bold,
+        Some(b'@') => Style::Cyan,
+        Some(b'-') => Style::Red,
+        Some(b'+') => Style::Green,
+        _ => Style::Plain,
+    }
+}
+
+fn text_files(out: &mut String, colors: Colors, below: &str, f: &FileReport, a: &str, b: &str) {
     let count = f.count();
-    let _ = writeln!(
-        out,
-        "\nFiles below {below}: {}",
+    let heading = format!(
+        "Files below {below}: {}",
         if count == 0 {
             "identical".into()
         } else {
             plural(count, "difference", "differences")
         }
     );
+    let _ = writeln!(out, "\n{}", colors.paint(Style::Bold, &heading));
     if count > 0 {
-        let _ = writeln!(out, "(- only on {a}, + only on {b}, ~ changed)");
+        let _ = writeln!(
+            out,
+            "({}, {}, {})",
+            colors.paint(Style::Red, &format!("- only on {a}")),
+            colors.paint(Style::Green, &format!("+ only on {b}")),
+            colors.paint(Style::Yellow, "~ changed")
+        );
     }
     for d in &f.differences {
         out.push('\n');
-        let marker = match d.presence {
-            Presence::OnlyA => '-',
-            Presence::OnlyB => '+',
-            Presence::Both => '~',
+        let (marker, style) = match d.presence {
+            Presence::OnlyA => ('-', Style::Red),
+            Presence::OnlyB => ('+', Style::Green),
+            Presence::Both => ('~', Style::Yellow),
         };
         let below = |n: Option<u64>, one, many| {
             n.map_or_default(|k| {
@@ -204,15 +229,24 @@ fn text_files(out: &mut String, below: &str, f: &FileReport, a: &str, b: &str) {
         };
         let below = below(d.entries_below, "entry", "entries")
             + &below(d.differences_below, "difference", "differences");
-        let _ = writeln!(out, "{marker} {} ({}{below})", d.path, d.kind);
-        for c in &d.changes {
-            let _ = writeln!(out, "    {}: {} -> {}", c.field, c.a, c.b);
+        let entry = format!("{marker} {} ({}{below})", d.path, d.kind);
+        let _ = writeln!(out, "{}", colors.paint(style, &entry));
+        for x in &d.changes {
+            let _ = writeln!(
+                out,
+                "    {}: {} -> {}",
+                x.field,
+                colors.paint(Style::Red, &x.a),
+                colors.paint(Style::Green, &x.b)
+            );
         }
         match &d.content {
             Some(Content::Diff { diff }) => {
+                let mut in_hunk = false;
                 // Not `lines`, which would drop the `\r` of CRLF lines.
                 for l in diff.split_terminator('\n') {
-                    let _ = writeln!(out, "    {l}");
+                    in_hunk |= l.starts_with("@@");
+                    let _ = writeln!(out, "    {}", colors.paint(diff_style(l, in_hunk), l));
                 }
             }
             Some(Content::Binary) => {
@@ -231,16 +265,23 @@ fn text_files(out: &mut String, below: &str, f: &FileReport, a: &str, b: &str) {
         }
     }
     if !f.skipped.is_empty() {
-        let _ = writeln!(out, "\nSkipped on purpose ({}):", f.skipped.len());
+        let heading = format!("Skipped on purpose ({}):", f.skipped.len());
+        let _ = writeln!(out, "\n{}", colors.paint(Style::Bold, &heading));
         for s in &f.skipped {
             let _ = writeln!(out, "  {}: {}", s.path, s.reason);
         }
     }
     if !f.excludes.is_empty() {
-        let _ = writeln!(out, "\nExcluded: {}", f.excludes.join(", "));
+        let _ = writeln!(
+            out,
+            "\n{} {}",
+            colors.paint(Style::Bold, "Excluded:"),
+            f.excludes.join(", ")
+        );
     }
     if !f.errors.is_empty() {
-        let _ = writeln!(out, "\nErrors ({}):", f.errors.len());
+        let heading = format!("Errors ({}):", f.errors.len());
+        let _ = writeln!(out, "\n{}", colors.paint(Style::BoldRed, &heading));
         for e in &f.errors {
             let _ = writeln!(out, "  [{}] {}: {}", e.target, e.path, e.message);
         }
@@ -249,23 +290,21 @@ fn text_files(out: &mut String, below: &str, f: &FileReport, a: &str, b: &str) {
 
 // Package list of one target, with the status abbreviated as `dpkg -l`
 // shows it.
-pub fn packages_text(list: &[Package]) -> String {
-    let mut rows = vec![vec![
-        "STATUS".into(),
-        "PACKAGE".into(),
-        "ARCH".into(),
-        "VERSION".into(),
-    ]];
+pub fn packages_text(list: &[Package], colors: Colors) -> String {
+    let mut rows = vec![header(&["STATUS", "PACKAGE", "ARCH", "VERSION"])];
     rows.extend(list.iter().map(|p| {
-        vec![
+        [
             p.status.abbrev(),
             p.name.clone(),
             p.arch.clone(),
             p.version.clone(),
         ]
+        .into_iter()
+        .map(|s| (s, Style::Plain))
+        .collect()
     }));
     let mut o = String::new();
-    table(&mut o, &rows);
+    table(&mut o, colors, &rows);
     o
 }
 
@@ -370,7 +409,7 @@ mod tests {
             ))),
             vec![],
         );
-        let s = r.text();
+        let s = r.text(Colors(false));
         assert!(s.contains("\n\n~ /etc/ssh/c (file)\n"), "{s}");
         assert!(s.contains("mode: 0644 -> 0600"));
         assert!(s.contains("+y"));
@@ -427,7 +466,7 @@ mod tests {
             pkg("nano", "7.0", ok),
         ];
         let p = crate::packages::compare(&a, &b);
-        let s = Report::new(t(), Some(p), None, vec!["one note".into()]).text();
+        let s = Report::new(t(), Some(p), None, vec!["one note".into()]).text(Colors(false));
         assert_eq!(
             s,
             "Comparing host-a (a) with host-b (b)
@@ -443,10 +482,10 @@ Result: differences found
 "
         );
         let one = crate::packages::compare(&a[..1], &[]);
-        let s = Report::new(t(), Some(one), None, vec![]).text();
+        let s = Report::new(t(), Some(one), None, vec![]).text(Colors(false));
         assert!(s.contains("Packages: 1 difference\n"), "{s}");
         let none = crate::packages::compare(&a, &a);
-        let s = Report::new(t(), Some(none), None, vec![]).text();
+        let s = Report::new(t(), Some(none), None, vec![]).text(Colors(false));
         assert!(
             s.contains("Packages: identical\n\nResult: identical\n"),
             "{s}"
@@ -459,7 +498,8 @@ Result: differences found
         d.content = Some(Content::Diff {
             diff: "@@ -1 +1 @@\n-a\r\n+a\n".into(),
         });
-        let s = Report::new(t(), None, Some(fs(files(vec![d], vec![]))), vec![]).text();
+        let s =
+            Report::new(t(), None, Some(fs(files(vec![d], vec![]))), vec![]).text(Colors(false));
         assert!(s.contains("    -a\r\n    +a\n"), "{s:?}");
     }
 
@@ -468,7 +508,8 @@ Result: differences found
         let mut d = diff("");
         d.raw_path = b"/etc/new\nline/ lead".to_vec();
         d.path = show(&d.raw_path);
-        let s = Report::new(t(), None, Some(fs(files(vec![d], vec![]))), vec![]).text();
+        let s =
+            Report::new(t(), None, Some(fs(files(vec![d], vec![]))), vec![]).text(Colors(false));
         assert!(s.contains("\n~ \"/etc/new\\nline/ lead\" (file)\n"), "{s}");
     }
 
@@ -516,7 +557,7 @@ Result: differences found
             vec![err],
         );
         f.excludes = vec!["/etc/skip".into(), "/etc/tmp".into()];
-        let s = Report::new(t(), None, Some(fs(f)), vec![]).text();
+        let s = Report::new(t(), None, Some(fs(f)), vec![]).text(Colors(false));
         assert_eq!(
             s,
             "Comparing host-a (a) with host-b (b)
@@ -563,7 +604,7 @@ Result: comparison incomplete, see the errors above
         );
         let mut f = files(vec![], vec![]);
         f.skipped.clear();
-        let s = Report::new(t(), None, Some(fs(f)), vec![]).text();
+        let s = Report::new(t(), None, Some(fs(f)), vec![]).text(Colors(false));
         assert!(
             s.ends_with("Files below /: identical\n\nResult: identical\n"),
             "{s}"
@@ -577,11 +618,126 @@ Result: comparison incomplete, see the errors above
             pkg("libreoffice", "7.4", "deinstall ok config-files"),
         ];
         assert_eq!(
-            packages_text(&list),
+            packages_text(&list, Colors(false)),
             "  STATUS  PACKAGE      ARCH   VERSION
   ii      bash         amd64  5.2
   rc      libreoffice  amd64  7.4
 "
+        );
+        assert_eq!(
+            packages_text(&list[..1], Colors(true)),
+            "  \x1b[1mSTATUS\x1b[0m  \x1b[1mPACKAGE\x1b[0m  \x1b[1mARCH\x1b[0m   \x1b[1mVERSION\x1b[0m
+  ii      bash     amd64  5.2
+"
+        );
+    }
+
+    // The text without its colours.
+    fn uncoloured(s: &str) -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find("\x1b[") {
+            out.push_str(&rest[..i]);
+            let end = rest[i..].find('m').expect("end of a colour");
+            rest = &rest[i + end + 1..];
+        }
+        out + rest
+    }
+
+    #[test]
+    fn text_in_colour() {
+        let ok = "install ok installed";
+        let p = crate::packages::compare(
+            &[pkg("curl", "8.0", ok), pkg("vim", "9.0", ok)],
+            &[pkg("curl", "8.1", ok), pkg("nano", "7.0", ok)],
+        );
+        let mut changed = diff("/etc/a");
+        changed.content = Some(Content::Diff {
+            diff: "--- a\n+++ b\n@@ -1,2 +1,2 @@\n same\n--- x\n+y\n\\ No newline at end of file\n"
+                .into(),
+        });
+        let only = |path, presence| {
+            let mut d = diff(path);
+            d.presence = presence;
+            d.changes.clear();
+            d.content = None;
+            d
+        };
+        let err = FileError {
+            target: "host-a".into(),
+            path: "/etc/x".into(),
+            message: "I/O error".into(),
+        };
+        let mut f = files(
+            vec![
+                changed,
+                only("/etc/new", Presence::OnlyB),
+                only("/etc/old", Presence::OnlyA),
+            ],
+            vec![err],
+        );
+        f.excludes = vec!["/tmp".into()];
+        let r = Report::new(t(), Some(p), Some(fs(f)), vec!["one note".into()]);
+        let s = r.text(Colors(true));
+        assert_eq!(uncoloured(&s), r.text(Colors(false)));
+        assert_eq!(
+            s,
+            "\x1b[1mComparing host-a (a) with host-b (b)\x1b[0m
+Note: one note
+
+\x1b[1mPackages: 3 differences\x1b[0m
+  \x1b[1mPACKAGE\x1b[0m  \x1b[1mARCH\x1b[0m   \x1b[1mhost-a (a)\x1b[0m  \x1b[1mhost-b (b)\x1b[0m
+  curl     amd64  \x1b[31m8.0\x1b[0m         \x1b[32m8.1\x1b[0m
+  \x1b[32mnano\x1b[0m     \x1b[32mamd64\x1b[0m  \x1b[32m-\x1b[0m           \x1b[32m7.0\x1b[0m
+  \x1b[31mvim\x1b[0m      \x1b[31mamd64\x1b[0m  \x1b[31m9.0\x1b[0m         \x1b[31m-\x1b[0m
+
+\x1b[1mFiles below /: 3 differences\x1b[0m
+(\x1b[31m- only on host-a\x1b[0m, \x1b[32m+ only on host-b\x1b[0m, \x1b[33m~ changed\x1b[0m)
+
+\x1b[33m~ /etc/a (file)\x1b[0m
+    mode: \x1b[31m0644\x1b[0m -> \x1b[32m0600\x1b[0m
+    \x1b[1m--- a\x1b[0m
+    \x1b[1m+++ b\x1b[0m
+    \x1b[36m@@ -1,2 +1,2 @@\x1b[0m
+     same
+    \x1b[31m--- x\x1b[0m
+    \x1b[32m+y\x1b[0m
+    \\ No newline at end of file
+
+\x1b[32m+ /etc/new (file)\x1b[0m
+
+\x1b[31m- /etc/old (file)\x1b[0m
+
+\x1b[1mSkipped on purpose (1):\x1b[0m
+  /etc/shadow: sensitive
+
+\x1b[1mExcluded:\x1b[0m /tmp
+
+\x1b[1;31mErrors (1):\x1b[0m
+  [host-a] /etc/x: I/O error
+
+\x1b[1;31mResult: comparison incomplete, see the errors above\x1b[0m
+"
+        );
+    }
+
+    #[test]
+    fn result_in_colour() {
+        let none = Report::new(t(), Some(PackageDiff::default()), None, vec![]);
+        assert_eq!(
+            none.text(Colors(true)),
+            "\x1b[1mComparing host-a (a) with host-b (b)\x1b[0m
+
+\x1b[1mPackages: identical\x1b[0m
+
+\x1b[1;32mResult: identical\x1b[0m
+"
+        );
+        let p = crate::packages::compare(&[pkg("vim", "9.0", "install ok installed")], &[]);
+        let one = Report::new(t(), Some(p), None, vec![]).text(Colors(true));
+        assert!(
+            one.ends_with("\n\n\x1b[1;33mResult: differences found\x1b[0m\n"),
+            "{one}"
         );
     }
 }

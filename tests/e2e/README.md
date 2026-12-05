@@ -14,6 +14,7 @@ The static binary is installed in `/usr/local/bin` on both VMs and tested over r
 - `ping`, `packages` and `compare` with sudo, with su and as root
 - the whole package list of `packages`, against `dpkg-query`
 - escalation and connection errors, and the checks of the installed binary, with the exact messages and output of `ping` in [expected/commands.txt](expected/commands.txt)
+- colours on a terminal, none with `NO_COLOR`, a dumb `TERM` or `--color never`, and into a pipe with `--color always`
 - a machine compared with itself is identical, and `/proc/kmsg`, bound to another path, is never read
 - two fresh installs compare as identical, and changes made to one show up
 - the whole report, as text and as JSON, and with the two machines swapped, against the files in [expected/](expected/), for a scenario ([scenario.sh](scenario.sh)) with:

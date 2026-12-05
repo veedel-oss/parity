@@ -163,6 +163,14 @@ The report for people explains its markers first, as in `diff`: `-` only on the 
 
 Paths from a target, and the names, versions, architectures and status words of its packages, are quoted as git quotes paths, in the report for people, in JSON and in messages. A path stays as it is unless it contains a control character, `"`, `\`, bytes that are not UTF-8, or a mark that changes the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), or a name in it starts or ends with a space. Then it is put in double quotes, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"` and `\\`, and octal `\NNN` for each byte of any other such character. Other UTF-8 is shown as it is, as with git's `core.quotePath=false`. Lines of content diffs and the stderr lines of collect mode are shown as they are, as `diff` shows content.
 
+### Colours
+
+The report of `compare`, the list of `packages` and the error messages of the CLI are coloured on a terminal. `--color` decides first: `always` colours also into a pipe or a file, `never` not at all. With `auto`, the default, a stream is coloured if it is a terminal and `TERM` is set and not `dumb`, as git decides, and `NO_COLOR` is unset or empty ([no-color.org](https://no-color.org)). stdout and stderr are decided each on their own. `ping` and `completion` have no `--color` and colour their errors as with `auto`. JSON is never coloured, and clap's help and errors stay plain.
+
+The colours follow `git diff`: red for what is only on the first target, green for the second, yellow for a changed entry, bold headings. A change shows its old value red and its new one green, and so does a package in another version. Content diffs have bold file headers, cyan hunk headers and red and green lines. The result is green if identical, yellow with differences and red if incomplete, as is the heading of the errors. Of an error message only `parity:` is coloured, red; the stderr lines of collect mode stay as they are.
+
+Colours never change the text: every coloured piece ends with a reset, columns are padded outside the colours, and without the escape codes the output is the plain one.
+
 ## Command line
 
 The commands and options are fixed for the first release: renaming or removing one breaks the scripts that use it. They are the ones `parity --help` and `parity <command> --help` show, and the [README](../README.md#usage) lists them with examples. `collect` and `hold` are internal and not in the help.
@@ -175,6 +183,7 @@ The commands and options are fixed for the first release: renaming or removing o
 | `--parity-path` | follows rsync's `--rsync-path`; if the binary is ever renamed, the option is renamed with it |
 | `--with-mtime`, not `--compare-mtime` | the option does not repeat the command |
 | `--reveal-sensitive-metadata` | says in its name that it discloses something, since a size can give away the length of a secret; it never includes the hash |
+| `--color WHEN` | named and valued as in `ls`, `grep` and `git`: `auto`, `always`, `never`; the value is required, so `--color always` works as `--format json` does, where GNU tools need `--color=always` |
 
 ### Completions
 
