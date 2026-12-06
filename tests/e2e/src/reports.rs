@@ -160,7 +160,11 @@ fn builtin_sensitive_metadata(vms: &Vms) -> Result<(), Failed> {
 /// single spaces, since their widths depend on the OS.
 fn packages_as_dpkg_query_lists_them(vms: &Vms) -> Result<(), Failed> {
     let packages = vms.parity("packages --become none root@vm2").piped()?;
-    packages.exit(0)?;
+    packages
+        .exit(0)?
+        .line_matching(r"^ *hi +parity-scenario-hold +all +1\.0( |$)")?
+        .line_matching(r"^ *iF +parity-scenario-half +all +1\.0( |$)")?
+        .line_matching(r"^ *rc +parity-scenario-rc +all +1\.0( |$)")?;
     let listed = columns(packages.text.lines().skip(1));
     let dpkg = vms.root(
         "vm2",
@@ -171,21 +175,8 @@ fn packages_as_dpkg_query_lists_them(vms: &Vms) -> Result<(), Failed> {
             .filter(|line| line.as_bytes().get(1) != Some(&b'n')),
     );
     snapbox::Assert::new()
-        .try_eq(
-            Some(&"parity packages"),
-            listed.clone().into(),
-            installed.into(),
-        )
+        .try_eq(Some(&"parity packages"), listed.into(), installed.into())
         .map_err(|e| Failed::from(e.to_string()))?;
-    for line in [
-        "hi parity-scenario-hold all 1.0",
-        "iF parity-scenario-half all 1.0",
-        "rc parity-scenario-rc all 1.0",
-    ] {
-        if !listed.lines().any(|l| l == line) {
-            return Err(format!("no {line:?} in the package list").into());
-        }
-    }
     Ok(())
 }
 
