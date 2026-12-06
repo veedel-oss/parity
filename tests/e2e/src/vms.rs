@@ -47,7 +47,7 @@ pub(crate) struct Vms {
 
 impl Vms {
     pub(crate) fn boot(os: &str) -> Result<Self, String> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = repository();
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let url = image_url(os)?;
         let cache = std::env::var_os("XDG_CACHE_HOME")
@@ -436,12 +436,16 @@ chpasswd:
         .map_err(|e| format!("starting {vm}: {e}"))
 }
 
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 /// A path from the environment to what was built before (README.md, How they
-/// run).
+/// run). Relative to the repository, as cargo runs the tests in tests/e2e.
 pub(crate) fn prebuilt(var: &str) -> Option<PathBuf> {
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+        .map(|v| repository().join(v))
 }
 
 pub(crate) fn image_url(os: &str) -> Result<String, String> {
