@@ -54,6 +54,10 @@ fn frames(hello: Option<Hello>, reqs: &[Request]) -> Vec<u8> {
     buf
 }
 
+fn hello() -> Hello {
+    Hello::new(env!("CARGO_PKG_VERSION"))
+}
+
 // No built-in sensitive patterns and a dpkg database that does not exist:
 // nothing outside the fixtures is read. Tests of these set their own.
 fn config() -> Config {
@@ -66,7 +70,7 @@ fn config() -> Config {
 
 // Runs a session and returns its result, the collect hello and the responses.
 fn session(reqs: &[Request]) -> (Result<End, String>, Hello, Vec<Response>) {
-    session_in(&config(), Some(Hello::new(env!("CARGO_PKG_VERSION"))), reqs)
+    session_in(&config(), Some(hello()), reqs)
 }
 
 fn session_with(
@@ -101,7 +105,7 @@ fn ping_and_end() {
         Request::Ping { nonce: 8 },
     ]);
     assert_eq!(r, Ok(End::Request));
-    assert_eq!(h, Hello::new(env!("CARGO_PKG_VERSION")));
+    assert_eq!(h, hello());
     assert_eq!(resp, vec![Response::Pong { nonce: 7 }, Response::Bye]);
 }
 
@@ -140,7 +144,7 @@ fn version_mismatch() {
 
 #[test]
 fn invalid_request_ends_session() {
-    let mut buf = frames(Some(Hello::new(env!("CARGO_PKG_VERSION"))), &[]);
+    let mut buf = frames(Some(hello()), &[]);
     write_frame(&mut buf, &[200]).unwrap();
     write_frame(&mut buf, &Request::Ping { nonce: 1 }.encode()).unwrap();
     let mut output = Vec::new();
@@ -160,7 +164,7 @@ fn invalid_request_ends_session() {
 
 #[test]
 fn oversized_request_is_rejected() {
-    let mut buf = frames(Some(Hello::new(env!("CARGO_PKG_VERSION"))), &[]);
+    let mut buf = frames(Some(hello()), &[]);
     buf.extend_from_slice(&(u32::try_from(MAX_REQUEST_FRAME).unwrap() + 1).to_be_bytes());
     let mut output = Vec::new();
     assert!(session::run(&mut Cursor::new(buf), &mut output, &config()).is_err());
@@ -178,10 +182,7 @@ impl Write for Broken {
 
 #[test]
 fn write_error_ends_session() {
-    let mut input = Cursor::new(frames(
-        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
-        &[Request::Ping { nonce: 1 }],
-    ));
+    let mut input = Cursor::new(frames(Some(hello()), &[Request::Ping { nonce: 1 }]));
     assert!(session::run(&mut input, &mut Broken, &config()).is_err());
 }
 
@@ -368,11 +369,7 @@ fn walk_stops_when_the_session_has_ended() {
         batch_size: 10,
         ..Default::default()
     };
-    let (r, _, resp) = session_in(
-        &closed,
-        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
-        &[Request::Walk(req), Request::End],
-    );
+    let (r, _, resp) = session_in(&closed, Some(hello()), &[Request::Walk(req), Request::End]);
     assert!(r.is_err());
     assert!(matches!(&resp[..], [Response::Entries(v)] if v.len() == 10));
 }
@@ -527,7 +524,7 @@ fn read_in(
 ) -> Result<Vec<u8>, ErrorKind> {
     let (_, _, resp) = session_in(
         config,
-        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
+        Some(hello()),
         &[Request::ReadFile(ReadFileRequest {
             path: p,
             max_size: max,
@@ -646,11 +643,7 @@ fn dpkg_status() {
         dpkg_status: t.bytes("status"),
         ..config()
     };
-    let (_, _, resp) = session_in(
-        &present,
-        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
-        &[Request::DpkgStatus],
-    );
+    let (_, _, resp) = session_in(&present, Some(hello()), &[Request::DpkgStatus]);
     let mut data = Vec::new();
     for r in &resp[..resp.len() - 1] {
         let Response::Chunk(b) = r else {
@@ -666,11 +659,7 @@ fn dpkg_status() {
         dpkg_status: t.bytes("missing"),
         ..config()
     };
-    let (_, _, resp) = session_in(
-        &missing,
-        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
-        &[Request::DpkgStatus],
-    );
+    let (_, _, resp) = session_in(&missing, Some(hello()), &[Request::DpkgStatus]);
     assert!(matches!(
         resp[..],
         [Response::Error {
@@ -816,7 +805,7 @@ fn walk_hash_checks_the_session_every_256_chunks() {
     };
     let (r, _, _) = session_in(
         &counting,
-        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
+        Some(hello()),
         &[Request::Walk(req), Request::End],
     );
     assert!(r.is_ok());
