@@ -113,8 +113,8 @@ parity: privilege escalation with su on vm1 failed (exit status 1): wrong passwo
 }
 
 fn binary_not_found(vms: &Vms) -> Result<(), Failed> {
-    vms.parity("ping --parity-path /opt/none/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
-parity: parity-collect not found or not executable on vm1 as '/opt/none/parity-collect'; install the parity-collect package there, or point to it with --parity-path
+    vms.parity("ping --parity-collect-path /opt/none/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
+parity: parity-collect not found or not executable on vm1 as '/opt/none/parity-collect'; install the parity-collect package there, or point to it with --parity-collect-path
 
 "#]])?;
     Ok(())
@@ -151,7 +151,7 @@ fn version_mismatch_before_password(vms: &Vms) -> Result<(), Failed> {
             chmod 755 /usr/local/bin/parity-collect-old"#,
         "rm -f /usr/local/bin/parity-collect-old",
     )?;
-    vms.parity("ping --parity-path /usr/local/bin/parity-collect-old vm1").run()?.exit(2)?.own_lines(str![[r#"
+    vms.parity("ping --parity-collect-path /usr/local/bin/parity-collect-old vm1").run()?.exit(2)?.own_lines(str![[r#"
 parity: parity-collect 0.9.0 on vm1 speaks protocol 0.9, but parity VERSION needs protocol 1.0 or a later 1.x; install or upgrade the parity-collect package on vm1
 
 "#]])?;
@@ -164,7 +164,7 @@ fn binary_writable_by_others(vms: &Vms) -> Result<(), Failed> {
         "mkdir -m 777 /opt/open && cp /usr/bin/parity-collect /opt/open/",
         "rm -rf /opt/open",
     )?;
-    vms.parity("ping --parity-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
+    vms.parity("ping --parity-collect-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
 [vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
 parity: parity-collect on vm1 ended with exit status 3; see the messages above
 
@@ -178,7 +178,7 @@ fn binary_owned_by_another_user(vms: &Vms) -> Result<(), Failed> {
         "mkdir -m 755 /opt/open && cp /usr/bin/parity-collect /opt/open/ && chown 1001 /opt/open/parity-collect",
         "rm -rf /opt/open",
     )?;
-    vms.parity("ping --parity-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
+    vms.parity("ping --parity-collect-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
 [vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open/parity-collect can be changed by other users: it belongs to neither root nor you
 parity: parity-collect on vm1 ended with exit status 3; see the messages above
 

@@ -38,7 +38,7 @@ impl Become {
 #[derive(Debug, Clone)]
 pub struct SshOptions {
     pub become_: Become,
-    pub parity_path: String,
+    pub parity_collect_path: String,
     pub ssh_config: Option<PathBuf>,
     pub ssh_options: Vec<String>,
     pub ssh_program: OsString,
@@ -48,7 +48,7 @@ impl Default for SshOptions {
     fn default() -> Self {
         SshOptions {
             become_: Become::Sudo,
-            parity_path: "parity-collect".into(),
+            parity_collect_path: "parity-collect".into(),
             ssh_config: None,
             ssh_options: Vec::new(),
             ssh_program: "ssh".into(),
@@ -81,9 +81,9 @@ pub fn hostname(target: &str) -> String {
     format!("{scheme}{host}")
 }
 
-fn validate_parity_path(p: &str) -> Result<()> {
+fn validate_parity_collect_path(p: &str) -> Result<()> {
     if p.is_empty() || p.starts_with('-') || p.chars().any(char::is_control) {
-        bail!("invalid --parity-path {p:?}");
+        bail!("invalid --parity-collect-path {p:?}");
     }
     Ok(())
 }
@@ -333,7 +333,7 @@ impl Connection {
     // With sudo or su, the password prompt (if any) appears on the terminal.
     pub fn open(target: &str, opts: &SshOptions) -> Result<Connection> {
         validate_target(target)?;
-        validate_parity_path(&opts.parity_path)?;
+        validate_parity_collect_path(&opts.parity_collect_path)?;
         let hostname = hostname(target);
         match opts.become_ {
             Become::None => Self::open_direct(target, &hostname, opts),
@@ -381,7 +381,7 @@ impl Connection {
     }
 
     fn open_direct(target: &str, hostname: &str, opts: &SshOptions) -> Result<Connection> {
-        let remote = sh_quote(&opts.parity_path);
+        let remote = sh_quote(&opts.parity_collect_path);
         let args = ssh_args(opts, &[OsStr::new("-T")], target, &remote);
         let child = Self::spawn(hostname, opts, args)?;
         let mut c = Self::from_child(hostname, opts, child, None);
@@ -399,7 +399,7 @@ impl Connection {
     ) -> Result<Connection> {
         let control = ControlPath::new()?;
         let nonce = random_token(32)?;
-        let remote = format!("{} hold {nonce}", sh_quote(&opts.parity_path));
+        let remote = format!("{} hold {nonce}", sh_quote(&opts.parity_collect_path));
         let ctl = control.path.clone().into_os_string();
         let extra: [&OsStr; 6] = [
             OsStr::new("-T"),
@@ -593,8 +593,8 @@ pub fn classify_exit(
             "ssh to {hostname} failed (exit status 255); see ssh's message above"
         )),
         Some(126 | 127) => Error(format!(
-            "parity-collect not found or not executable on {hostname} as '{}'; install the parity-collect package there, or point to it with --parity-path",
-            opts.parity_path
+            "parity-collect not found or not executable on {hostname} as '{}'; install the parity-collect package there, or point to it with --parity-collect-path",
+            opts.parity_collect_path
         )),
         Some(1) if text.contains("must run as root") => Error(format!(
             "collect mode on {hostname} is not running as root; use --become sudo or --become su, or log in as root"
@@ -806,12 +806,12 @@ mod tests {
     }
 
     #[test]
-    fn parity_paths() {
+    fn parity_collect_paths() {
         for p in ["parity", "/usr/bin/parity", "/opt/my parity"] {
-            assert!(validate_parity_path(p).is_ok(), "{p:?}");
+            assert!(validate_parity_collect_path(p).is_ok(), "{p:?}");
         }
         for p in ["", "-x", "/bin/a\nb"] {
-            assert!(validate_parity_path(p).is_err(), "{p:?}");
+            assert!(validate_parity_collect_path(p).is_err(), "{p:?}");
         }
     }
 
@@ -840,7 +840,7 @@ mod tests {
         let st = |c: i32| Some(ExitStatus::from_raw(c << 8));
         assert_eq!(
             classify_exit("h", &o, st(127), &[]).to_string(),
-            "parity-collect not found or not executable on h as 'parity-collect'; install the parity-collect package there, or point to it with --parity-path"
+            "parity-collect not found or not executable on h as 'parity-collect'; install the parity-collect package there, or point to it with --parity-collect-path"
         );
         assert!(
             classify_exit("h", &o, st(255), &[])

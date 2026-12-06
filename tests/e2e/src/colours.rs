@@ -28,7 +28,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ),
 ];
 
-const NOT_FOUND: &str = "ping --parity-path /opt/none/parity-collect vm1";
+const NOT_FOUND: &str = "ping --parity-collect-path /opt/none/parity-collect vm1";
 
 fn report_on_a_terminal(vms: &Vms) -> Result<(), Failed> {
     vms.parity("compare --check packages vm1 vm1")

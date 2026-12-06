@@ -98,7 +98,7 @@ struct ConnArgs {
     become_: BecomeArg,
     /// Path of parity-collect on the targets, or a command name looked up in the SSH user's PATH
     #[arg(long, value_name = "PATH", default_value = "parity-collect")]
-    parity_path: String,
+    parity_collect_path: String,
     /// ssh configuration file (passed to ssh as -F)
     #[arg(long, value_name = "FILE")]
     ssh_config: Option<PathBuf>,
@@ -199,7 +199,7 @@ impl ConnArgs {
                 BecomeArg::Su => Become::Su,
                 BecomeArg::None => Become::None,
             },
-            parity_path: self.parity_path.clone(),
+            parity_collect_path: self.parity_collect_path.clone(),
             ssh_config: self.ssh_config.clone(),
             ssh_options: self.ssh_options.clone(),
             ssh_program: "ssh".into(),
@@ -525,7 +525,7 @@ mod tests {
                 assert!(script.contains("bash fish zsh"), "{shell:?}");
             }
         }
-        // --become, --parity-path, --ssh-config and --ssh-option on three
+        // --become, --parity-collect-path, --ssh-config and --ssh-option on three
         // commands, --format and --color on two and 8 options of compare
         // only, for each of the three shells.
         assert_eq!(checked, 3 * (4 * 3 + 2 * 2 + 8));
@@ -563,7 +563,7 @@ mod tests {
             "compare",
             "--become",
             "su",
-            "--parity-path",
+            "--parity-collect-path",
             "/opt/parity-collect",
             "--ssh-config",
             "/c",
@@ -580,7 +580,7 @@ mod tests {
         };
         let o = a.conn.options();
         assert_eq!(o.become_, Become::Su);
-        assert_eq!(o.parity_path, "/opt/parity-collect");
+        assert_eq!(o.parity_collect_path, "/opt/parity-collect");
         assert_eq!(o.ssh_config, Some("/c".into()));
         assert_eq!(o.ssh_options, ["A=b"]);
         assert!(!file_options(&a).unwrap().unwrap().content);

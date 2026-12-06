@@ -97,12 +97,12 @@ parity compare --become su host-a host-b
 | `--format json` | JSON for scripts instead of the report |
 | `--color WHEN` | Colours: `auto` (default) colours the report and error messages on a terminal, unless `NO_COLOR` is set; `always` also into a pipe, for example for `less -R`; `never` |
 | `--become METHOD` | How to become root on the targets: `sudo` (default), `su`, or `none` if you log in as root |
-| `--parity-path PATH` | Path of `parity` on the targets. Default: `parity` from the SSH user's `PATH` |
+| `--parity-collect-path PATH` | Path of `parity-collect` on the targets. Default: `parity-collect` from the SSH user's `PATH` |
 | `--ssh-config FILE`, `--ssh-option OPTION` | Passed on to ssh as `-F` and `-o` |
 
 Exit codes of `parity compare`, as with `diff`: 0 identical, 1 differences found, 2 error (the comparison could not be completed).
 
-`parity ping <target>` checks that Parity starts on a target and answers. `parity packages <target>` lists the installed packages of one target, and takes `--format` and `--color` too. Both take the `--become`, `--parity-path` and ssh options. `parity <command> --help` shows all options.
+`parity ping <target>` checks that `parity-collect` starts on a target and answers. `parity packages <target>` lists the installed packages of one target, and takes `--format` and `--color` too. Both take the `--become`, `--parity-collect-path` and ssh options. `parity <command> --help` shows all options.
 
 `parity completion bash|fish|zsh` prints the completion script for your shell. Load it in your shell's startup file:
 

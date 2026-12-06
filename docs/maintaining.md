@@ -57,7 +57,7 @@ There are two packages, one for each binary: `parity` for the workstation and `p
 
 | Each package | Why |
 | --- | --- |
-| installs its binary in `/usr/bin`, `changelog.gz`, `copyright` and an `md5sums` file for `dpkg --verify`, nothing else | a package must not install into `/usr/local`; `/usr/bin` passes the holder's ownership checks and is on the SSH user's `PATH` and in sudo's `secure_path`, so `--parity-path` keeps its default |
+| installs its binary in `/usr/bin`, `changelog.gz`, `copyright` and an `md5sums` file for `dpkg --verify`, nothing else | a package must not install into `/usr/local`; `/usr/bin` passes the holder's ownership checks and is on the SSH user's `PATH` and in sudo's `secure_path`, so `--parity-collect-path` keeps its default |
 | has no completions and no man pages | `parity completion` prints the completions, `--help` is the reference |
 | has no maintainer scripts, conffiles or services | installing configures nothing, removing leaves nothing behind |
 | `parity` depends on `openssh-client`, `parity-collect` recommends `openssh-server` or another `ssh-server` | the CLI runs OpenSSH's `ssh`, with its connection multiplexing; a target needs an SSH server, and sudo or su, of which su comes with `util-linux`, which every Debian system has |
