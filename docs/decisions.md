@@ -46,6 +46,7 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 - **The protocol has a major and a minor** (see [protocol.md](protocol.md#session)). An addition, such as a new request, raises only the minor, so it does not force every target to upgrade: the major must match, and the collector's minor must be at least the one the CLI needs.
 - **One repository, tags with a prefix:** `parity-v<version>` and `parity-collect-v<version>`, and the release workflow builds the package the prefix names. Separate repositories would need `parity-proto` published or pinned by git, a change of the protocol would take two commits in two repositories, and the e2e tests and the check of the crate boundaries would have to span both.
 - **Two changelogs,** `CHANGELOG.md` for `parity` and `crates/parity-collect/CHANGELOG.md` for `parity-collect`, each checked against its tag.
+- **The e2e tests also run the CLI against the latest released collector,** so that a release of `parity` works with the collectors already installed and the rule for minor versions is tested. Only on `main`, not in pull requests, which may need a collector not released yet, and only on the newest version of each distribution, as the protocol does not depend on the OS. The whole suite runs, so a collector change not released yet that alters what the tests see also holds back a release of `parity`.
 
 ## Output, name and distribution
 

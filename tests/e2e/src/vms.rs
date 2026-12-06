@@ -33,8 +33,8 @@ pub(crate) struct Vms {
     /// The CLI, run here.
     pub(crate) bin: PathBuf,
     pub(crate) version: String,
-    /// The collector, installed on the VMs.
-    pub(crate) collect_bin: PathBuf,
+    /// The collector, installed on the VMs, and its version there.
+    collector: Collector,
     pub(crate) collect_version: String,
     pub(crate) ssh_config: PathBuf,
     /// Whether the scenario is built. A test that only reads holds it for
@@ -46,6 +46,14 @@ pub(crate) struct Vms {
     left_changed: OnceLock<String>,
     containers: Vec<Container<GenericImage>>,
     _work: TempDir,
+}
+
+/// What the VMs get as parity-collect (README.md, How they run).
+enum Collector {
+    /// A binary, packaged on the VMs.
+    Binary(PathBuf),
+    /// A package, such as a release's.
+    Package(PathBuf),
 }
 
 impl Vms {
@@ -61,37 +69,8 @@ impl Vms {
         let image = format!("{os}.qcow2");
         Image::of(os)?.download(&cache.join(&image))?;
 
-        let built = |name: &str| root.join("target").join(TARGET).join("release").join(name);
-        let (bin, collect_bin) = match (
-            prebuilt("PARITY_E2E_BIN"),
-            prebuilt("PARITY_E2E_COLLECT_BIN"),
-        ) {
-            (Some(bin), Some(collect_bin)) => (bin, collect_bin),
-            (None, None) => {
-                // Each on its own, as the release builds it.
-                for package in ["parity", "parity-collect"] {
-                    run(Command::new("cargo")
-                        .args([
-                            "build",
-                            "--release",
-                            "--locked",
-                            "--target",
-                            TARGET,
-                            "-p",
-                            package,
-                        ])
-                        .current_dir(&root))?;
-                }
-                (built("parity"), built("parity-collect"))
-            }
-            _ => {
-                return Err(
-                    "set both PARITY_E2E_BIN and PARITY_E2E_COLLECT_BIN, or neither".into(),
-                );
-            }
-        };
-        let version = version_of(&bin, "parity")?;
-        let collect_version = version_of(&collect_bin, "parity-collect")?;
+        let (bin, collector) = binaries(&root)?;
+        let version = version_in(&run(Command::new(&bin).arg("--version"))?, "parity")?;
 
         let runner = match std::env::var("PARITY_E2E_IMAGE") {
             Ok(image) if !image.is_empty() => {
@@ -132,10 +111,10 @@ impl Vms {
         let ssh_config_path = work.path().join("ssh_config");
         fs::write(&ssh_config_path, ssh_config)?;
 
-        let vms = Self {
+        let mut vms = Self {
             bin,
-            collect_bin,
-            collect_version,
+            collector,
+            collect_version: String::new(),
             scenario: RwLock::new(false),
             left_changed: OnceLock::new(),
             version,
@@ -143,22 +122,23 @@ impl Vms {
             containers,
             _work: work,
         };
-        for (vm, container) in NAMES.iter().zip(&vms.containers) {
-            vms.wait_for(vm, container)?;
-            vms.install_collector(vm)?;
+        for (i, vm) in NAMES.iter().enumerate() {
+            vms.wait_for(vm, &vms.containers[i])?;
+            vms.collect_version = vms.install_collector(vm)?;
             let kernel = vms.ssh(vm, "uname -r")?;
             eprintln!("{vm}: {os}, Linux {}", kernel.trim());
         }
         Ok(vms)
     }
 
-    /// Copies FILES to DIR on VM, as the ssh config's user.
-    pub(crate) fn copy(&self, vm: &str, files: &[PathBuf], dir: &str) -> Result<(), Failed> {
+    /// Copies FILES to DEST on VM, as the ssh config's user: a directory, or
+    /// the name of one file.
+    pub(crate) fn copy(&self, vm: &str, files: &[PathBuf], dest: &str) -> Result<(), Failed> {
         run(Command::new("scp")
             .args(["-q", "-F"])
             .arg(&self.ssh_config)
             .args(files)
-            .arg(format!("{vm}:{dir}")))?;
+            .arg(format!("{vm}:{dest}")))?;
         Ok(())
     }
 
@@ -334,21 +314,43 @@ impl Vms {
         .into())
     }
 
-    /// The package parity-collect, built on the VM by `packaging/deb/build.sh`
-    /// from the files it reads, since the host may have no dpkg-deb. The VM
-    /// has no git, so a fixed time stands in for the commit's.
-    fn install_collector(&self, vm: &str) -> Result<(), Failed> {
-        let root = repository();
+    /// Installs the package parity-collect on VM and returns the version the
+    /// installed collector reports.
+    fn install_collector(&self, vm: &str) -> Result<String, Failed> {
         let deb = "/tmp/parity-deb";
+        let package = match &self.collector {
+            Collector::Package(package) => {
+                self.ssh(vm, &format!("mkdir {deb}"))?;
+                let to = format!("{deb}/parity-collect.deb");
+                self.copy(vm, std::slice::from_ref(package), &to)?;
+                to
+            }
+            Collector::Binary(bin) => self.package_collector(vm, bin, deb)?,
+        };
+        self.ssh(
+            vm,
+            &format!(
+                r#"echo testerpw | sudo -S -p "" sh -c "
+                    dpkg -i {package} >/dev/null &&
+                    install -o root -g root -m 0600 ~tester/.ssh/authorized_keys /root/.ssh/authorized_keys" &&
+                rm -r {deb}"#
+            ),
+        )?;
+        version_in(&self.ssh(vm, "parity-collect --version")?, "parity-collect")
+    }
+
+    /// Builds the package of BIN in DEB on VM, with `packaging/deb/build.sh`
+    /// and the files it reads, since the host may have no dpkg-deb, and
+    /// returns its path. The VM has no git, so a fixed time stands in for the
+    /// commit's.
+    fn package_collector(&self, vm: &str, bin: &Path, deb: &str) -> Result<String, Failed> {
+        let root = repository();
         self.ssh(
             vm,
             &format!("mkdir -p {deb}/packaging/deb/parity-collect {deb}/crates/parity-collect"),
         )?;
         for (files, dir) in [
-            (
-                vec![self.collect_bin.clone()],
-                format!("{deb}/parity-collect"),
-            ),
+            (vec![bin.to_owned()], format!("{deb}/parity-collect")),
             (
                 vec![root.join("packaging/deb/build.sh")],
                 format!("{deb}/packaging/deb/"),
@@ -367,18 +369,14 @@ impl Vms {
         ] {
             self.copy(vm, &files, &dir)?;
         }
-        self.ssh(
+        let package = self.ssh(
             vm,
             &format!(
-                r#"chmod 755 {deb}/parity-collect {deb}/packaging/deb/build.sh &&
-                package=$(SOURCE_DATE_EPOCH=0 {deb}/packaging/deb/build.sh {deb}/parity-collect {deb}) &&
-                echo testerpw | sudo -S -p "" sh -c "
-                    dpkg -i $package >/dev/null &&
-                    install -o root -g root -m 0600 ~tester/.ssh/authorized_keys /root/.ssh/authorized_keys" &&
-                rm -r {deb}"#
+                "chmod 755 {deb}/parity-collect {deb}/packaging/deb/build.sh &&
+                SOURCE_DATE_EPOCH=0 {deb}/packaging/deb/build.sh {deb}/parity-collect {deb}"
             ),
         )?;
-        Ok(())
+        Ok(package.trim().to_owned())
     }
 }
 
@@ -482,17 +480,62 @@ pub(crate) fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A path from the environment to what was built before (README.md, How they
-/// run). Relative to the repository, as cargo runs the tests in tests/e2e.
-/// The version BIN reports as `NAME <version>`.
-fn version_of(bin: &Path, name: &str) -> Result<String, Failed> {
-    let out = run(Command::new(bin).arg("--version"))?;
+/// The CLI and the collector: from the environment, or built (README.md, How
+/// they run).
+fn binaries(root: &Path) -> Result<(PathBuf, Collector), Failed> {
+    let built = |name: &str| root.join("target").join(TARGET).join("release").join(name);
+    let collector = match (
+        prebuilt("PARITY_E2E_COLLECT_BIN"),
+        prebuilt("PARITY_E2E_COLLECT_DEB"),
+    ) {
+        (Some(_), Some(_)) => {
+            return Err("set PARITY_E2E_COLLECT_BIN or PARITY_E2E_COLLECT_DEB, not both".into());
+        }
+        (bin, deb) => bin.map(Collector::Binary).or(deb.map(Collector::Package)),
+    };
+    match (prebuilt("PARITY_E2E_BIN"), collector) {
+        (Some(bin), Some(collector)) => Ok((bin, collector)),
+        (None, collector @ (None | Some(Collector::Package(_)))) => {
+            let packages: &[&str] = match collector {
+                None => &["parity", "parity-collect"],
+                Some(_) => &["parity"],
+            };
+            // Each on its own, as the release builds it.
+            for package in packages {
+                run(Command::new("cargo")
+                    .args([
+                        "build",
+                        "--release",
+                        "--locked",
+                        "--target",
+                        TARGET,
+                        "-p",
+                        package,
+                    ])
+                    .current_dir(root))?;
+            }
+            let collector = collector.unwrap_or_else(|| Collector::Binary(built("parity-collect")));
+            Ok((built("parity"), collector))
+        }
+        _ => Err(
+            "set PARITY_E2E_BIN together with PARITY_E2E_COLLECT_BIN or \
+                  PARITY_E2E_COLLECT_DEB, or none of them"
+                .into(),
+        ),
+    }
+}
+
+/// The version in OUT, as `NAME --version` prints it: `NAME <version>`.
+fn version_in(out: &str, name: &str) -> Result<String, Failed> {
     out.trim()
         .strip_prefix(&format!("{name} "))
         .map(str::to_owned)
-        .ok_or_else(|| format!("{} --version printed {out:?}", bin.display()).into())
+        .ok_or_else(|| format!("{name} --version printed {out:?}").into())
 }
 
+/// A path from the environment to what was built or downloaded before
+/// (README.md, How they run). Relative to the repository, as cargo runs the
+/// tests in tests/e2e.
 pub(crate) fn prebuilt(var: &str) -> Option<PathBuf> {
     std::env::var_os(var)
         .filter(|v| !v.is_empty())

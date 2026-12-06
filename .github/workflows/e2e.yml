@@ -1,5 +1,6 @@
 # The e2e tests in tests/e2e: built once, with the runner image, and run in
-# one job per OS.
+# one job per OS. On main also against the latest released parity-collect
+# (tests/e2e/README.md, How they run).
 name: e2e tests
 
 on:
@@ -120,10 +121,14 @@ jobs:
           compression-level: 0
 
   e2e:
-    name: e2e tests ${{ matrix.os }}
+    name: e2e tests ${{ matrix.os }}${{ matrix.collector == 'released' && ', released parity-collect' || '' }}
     needs: [lint, build, runner_image]
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      # Verifies the attestation of the released parity-collect.
+      attestations: read
     strategy:
       fail-fast: false
       matrix:
@@ -132,10 +137,33 @@ jobs:
           - debian-11
           - debian-12
           - debian-13
+        collector: [built]
+        # Not in pull requests, which may need a parity-collect not released yet; on the newest version of each
+        # distribution.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{"os":"debian-13","collector":"released"}]') }}
     steps:
       # The e2e tests read their files from the checkout, at the path of the
       # build job.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: download the latest release of parity-collect
+        id: released
+        if: matrix.collector == 'released'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName' |
+            sed -n 's/^parity-collect-v//p' | sort -V | tail -n 1)
+          if [ -z "$version" ]; then
+            echo "::notice::no release of parity-collect yet, nothing to test against"
+            exit 0
+          fi
+          deb=parity-collect_${version}_amd64.deb
+          mkdir released
+          gh release download "parity-collect-v$version" --dir released --pattern "$deb" --pattern SHA256SUMS
+          (cd released && sha256sum -c --ignore-missing SHA256SUMS)
+          gh attestation verify "released/$deb" --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml"
+          echo "deb=released/$deb" >>"$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: e2e-build
@@ -167,10 +195,12 @@ jobs:
           path: ~/.cache/parity-vm
           key: ${{ steps.image.outputs.key }}
       - name: run
+        if: matrix.collector == 'built' || steps.released.outputs.deb != ''
         env:
           PARITY_E2E_OS: ${{ matrix.os }}
           PARITY_E2E_BIN: e2e-build/parity
-          PARITY_E2E_COLLECT_BIN: e2e-build/parity-collect
+          PARITY_E2E_COLLECT_BIN: ${{ matrix.collector == 'built' && 'e2e-build/parity-collect' || '' }}
+          PARITY_E2E_COLLECT_DEB: ${{ steps.released.outputs.deb }}
           PARITY_E2E_TESTS: e2e-build/tests
           PARITY_E2E_IMAGE: parity-vm-runner
         # An artifact keeps no file modes.

@@ -33,7 +33,7 @@ git tag -s parity-v<version> -m "Release parity <version>"
 git tag -s parity-collect-v<version> -m "Release parity-collect <version>"
 ```
 
-Tag only a commit on `main` on which `ci.yml` and `e2e.yml` passed: the release workflow does not run the tests. Until the release, the section of the version in the package's changelog is headed `## <version> (unreleased)`, without a date. The tagged commit drops the marker, otherwise the build job stops.
+Tag only a commit on `main` on which `ci.yml` and `e2e.yml` passed: the release workflow does not run the tests. A tag of `parity` also needs the e2e job against the latest released `parity-collect` to have run its tests and passed: it fails while the CLI needs a collector not released yet, and runs no tests while there is no release. Release `parity-collect` first then, and start `e2e.yml` on `main` by hand afterwards. A tag of `parity-collect` does not wait for that job, as its release is what makes it pass. Until the release, the section of the version in the package's changelog is headed `## <version> (unreleased)`, without a date. The tagged commit drops the marker, otherwise the build job stops.
 
 | Job | What it does | Access |
 | --- | --- | --- |

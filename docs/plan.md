@@ -12,7 +12,6 @@ Milestones 1 (end-to-end skeleton), 2 (comparison of packages), 3 (comparison of
 - Smarter hashing on very large file systems (hash only files whose size matches on both sides, or in a second pass).
 - aarch64: build it, run the e2e tests on an arm runner, then release it, as a binary and as an arm64 package.
 - `--install-parity-collect`: the CLI installs its own `parity-collect` on a target, on request, as issue #4 describes.
-- The e2e tests also run the CLI against the latest released `parity-collect`, once there is one, so that the rule for minor versions of the protocol is tested.
 - An APT repository, so that targets get new versions with `apt upgrade`. It needs a key that signs the repository's `Release` file, which the project does not have (releases are checked with `SHA256SUMS` and the attestation), and a place to host it.
 
 ## Open questions
