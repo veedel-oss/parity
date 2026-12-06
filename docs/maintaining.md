@@ -67,7 +67,7 @@ There are two packages, one for each binary: `parity` for the workstation and `p
 
 ## License notices
 
-`packaging/deb/copyright`, the copyright file of both packages in Debian's machine-readable format, holds Parity's own copyright and license, AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have. A comment points to `Cargo.lock` for the crates linked statically into the binary, the Rust standard library and musl, each under its own license ([decisions.md](decisions.md#output-name-and-distribution)). `cargo deny` checks that every crate has a license that `deny.toml` allows.
+`packaging/deb/copyright`, the copyright file of both packages in Debian's machine-readable format, holds Parity's own copyright and license, AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have. A comment points to `Cargo.lock` for the crates linked statically into the binary and names the Rust standard library, LLVM's libunwind and musl, also linked in, each under its own license ([decisions.md](decisions.md#output-name-and-distribution)). `cargo deny` checks that every crate has a license that `deny.toml` allows.
 
 ## Lints
 
