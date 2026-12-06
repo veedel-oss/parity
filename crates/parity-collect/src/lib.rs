@@ -156,6 +156,15 @@ mod tests {
         }
     }
 
+    // docs/decisions.md, Versions and releases.
+    #[test]
+    fn major_version_is_the_protocols() {
+        assert_eq!(
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            parity_proto::PROTOCOL.major.to_string()
+        );
+    }
+
     #[test]
     fn version() {
         assert_eq!(

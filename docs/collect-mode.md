@@ -50,7 +50,7 @@ The Rust documentation states no separate minimum for the musl targets (musl 1.2
 
 ## Attaching
 
-With sudo or su, collect mode takes over the pipes of `parity-collect hold` (see [architecture.md](architecture.md#two-sessions-over-one-connection)). The holder prints one line, `PARITY-HOLD <protocol> <version> <pid> <path of the binary in hex>`. It then keeps stdin, stdout and stderr open without reading or writing them: it polls them with no requested events, which reports only a hangup.
+With sudo or su, collect mode takes over the pipes of `parity-collect hold` (see [architecture.md](architecture.md#two-sessions-over-one-connection)). The holder prints one line, `PARITY-HOLD <major> <minor> <version> <pid> <path of the binary in hex>`, with the major and minor of the protocol and the version of `parity-collect`. Its fields up to the version never change, so the CLI recognises a collector of any protocol. The holder then keeps stdin, stdout and stderr open without reading or writing them: it polls them with no requested events, which reports only a hangup.
 
 Before collect mode takes over the holder's pipes, it checks (`crates/parity-collect/src/attach.rs`):
 

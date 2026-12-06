@@ -66,7 +66,7 @@ fn config() -> Config {
 
 // Runs a session and returns its result, the collect hello and the responses.
 fn session(reqs: &[Request]) -> (Result<End, String>, Hello, Vec<Response>) {
-    session_in(&config(), Some(Hello::current()), reqs)
+    session_in(&config(), Some(Hello::new(env!("CARGO_PKG_VERSION"))), reqs)
 }
 
 fn session_with(
@@ -101,7 +101,7 @@ fn ping_and_end() {
         Request::Ping { nonce: 8 },
     ]);
     assert_eq!(r, Ok(End::Request));
-    assert_eq!(h, Hello::current());
+    assert_eq!(h, Hello::new(env!("CARGO_PKG_VERSION")));
     assert_eq!(resp, vec![Response::Pong { nonce: 7 }, Response::Bye]);
 }
 
@@ -117,22 +117,30 @@ fn end_of_input_ends_session() {
 
 #[test]
 fn version_mismatch() {
-    let h = Hello {
-        protocol: PROTOCOL_VERSION + 1,
+    let h = |major, minor| Hello {
+        protocol: Protocol { major, minor },
         version: "9.9.9".into(),
     };
-    let (r, _, resp) = session_with(Some(h), &[Request::Ping { nonce: 1 }]);
-    let e = r.unwrap_err();
-    assert!(
-        e.contains("9.9.9") && e.contains(env!("CARGO_PKG_VERSION")),
-        "{e}"
-    );
-    assert_eq!(resp, Vec::<Response>::new());
+    for (major, minor) in [
+        (PROTOCOL.major + 1, 0),
+        (PROTOCOL.major - 1, PROTOCOL.minor),
+        (PROTOCOL.major, PROTOCOL.minor + 1),
+    ] {
+        let (r, _, resp) = session_with(Some(h(major, minor)), &[Request::Ping { nonce: 1 }]);
+        assert_eq!(
+            r.unwrap_err(),
+            format!(
+                "parity 9.9.9 needs protocol {major}.{minor}, this parity-collect {} speaks protocol {PROTOCOL}",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert_eq!(resp, Vec::<Response>::new());
+    }
 }
 
 #[test]
 fn invalid_request_ends_session() {
-    let mut buf = frames(Some(Hello::current()), &[]);
+    let mut buf = frames(Some(Hello::new(env!("CARGO_PKG_VERSION"))), &[]);
     write_frame(&mut buf, &[200]).unwrap();
     write_frame(&mut buf, &Request::Ping { nonce: 1 }.encode()).unwrap();
     let mut output = Vec::new();
@@ -152,7 +160,7 @@ fn invalid_request_ends_session() {
 
 #[test]
 fn oversized_request_is_rejected() {
-    let mut buf = frames(Some(Hello::current()), &[]);
+    let mut buf = frames(Some(Hello::new(env!("CARGO_PKG_VERSION"))), &[]);
     buf.extend_from_slice(&(u32::try_from(MAX_REQUEST_FRAME).unwrap() + 1).to_be_bytes());
     let mut output = Vec::new();
     assert!(session::run(&mut Cursor::new(buf), &mut output, &config()).is_err());
@@ -171,7 +179,7 @@ impl Write for Broken {
 #[test]
 fn write_error_ends_session() {
     let mut input = Cursor::new(frames(
-        Some(Hello::current()),
+        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
         &[Request::Ping { nonce: 1 }],
     ));
     assert!(session::run(&mut input, &mut Broken, &config()).is_err());
@@ -362,7 +370,7 @@ fn walk_stops_when_the_session_has_ended() {
     };
     let (r, _, resp) = session_in(
         &closed,
-        Some(Hello::current()),
+        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
         &[Request::Walk(req), Request::End],
     );
     assert!(r.is_err());
@@ -519,7 +527,7 @@ fn read_in(
 ) -> Result<Vec<u8>, ErrorKind> {
     let (_, _, resp) = session_in(
         config,
-        Some(Hello::current()),
+        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
         &[Request::ReadFile(ReadFileRequest {
             path: p,
             max_size: max,
@@ -638,7 +646,11 @@ fn dpkg_status() {
         dpkg_status: t.bytes("status"),
         ..config()
     };
-    let (_, _, resp) = session_in(&present, Some(Hello::current()), &[Request::DpkgStatus]);
+    let (_, _, resp) = session_in(
+        &present,
+        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
+        &[Request::DpkgStatus],
+    );
     let mut data = Vec::new();
     for r in &resp[..resp.len() - 1] {
         let Response::Chunk(b) = r else {
@@ -654,7 +666,11 @@ fn dpkg_status() {
         dpkg_status: t.bytes("missing"),
         ..config()
     };
-    let (_, _, resp) = session_in(&missing, Some(Hello::current()), &[Request::DpkgStatus]);
+    let (_, _, resp) = session_in(
+        &missing,
+        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
+        &[Request::DpkgStatus],
+    );
     assert!(matches!(
         resp[..],
         [Response::Error {
@@ -800,7 +816,7 @@ fn walk_hash_checks_the_session_every_256_chunks() {
     };
     let (r, _, _) = session_in(
         &counting,
-        Some(Hello::current()),
+        Some(Hello::new(env!("CARGO_PKG_VERSION"))),
         &[Request::Walk(req), Request::End],
     );
     assert!(r.is_ok());

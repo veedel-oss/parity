@@ -9,8 +9,30 @@ mod message;
 pub use frame::{read_frame, write_frame};
 pub use message::*;
 
-// Protocol version. Increase on every incompatible change of a message.
-pub const PROTOCOL_VERSION: u32 = 4;
+// The protocol this build speaks: docs/protocol.md, Session.
+pub const PROTOCOL: Protocol = Protocol { major: 1, minor: 0 };
+
+// A protocol version. The major rises with every incompatible change of a
+// message, the minor with every addition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protocol {
+    pub major: u32,
+    pub minor: u32,
+}
+
+impl Protocol {
+    // Whether a collector of this protocol serves a CLI that needs `needed`:
+    // the same major, and at least its minor.
+    pub fn serves(self, needed: Protocol) -> bool {
+        self.major == needed.major && self.minor >= needed.minor
+    }
+}
+
+impl std::fmt::Display for Protocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
 
 // Marker at the start of every hello, so a peer that is not Parity (or a shell
 // printing a banner) is recognised as such.
@@ -80,6 +102,17 @@ mod tests {
         assert_eq!(MAX_FRAME, 16 << 20);
         assert_eq!(MAX_REQUEST_FRAME, 1 << 20);
         assert_eq!(CHUNK_SIZE, 256 << 10);
+    }
+
+    #[test]
+    fn minor_versions() {
+        let p = |major, minor| Protocol { major, minor };
+        assert!(p(2, 3).serves(p(2, 0)));
+        assert!(p(2, 3).serves(p(2, 3)));
+        assert!(!p(2, 3).serves(p(2, 4)));
+        assert!(!p(2, 3).serves(p(1, 0)));
+        assert!(!p(2, 3).serves(p(3, 0)));
+        assert_eq!(p(2, 3).to_string(), "2.3");
     }
 
     #[test]

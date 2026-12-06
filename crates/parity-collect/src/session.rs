@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 
 use parity_proto::{
-    ErrorKind, Hello, MAX_REQUEST_FRAME, ReadFileRequest, Request, Response, read_frame,
+    ErrorKind, Hello, MAX_REQUEST_FRAME, PROTOCOL, ReadFileRequest, Request, Response, read_frame,
     write_frame,
 };
 
@@ -50,7 +50,7 @@ pub enum End {
 
 pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Result<End, String> {
     let werr = |e: io::Error| format!("cannot write to stdout: {e}");
-    write_frame(output, &Hello::current().encode())
+    write_frame(output, &Hello::new(env!("CARGO_PKG_VERSION")).encode())
         .map_err(|e| format!("cannot write to stdout: {e}"))?;
     let mut send = |r: Response| -> io::Result<()> {
         write_frame(output, &r.encode()).map_err(|e| match e {
@@ -63,13 +63,12 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
         Ok(None) => return Ok(End::Eof),
         Err(e) => return Err(format!("cannot read hello: {e}")),
     };
-    if hello.protocol != parity_proto::PROTOCOL_VERSION {
+    if !PROTOCOL.serves(hello.protocol) {
         return Err(format!(
-            "protocol version mismatch: CLI {} (protocol {}), collect mode {} (protocol {})",
+            "parity {} needs protocol {}, this parity-collect {} speaks protocol {PROTOCOL}",
             hello.version,
             hello.protocol,
             env!("CARGO_PKG_VERSION"),
-            parity_proto::PROTOCOL_VERSION
         ));
     }
 

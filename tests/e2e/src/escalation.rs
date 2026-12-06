@@ -49,7 +49,7 @@ fn ping_sudo(vms: &Vms) -> Result<(), Failed> {
         .run()?
         .exit(0)?
         .own_lines(str![[r#"
-vm1: collect mode running, parity-collect VERSION (protocol 4)
+vm1: collect mode running, parity-collect VERSION (protocol 1.0)
 
 "#]])?;
     Ok(())
@@ -61,7 +61,7 @@ fn ping_su(vms: &Vms) -> Result<(), Failed> {
         .run()?
         .exit(0)?
         .own_lines(str![[r#"
-vm1: collect mode running, parity-collect VERSION (protocol 4)
+vm1: collect mode running, parity-collect VERSION (protocol 1.0)
 
 "#]])?;
     Ok(())
@@ -73,7 +73,7 @@ fn ping_root_without_escalation(vms: &Vms) -> Result<(), Failed> {
         .run()?
         .exit(0)?
         .own_lines(str![[r#"
-vm1: collect mode running, parity-collect VERSION (protocol 4)
+vm1: collect mode running, parity-collect VERSION (protocol 1.0)
 
 "#]])?;
     Ok(())
@@ -143,16 +143,16 @@ parity: invalid target '-oProxyCommand=x': a target must not start with '-'
 }
 
 /// Refused before the password prompt. The stand-in prints a hold line of
-/// protocol 99 (docs/collect-mode.md, Attaching).
+/// protocol 0.9, older than the CLI's (docs/collect-mode.md, Attaching).
 fn version_mismatch_before_password(vms: &Vms) -> Result<(), Failed> {
     let _old = vms.change(
         "vm1",
-        r#"printf '#!/bin/sh\necho "PARITY-HOLD 99 9.9.9 $$ 2f"\n' >/usr/local/bin/parity-collect-old &&
+        r#"printf '#!/bin/sh\necho "PARITY-HOLD 0 9 0.9.0 $$ 2f"\n' >/usr/local/bin/parity-collect-old &&
             chmod 755 /usr/local/bin/parity-collect-old"#,
         "rm -f /usr/local/bin/parity-collect-old",
     )?;
     vms.parity("ping --parity-path /usr/local/bin/parity-collect-old vm1").run()?.exit(2)?.own_lines(str![[r#"
-parity: version mismatch on vm1: local parity VERSION (protocol 4), remote parity 9.9.9 (protocol 99); install the same version on both sides
+parity: parity-collect 0.9.0 on vm1 speaks protocol 0.9, but parity VERSION needs protocol 1.0 or a later 1.x; install or upgrade the parity-collect package on vm1
 
 "#]])?;
     Ok(())

@@ -1,31 +1,33 @@
 //! Messages and their encoding.
 
 use crate::codec::{Decoder, Encoder};
-use crate::{Error, MAGIC};
+use crate::{Error, MAGIC, PROTOCOL, Protocol};
 
 // First message in each direction of a session.
 //
-// The encoding is fixed for all protocol versions: magic, u32 protocol
-// version, then the program version as a string.
+// The encoding is fixed for all protocol versions: magic, u32 major and u32
+// minor of the protocol, then the program version as a string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hello {
-    pub protocol: u32,
+    pub protocol: Protocol,
     // Version of the program, for error messages.
     pub version: String,
 }
 
 impl Hello {
-    pub fn current() -> Self {
+    // The hello of this build, from the program of `version`.
+    pub fn new(version: &str) -> Self {
         Hello {
-            protocol: crate::PROTOCOL_VERSION,
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol: PROTOCOL,
+            version: version.to_string(),
         }
     }
 
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Encoder::new();
         e.raw(&MAGIC);
-        e.u32(self.protocol);
+        e.u32(self.protocol.major);
+        e.u32(self.protocol.minor);
         e.str(&self.version);
         e.finish()
     }
@@ -35,10 +37,14 @@ impl Hello {
         if d.raw(MAGIC.len()).map_err(|_| Error::BadMagic)? != MAGIC {
             return Err(Error::BadMagic);
         }
-        let protocol = d.u32()?;
+        let major = d.u32()?;
+        let minor = d.u32()?;
         let version = d.str()?;
         d.finish()?;
-        Ok(Hello { protocol, version })
+        Ok(Hello {
+            protocol: Protocol { major, minor },
+            version,
+        })
     }
 }
 
@@ -444,7 +450,9 @@ mod tests {
 
     #[test]
     fn hello_round_trip() {
-        let h = Hello::current();
+        let h = Hello::new("1.2.3");
+        assert_eq!(h.protocol, PROTOCOL);
+        assert_eq!(h.version, "1.2.3");
         assert_eq!(Hello::decode(&h.encode()).unwrap(), h);
     }
 
@@ -460,10 +468,10 @@ mod tests {
     #[test]
     fn hello_encoding_is_stable() {
         let h = Hello {
-            protocol: 1,
+            protocol: Protocol { major: 1, minor: 2 },
             version: "0.1.0".into(),
         };
-        assert_eq!(h.encode(), b"PRTY\0\0\0\x01\0\0\0\x050.1.0");
+        assert_eq!(h.encode(), b"PRTY\0\0\0\x01\0\0\0\x02\0\0\0\x050.1.0");
     }
 
     #[test]

@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write;
 
+use parity_proto::PROTOCOL;
+
 use crate::attach::valid_nonce;
 
 pub(crate) const PREFIX: &str = "PARITY-HOLD";
@@ -33,17 +35,8 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
         eprintln!("parity-collect hold: {e}");
         return 3;
     }
-    let exe = std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str()).to_vec();
-    let hex: String = exe.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    });
-    let line = format!(
-        "{PREFIX} {} {} {} {hex}\n",
-        parity_proto::PROTOCOL_VERSION,
-        env!("CARGO_PKG_VERSION"),
-        std::process::id()
-    );
+    let exe = std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str());
+    let line = hold_line(std::process::id(), exe);
     let mut out = std::io::stdout().lock();
     if out
         .write_all(line.as_bytes())
@@ -55,6 +48,20 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
     drop(out);
     wait_for_hangup();
     0
+}
+
+// The line the CLI reads first: docs/collect-mode.md, Attaching.
+fn hold_line(pid: u32, exe: &[u8]) -> String {
+    let hex: String = exe.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    });
+    format!(
+        "{PREFIX} {} {} {} {pid} {hex}\n",
+        PROTOCOL.major,
+        PROTOCOL.minor,
+        env!("CARGO_PKG_VERSION"),
+    )
 }
 
 // Owner and mode of one path on the way from the binary up to `/`.
@@ -169,6 +176,19 @@ mod tests {
             &chain(file, dir),
             USER,
         )
+    }
+
+    #[test]
+    fn line() {
+        assert_eq!(
+            hold_line(42, b"/usr/bin/x"),
+            format!(
+                "PARITY-HOLD {} {} {} 42 2f7573722f62696e2f78\n",
+                PROTOCOL.major,
+                PROTOCOL.minor,
+                env!("CARGO_PKG_VERSION")
+            )
+        );
     }
 
     #[test]

@@ -88,7 +88,7 @@ The checks of steps 1 and 3 are in [collect-mode.md](collect-mode.md#attaching).
 
 ### Version and path
 
-The hold line carries the protocol version, so a mismatch is reported before anyone is asked for a password. The first message of every session carries it too, in an encoding that never changes (see Protocol).
+The hold line carries the protocol version, so a collector the CLI cannot use is reported before anyone is asked for a password. The first message of every session carries it too, in an encoding that never changes (see Protocol). The message says what to do: install or upgrade the package `parity-collect` on the target, or upgrade `parity` if the collector speaks a newer major of the protocol.
 
 The CLI runs `parity-collect` from the SSH user's `PATH`, or the path given with `--parity-path`. The escalated command uses the absolute path the holder reports, so sudo's `secure_path` and su's environment do not matter, and the same binary runs in both sessions. A missing binary therefore always shows up in the unprivileged session.
 
@@ -108,7 +108,7 @@ Each failure gets its own message:
 | `parity-collect` not found on the target | exit code 126 or 127; the message points to `--parity-path` |
 | not root with `--become none` | collect mode refuses |
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
-| version mismatch | the hold line or the first message; both versions are named |
+| a protocol the CLI cannot use | the hold line or the first message; both versions are named |
 | output that is not the protocol | for example from shell startup files |
 
 ## Protocol

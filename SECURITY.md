@@ -13,7 +13,7 @@ Please do not report security problems in public issues, pull requests or discus
 
 Please include:
 
-- the affected version (`parity --version`)
+- the affected version (`parity --version` or `parity-collect --version`)
 - the distribution and kernel of the workstation and of the target
 - how to reproduce the problem
 - who the attacker is (another user on the target, the SSH user, someone on the network, the user running the CLI) and what they gain

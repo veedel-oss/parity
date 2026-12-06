@@ -8,7 +8,7 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 Please include:
 
-- the version (`parity --version`; the CLI and the binary on the targets must be the same version)
+- the versions: `parity --version`, and `parity-collect --version` on the targets
 - the distribution and kernel of the workstation and of the targets
 - the command you ran, its output and its exit code (0 identical, 1 differences found, 2 error)
 - how privileges were escalated (`--become sudo`, `su` or `none`)

@@ -8,7 +8,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use parity_proto::{Hello, MAX_FRAME, Request, Response, read_frame, write_frame};
+use parity_proto::{
+    Hello, MAX_FRAME, PROTOCOL, Protocol, Request, Response, read_frame, write_frame,
+};
 use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
@@ -227,12 +229,20 @@ pub struct Connection {
     opts: SshOptions,
 }
 
-// Information the holder prints on its first line.
+// The holder's first line: docs/collect-mode.md, Attaching. Its fields up to
+// the version never change, so a collector of any protocol is recognised.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HoldLine {
-    pub protocol: u32,
+    pub protocol: Protocol,
     pub version: String,
+    // None if the fields after the version do not parse.
+    pub holder: Option<Holder>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Holder {
     pub pid: u32,
+    // Absolute path of the holder's binary, which the escalated command runs.
     pub exe: String,
 }
 
@@ -241,24 +251,49 @@ pub fn parse_hold_line(line: &str) -> Option<HoldLine> {
     if it.next()? != "PARITY-HOLD" {
         return None;
     }
-    let protocol = it.next()?.parse().ok()?;
+    let protocol = Protocol {
+        major: it.next()?.parse().ok()?,
+        minor: it.next()?.parse().ok()?,
+    };
     let version = it.next()?.to_string();
-    let pid = it.next()?.parse().ok()?;
-    let hex = it.next()?;
-    if it.next().is_some() || hex.len() % 2 != 0 {
-        return None;
-    }
-    let bytes: Option<Vec<u8>> = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-        .collect();
-    let exe = String::from_utf8(bytes?).ok()?;
+    let holder = (|| {
+        let pid = it.next()?.parse().ok()?;
+        let hex = it.next()?;
+        if it.next().is_some() || hex.len() % 2 != 0 {
+            return None;
+        }
+        let bytes: Option<Vec<u8>> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+            .collect();
+        let exe = String::from_utf8(bytes?).ok()?;
+        Some(Holder { pid, exe })
+    })();
     Some(HoldLine {
         protocol,
         version,
-        pid,
-        exe,
+        holder,
     })
+}
+
+// A line of the protocol session before the holder's: the holder, or None for
+// a line that is not the holder's, which is shown and skipped (for example
+// from shell startup files).
+pub fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
+    let unrecognised = || {
+        Error(format!(
+            "unrecognised answer from parity-collect on {hostname}: {}",
+            line.trim_end()
+        ))
+    };
+    let Some(hold) = parse_hold_line(line) else {
+        if line.starts_with("PARITY-HOLD") {
+            return Err(unrecognised());
+        }
+        return Ok(None);
+    };
+    check_protocol(hostname, PROTOCOL, hold.protocol, &hold.version)?;
+    hold.holder.map(Some).ok_or_else(unrecognised)
 }
 
 // The command run in the escalation session.
@@ -271,12 +306,27 @@ pub fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String
     }
 }
 
-fn version_mismatch(hostname: &str, protocol: u32, version: &str) -> Error {
-    Error(format!(
-        "version mismatch on {hostname}: local parity {} (protocol {}), remote parity {version} (protocol {protocol}); install the same version on both sides",
+// Whether the collector on HOSTNAME, of PROTOCOL and VERSION, serves a CLI
+// that needs NEEDED, this one's [`PROTOCOL`]: docs/protocol.md, Session.
+pub fn check_protocol(
+    hostname: &str,
+    needed: Protocol,
+    protocol: Protocol,
+    version: &str,
+) -> Result<()> {
+    if protocol.serves(needed) {
+        return Ok(());
+    }
+    let fix = if protocol.major > needed.major {
+        "upgrade parity on this machine".to_string()
+    } else {
+        format!("install or upgrade the parity-collect package on {hostname}")
+    };
+    bail!(
+        "parity-collect {version} on {hostname} speaks protocol {protocol}, but parity {} needs protocol {needed} or a later {}.x; {fix}",
         env!("CARGO_PKG_VERSION"),
-        parity_proto::PROTOCOL_VERSION,
-    ))
+        needed.major,
+    )
 }
 
 impl Connection {
@@ -323,7 +373,7 @@ impl Connection {
             stderr,
             _control: control,
             remote: Hello {
-                protocol: 0,
+                protocol: Protocol { major: 0, minor: 0 },
                 version: String::new(),
             },
             opts: opts.clone(),
@@ -361,14 +411,15 @@ impl Connection {
         ];
         let child = Self::spawn(hostname, opts, ssh_args(opts, &extra, target, &remote))?;
         let mut c = Self::from_child(hostname, opts, child, Some(control));
-        let hold = c.read_hold_line()?;
-        if hold.protocol != parity_proto::PROTOCOL_VERSION {
-            let e = version_mismatch(hostname, hold.protocol, &hold.version);
-            c.kill();
-            return Err(e);
-        }
+        let holder = match c.read_hold_line() {
+            Ok(h) => h,
+            Err(e) => {
+                c.kill();
+                return Err(e);
+            }
+        };
 
-        let cmd = escalation_command(b, &hold.exe, hold.pid, &nonce);
+        let cmd = escalation_command(b, &holder.exe, holder.pid, &nonce);
         let extra: [&OsStr; 3] = [OsStr::new("-tt"), OsStr::new("-S"), &ctl];
         let status = Command::new(&opts.ssh_program)
             .args(ssh_args(opts, &extra, target, &cmd))
@@ -401,7 +452,7 @@ impl Connection {
     // shell startup files) are shown and skipped.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    fn read_hold_line(&mut self) -> Result<HoldLine> {
+    fn read_hold_line(&mut self) -> Result<Holder> {
         for _ in 0..200 {
             let mut line = Vec::new();
             let n = (&mut self.stdout)
@@ -412,15 +463,8 @@ impl Connection {
                 return Err(self.ended_early());
             }
             let line = String::from_utf8_lossy(&line).to_string();
-            if let Some(h) = parse_hold_line(&line) {
+            if let Some(h) = hold_line(&self.hostname, &line)? {
                 return Ok(h);
-            }
-            if line.starts_with("PARITY-HOLD") {
-                bail!(
-                    "unrecognised answer from parity-collect on {}: {}",
-                    self.hostname,
-                    line.trim_end()
-                );
             }
             eprintln!("[{}] {}", self.hostname, line.trim_end());
         }
@@ -461,13 +505,12 @@ impl Connection {
             ),
             Err(e) => bail!("invalid hello from {}: {e}", self.hostname),
         };
-        if hello.protocol != parity_proto::PROTOCOL_VERSION {
-            let e = version_mismatch(&self.hostname, hello.protocol, &hello.version);
+        if let Err(e) = check_protocol(&self.hostname, PROTOCOL, hello.protocol, &hello.version) {
             self.kill();
             return Err(e);
         }
         self.remote = hello;
-        let ours = Hello::current().encode();
+        let ours = Hello::new(env!("CARGO_PKG_VERSION")).encode();
         self.write(&ours)
     }
 
@@ -646,21 +689,103 @@ mod tests {
     }
 
     #[test]
-    fn hold_line() {
-        let l = "PARITY-HOLD 1 0.1.0 1234 2f7573722f62696e2f706172697479\n";
+    fn hold_lines() {
+        let l = "PARITY-HOLD 1 2 0.1.0 1234 2f7573722f62696e2f706172697479\n";
         assert_eq!(
             parse_hold_line(l),
             Some(HoldLine {
-                protocol: 1,
+                protocol: Protocol { major: 1, minor: 2 },
                 version: "0.1.0".into(),
-                pid: 1234,
-                exe: "/usr/bin/parity".into()
+                holder: Some(Holder {
+                    pid: 1234,
+                    exe: "/usr/bin/parity".into()
+                }),
             })
         );
-        assert_eq!(parse_hold_line("PARITY-HOLD 1 0.1.0 x 2f"), None);
-        assert_eq!(parse_hold_line("PARITY-HOLD 1 0.1.0 1 2"), None);
-        assert_eq!(parse_hold_line("hello"), None);
-        assert_eq!(parse_hold_line("PARITY-HOLD 1 0.1.0 1 2f x"), None);
+        for l in [
+            "PARITY-HOLD 1 2 0.1.0",
+            "PARITY-HOLD 1 2 0.1.0 x 2f",
+            "PARITY-HOLD 1 2 0.1.0 1 2",
+            "PARITY-HOLD 1 2 0.1.0 1 zz",
+            "PARITY-HOLD 1 2 0.1.0 1 ff",
+            "PARITY-HOLD 1 2 0.1.0 1 2f x",
+        ] {
+            let h = parse_hold_line(l).unwrap();
+            assert_eq!(h.protocol, Protocol { major: 1, minor: 2 }, "{l}");
+            assert_eq!(h.holder, None, "{l}");
+        }
+        for l in [
+            "hello",
+            "PARITY-HOLD",
+            "PARITY-HOLD 1 2",
+            "PARITY-HOLD x 2 0.1.0 1 2f",
+            "PARITY-HOLD 1 x 0.1.0 1 2f",
+            "PARITY-HOLDER 1 2 0.1.0 1 2f",
+        ] {
+            assert_eq!(parse_hold_line(l), None, "{l}");
+        }
+    }
+
+    #[test]
+    fn holder_or_error() {
+        let ours = |rest: &str| {
+            let p = PROTOCOL;
+            format!("PARITY-HOLD {} {} 0.1.0 {rest}\n", p.major, p.minor)
+        };
+        let holder = hold_line("h", &ours("7 2f78")).unwrap();
+        assert_eq!(
+            holder,
+            Some(Holder {
+                pid: 7,
+                exe: "/x".into()
+            })
+        );
+        assert_eq!(hold_line("h", "Welcome\n").unwrap(), None);
+        assert_eq!(
+            hold_line("h", &ours("7")).unwrap_err().to_string(),
+            format!(
+                "unrecognised answer from parity-collect on h: {}",
+                ours("7").trim_end()
+            )
+        );
+        assert_eq!(
+            hold_line("h", "PARITY-HOLD 1\n").unwrap_err().to_string(),
+            "unrecognised answer from parity-collect on h: PARITY-HOLD 1"
+        );
+        // Another protocol is reported, whatever follows its version.
+        let other = format!("PARITY-HOLD {} 0 9.9.9 other fields\n", PROTOCOL.major + 1);
+        let e = hold_line("h", &other).unwrap_err().to_string();
+        assert!(
+            e.starts_with("parity-collect 9.9.9 on h speaks protocol"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn protocols() {
+        let p = |major, minor| Protocol { major, minor };
+        let needed = p(2, 3);
+        let check = |protocol| check_protocol("h", needed, protocol, "9.9.9");
+        assert!(check(p(2, 3)).is_ok());
+        assert!(check(p(2, 4)).is_ok());
+        let error = |protocol, fix: &str| {
+            format!(
+                "parity-collect 9.9.9 on h speaks protocol {protocol}, but parity {} needs protocol 2.3 or a later 2.x; {fix}",
+                env!("CARGO_PKG_VERSION")
+            )
+        };
+        let upgrade_parity = "upgrade parity on this machine";
+        let install = "install or upgrade the parity-collect package on h";
+        for (protocol, fix) in [
+            (p(3, 0), upgrade_parity),
+            (p(2, 2), install),
+            (p(1, 9), install),
+        ] {
+            assert_eq!(
+                check(protocol).unwrap_err().to_string(),
+                error(protocol, fix)
+            );
+        }
     }
 
     #[test]

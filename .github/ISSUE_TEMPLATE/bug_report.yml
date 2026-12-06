@@ -11,9 +11,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Parity version
-      description: Output of `parity --version`. The CLI and the binary on the targets must be the same version.
-      placeholder: parity X.Y.Z
+      label: Versions
+      description: Output of `parity --version`, and of `parity-collect --version` on the targets.
+      placeholder: parity X.Y.Z, parity-collect X.Y.Z
     validations:
       required: true
   - type: textarea

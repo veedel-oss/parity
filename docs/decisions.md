@@ -39,6 +39,12 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 - **Collect mode depends only on `parity-proto`, `libc` and `xxhash-rust`** (XXH3-128 for content hashes, see [architecture.md](architecture.md#content-hash)). Hashes and other security-relevant algorithms come from well-known libraries, never from this repository. The CLI takes the nonces for attaching from `rand`, a ChaCha CSPRNG seeded from the system's random source.
 - **clap without its features `color` and `suggestions`.** Help and errors are plain text without "did you mean" hints, which keeps the seven crates for terminal colours and string similarity out of `parity`.
 
+## Versions and releases
+
+- **`parity` and `parity-collect` have versions of their own,** each by SemVer against its own public interface: for `parity` the command line, the output formats, the exit codes and the files it reads and writes; for `parity-collect` the protocol and its internal command line (no argument, `hold`, `attach`, `--version` and the holder's line). A change to the CLI alone brings no new collector, so systems that have it installed get no needless update.
+- **The collector's major version is the protocol's major,** so an admin sees which collectors a CLI can use. A break of the protocol gives `parity-collect` a new major version, but not `parity`, since it breaks no user's script.
+- **The protocol has a major and a minor** (see [protocol.md](protocol.md#session)). An addition, such as a new request, raises only the minor, so it does not force every target to upgrade: the major must match, and the collector's minor must be at least the one the CLI needs.
+
 ## Output, name and distribution
 
 - **Exit codes as with `diff` and `cmp`:** 0 identical, 1 differences found, 2 error, when the comparison could not be completed (a target unreachable, `parity` not found on it, escalation failed, a protocol error). Files skipped on purpose (size limit, sensitive or excluded paths) are listed in the report but do not change the exit code.
