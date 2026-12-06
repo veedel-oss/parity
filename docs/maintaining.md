@@ -9,7 +9,7 @@ It changes only with a commit, and Dependabot proposes updates after a 7-day wai
 
 Only mutation testing and the fuzz targets use the current nightly. 
 
-## Static release build
+## Static release builds
 
 The release binaries are built for `x86_64-unknown-linux-musl` and are fully static. No C code is compiled: `rust-lld` from the pinned toolchain links them against the musl of Rust's target, not the system's linker (`.cargo/config.toml`).
 
@@ -22,31 +22,32 @@ A `RUSTFLAGS` from the environment replaces these flags without an error. CI the
 
 Everything built for the build machine itself is linked with its `cc`: development builds and tests, and the build scripts and proc macros of the dependencies. So building needs a C compiler.
 
-CI builds both binaries and checks that each is static and smaller than 5 MB.
+Each binary is built on its own, with `cargo build -p parity` and `cargo build -p parity-collect`. Built together, Cargo would unify the features of the crates both use, so `parity` would come out with other bytes than when built alone; and building the collector runs no build script or proc macro of the CLI's crates. CI, the e2e tests and the release build them the same way, so the release holds the tested bytes. CI checks that each binary is static and smaller than 5 MB.
 
 ## Releases
 
-Pushing a signed tag runs `.github/workflows/release.yml`:
+`parity` and `parity-collect` are released on their own, each with its own version and changelog: `CHANGELOG.md` for `parity`, `crates/parity-collect/CHANGELOG.md` for `parity-collect` (see [decisions.md](decisions.md#versions-and-releases)). Pushing a signed tag runs `.github/workflows/release.yml` for the package the tag names:
 
 ```bash
-git tag -s v<version> -m "Release v<version>"
+git tag -s parity-v<version> -m "Release parity <version>"
+git tag -s parity-collect-v<version> -m "Release parity-collect <version>"
 ```
 
-Tag only a commit on `main` on which `ci.yml` and `e2e.yml` passed: the release workflow does not run the tests. Until the release, the section of the version in `CHANGELOG.md` is headed `## <version> (unreleased)`, without a date. The tagged commit drops the marker, otherwise the build job stops.
+Tag only a commit on `main` on which `ci.yml` and `e2e.yml` passed: the release workflow does not run the tests. Until the release, the section of the version in the package's changelog is headed `## <version> (unreleased)`, without a date. The tagged commit drops the marker, otherwise the build job stops.
 
 | Job | What it does | Access |
 | --- | --- | --- |
-| build | builds the binary, checks that it is static, that `parity --version` matches the tag and the changelog heading, and builds the Debian package | read only, no OIDC token, no stored credentials, as it runs the build scripts of the dependencies |
+| build | builds the package's binary, checks that it is static, that its `--version` matches the tag and the changelog heading, and builds the Debian package | read only, no OIDC token, no stored credentials, as it runs the build scripts of the dependencies |
 | release | after the maintainer's approval in the environment `release`: attests the build provenance of the binary and the package, and creates a draft release | write, but runs no code of the project |
 
-The draft release holds:
+The draft release, titled `<package> <version>`, holds:
 
 | File | Content |
 | --- | --- |
-| `parity-<version>-x86_64-unknown-linux-musl` | the static binary |
-| `parity_<version>_amd64.deb` | the Debian package |
+| `<package>-<version>-x86_64-unknown-linux-musl` | the static binary |
+| `<package>_<version>_amd64.deb` | the Debian package |
 | `SHA256SUMS` | the checksums of both |
-| release notes | the section of `CHANGELOG.md` for the version |
+| release notes | the section of the package's changelog for the version |
 
 The maintainer publishes the draft. The provenance can be checked with `gh attestation verify <file> --repo veedel-oss/parity`.
 
@@ -127,6 +128,6 @@ The maintainer sets these on GitHub, not in the repository, so that only the mai
 
 - Organisation: the maintainer is the only owner, the base permission gives members no write access, and two-factor authentication is required.
 - Repository: nobody else has write, maintain or admin access. Releases are immutable.
-- Rulesets: only organisation owners can push `v*` tags. The CI jobs are required status checks, so renaming a job needs a change of the ruleset.
+- Rulesets: only organisation owners can push `parity-v*` and `parity-collect-v*` tags. The CI jobs are required status checks, so renaming a job needs a change of the ruleset.
 - Actions: only the actions the workflows use are allowed, those of GitHub and `hadolint/hadolint-action`, each pinned to a full-length commit SHA. The default `GITHUB_TOKEN` is read-only and cannot create or approve pull requests, and workflows from fork pull requests of external contributors need approval. Only the release job has write access, and the update job of `e2e-images.yml`, as a GitHub App that may only write contents and pull requests ([Cloud images](#cloud-images)).
 - Security: Dependabot alerts and security updates, Secret Protection (secret scanning and push protection) and private vulnerability reporting are enabled.

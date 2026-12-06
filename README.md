@@ -41,26 +41,28 @@ Each target only needs `parity-collect`, a running SSH server and sudo or su. No
 
 ## Installation
 
-Install Parity on your workstation and on every machine you want to compare, in the same version everywhere. Each [release](https://github.com/veedel-oss/parity/releases) has two files:
+Install `parity` on your workstation and `parity-collect` on every machine you want to compare. Each has [releases](https://github.com/veedel-oss/parity/releases) of its own, with two files:
 
-- `parity_<version>_amd64.deb`, the Debian package for Debian and its derivatives. It installs `/usr/bin/parity`:
+- `parity_<version>_amd64.deb` and `parity-collect_<version>_amd64.deb`, the Debian packages for Debian and its derivatives. They install `/usr/bin/parity` and `/usr/bin/parity-collect`:
 
   ```bash
-  sudo apt install ./parity_<version>_amd64.deb
+  sudo apt install ./parity_<version>_amd64.deb           # on your workstation
+  sudo apt install ./parity-collect_<version>_amd64.deb   # on each machine to compare
   ```
 
-- `parity-<version>-x86_64-unknown-linux-musl`, the same static binary on its own, for any other Linux:
+- `parity-<version>-x86_64-unknown-linux-musl` and `parity-collect-<version>-x86_64-unknown-linux-musl`, the same static binaries on their own, for any other Linux:
 
   ```bash
   sudo install -o root -g root -m 0755 parity-<version>-x86_64-unknown-linux-musl /usr/local/bin/parity
+  sudo install -o root -g root -m 0755 parity-collect-<version>-x86_64-unknown-linux-musl /usr/local/bin/parity-collect
   ```
 
-Parity refuses to start a binary as root that users other than root and the SSH user could change, so keep it in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
+Use the latest release of each. `parity` checks the collector on each machine before it asks for a password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root from a binary that users other than root and the SSH user could change, so keep it in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
 
 ## Usage
 
 ```bash
-# on your workstation; parity is installed on both targets
+# on your workstation; parity-collect is installed on both targets
 parity compare host-a ssh://user@host-b:2222
 ```
 

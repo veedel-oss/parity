@@ -35,10 +35,12 @@ Not vulnerabilities: what the user who can become root on the target can see by 
 
 ## Verifying a release
 
-Every release has a `SHA256SUMS` file, and the binary and the Debian package each have a build provenance attestation, which shows that the file was built from the tagged commit by the release workflow of this repository. The package contains exactly the binary released on its own.
+`parity` and `parity-collect` have releases of their own. Every release has a `SHA256SUMS` file, and its binary and its Debian package each have a build provenance attestation, which shows that the file was built from the tagged commit by the release workflow of this repository. The package contains exactly the binary released on its own. For a release of `parity`:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify parity-<version>-x86_64-unknown-linux-musl --repo veedel-oss/parity
 gh attestation verify parity_<version>_amd64.deb --repo veedel-oss/parity
 ```
+
+For `parity-collect`, the same with `parity-collect-<version>-x86_64-unknown-linux-musl` and `parity-collect_<version>_amd64.deb`.

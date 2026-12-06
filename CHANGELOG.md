@@ -1,5 +1,7 @@
 # Changelog
 
+The changelog of `parity`, the CLI. The collector `parity-collect` has its own, [crates/parity-collect/CHANGELOG.md](crates/parity-collect/CHANGELOG.md).
+
 ## 0.0.1 (unreleased)
 
 First release.

@@ -68,9 +68,20 @@ impl Vms {
         ) {
             (Some(bin), Some(collect_bin)) => (bin, collect_bin),
             (None, None) => {
-                run(Command::new("cargo")
-                    .args(["build", "--release", "--locked", "--target", TARGET])
-                    .current_dir(&root))?;
+                // Each on its own, as the release builds it.
+                for package in ["parity", "parity-collect"] {
+                    run(Command::new("cargo")
+                        .args([
+                            "build",
+                            "--release",
+                            "--locked",
+                            "--target",
+                            TARGET,
+                            "-p",
+                            package,
+                        ])
+                        .current_dir(&root))?;
+                }
                 (built("parity"), built("parity-collect"))
             }
             _ => {

@@ -84,8 +84,10 @@ build: ## Build all targets of the workspace (development build)
 test: ## Run the workspace tests
 	cargo test --workspace --locked
 
+# Each binary on its own: docs/maintaining.md, Static release builds.
 static: ## Build the static release binaries and check them as CI does
-	cargo build --release --locked --target $(TARGET)
+	cargo build --release --locked --target $(TARGET) -p parity
+	cargo build --release --locked --target $(TARGET) -p parity-collect
 	@for bin in $(BINS); do \
 		info=$$(file "$$bin"); \
 		echo "$$info"; \

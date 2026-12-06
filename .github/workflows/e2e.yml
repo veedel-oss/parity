@@ -80,7 +80,9 @@ jobs:
           key: e2e-build-${{ hashFiles('Cargo.lock', 'tests/e2e/Cargo.lock', 'rust-toolchain.toml') }}
       - name: cargo build
         run: |
-          cargo build --release --locked --target x86_64-unknown-linux-musl
+          # Each binary on its own, as the release builds it (docs/maintaining.md, Static release builds).
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p parity
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-collect
           mkdir -p e2e-build/tests
           cp target/x86_64-unknown-linux-musl/release/{parity,parity-collect} e2e-build/
           cargo test --workspace --locked --target x86_64-unknown-linux-musl --no-run \

@@ -54,7 +54,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --all-targets --locked
 cargo test --workspace --locked
-cargo build --release --locked --target x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl -p parity
+cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-collect
 ```
 
 `make check` runs all checks of CI, including shellcheck, hadolint and the dependency checks, and fails on warnings as CI does. `make help` lists the single steps, such as `make fmt`, `make lint`, `make test` and `make static`.
@@ -87,7 +88,8 @@ Dockerfiles must pass `hadolint` with the strict settings of `.hadolint.yaml`, w
 The release builds the Debian packages `parity` and `parity-collect` with `packaging/deb/build.sh` (`.github/workflows/release.yml`), from the binaries that CI and the e2e tests test; nothing else builds them. The script packages a static binary as it is, with its changelog, control file and copyright file, and needs `dpkg-deb`, which comes with dpkg (on Debian and Ubuntu always installed, elsewhere usually as the package `dpkg`). To build them locally as the release does:
 
 ```bash
-cargo build --release --locked --target x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl -p parity
+cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-collect
 packaging/deb/build.sh target/x86_64-unknown-linux-musl/release/parity target/
 packaging/deb/build.sh target/x86_64-unknown-linux-musl/release/parity-collect target/
 ```
@@ -103,7 +105,7 @@ The script prints the path of the package, here `target/parity_<version>_amd64.d
 - Never implement hashing, cryptography, random number generation or other security-relevant algorithms yourself. Use well-known, maintained crates (content hashes from `xxhash-rust`, random tokens from `rand`).
 - Write the code yourself for this repository. Do not copy code from other projects.
 - No company-specific data anywhere: no real host names, IP addresses, user names or configuration, not in code, tests, examples or commit messages. Use names like `host-a` or `vm1`, and the documentation addresses `192.0.2.0/24` and `example.com`.
-- Keep the documentation in step with the code: the README, the help texts of the CLI and `docs/architecture.md`. Describe user-visible changes in one line for `CHANGELOG.md`, in the section of the next version, headed `## <version> (unreleased)`. The release drops the marker; there are no dates.
+- Keep the documentation in step with the code: the README, the help texts of the CLI and `docs/architecture.md`. Describe user-visible changes in one line for the changelog, `CHANGELOG.md` for `parity` and `crates/parity-collect/CHANGELOG.md` for `parity-collect`, in the section of the next version, headed `## <version> (unreleased)`. The release drops the marker; there are no dates.
 
 ## Pull requests
 

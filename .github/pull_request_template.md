@@ -13,7 +13,7 @@
 - [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass
 - [ ] e2e tests run locally (`make e2e OS=<os>`), or the reason why not is given above
 - [ ] README, help texts and `docs/architecture.md` describe the change, where needed
-- [ ] A user-visible change comes with one line for `CHANGELOG.md`
+- [ ] A user-visible change comes with one line for `CHANGELOG.md`, or for `crates/parity-collect/CHANGELOG.md` if it changes the collector
 - [ ] No new dependency in `parity-collect`, or the reason is given above
 - [ ] Collect mode stays read-only and only collects raw data
 - [ ] No company-specific or personal data: no real host names, addresses, user names or configuration

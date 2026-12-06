@@ -127,7 +127,10 @@ jobs:
             target
           key: build-static-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: cargo build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        # Each binary on its own: docs/maintaining.md, Static release builds.
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }} -p parity
+          cargo build --release --locked --target ${{ matrix.target }} -p parity-collect
       - name: check static linking and size
         run: |
           for bin in target/${{ matrix.target }}/release/{parity,parity-collect}; do
