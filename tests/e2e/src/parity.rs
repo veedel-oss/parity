@@ -73,7 +73,7 @@ pub(crate) struct Outcome {
 #[derive(Debug)]
 pub(crate) struct TimedOut;
 
-impl Run<'_> {
+impl<'a> Run<'a> {
     /// Typed at the next password prompt; the last one is repeated.
     pub(crate) fn password(mut self, password: &str) -> Self {
         self.passwords.push(password.to_owned());
@@ -87,34 +87,22 @@ impl Run<'_> {
 
     /// Types Ctrl-C once FLAG is set and every password has been typed, so
     /// the test decides when it comes, not a delay.
-    pub(crate) fn interrupt_when<'b>(self, flag: &'b AtomicBool, timeout: Duration) -> Run<'b>
-    where
-        Self: 'b,
-    {
-        Run {
-            interrupt: Some(flag),
-            timeout,
-            ..self
-        }
+    pub(crate) fn interrupt_when(mut self, flag: &'a AtomicBool, timeout: Duration) -> Self {
+        self.interrupt = Some(flag);
+        self.timeout = timeout;
+        self
     }
 
     /// On a terminal, as a person would run it: the password goes to the
     /// terminal, never to Parity.
     pub(crate) fn run(self) -> Result<Outcome, Failed> {
+        let timeout = self.timeout;
         self.run_until_timeout()?
-            .map_err(|TimedOut| format!("not finished after {:?}", self.timeout).into())
+            .map_err(|TimedOut| format!("not finished after {timeout:?}").into())
     }
 
-    pub(crate) fn run_until_timeout(&self) -> Result<Result<Outcome, TimedOut>, Failed> {
-        let mut command = Command::new(self.command.get_program());
-        command.args(self.command.get_args());
-        for (name, value) in self.command.get_envs() {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
-        }
-        let mut session = expectrl::Session::spawn(command)?;
+    pub(crate) fn run_until_timeout(self) -> Result<Result<Outcome, TimedOut>, Failed> {
+        let mut session = expectrl::Session::spawn(self.command)?;
         let deadline = Instant::now() + self.timeout;
         let mut out = Vec::new();
         let mut asked = 0;
