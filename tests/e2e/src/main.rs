@@ -36,7 +36,7 @@ fn main() {
     args.test_threads.get_or_insert(4);
     let os = std::env::var("PARITY_E2E_OS").unwrap_or_default();
     if !args.list
-        && let Err(e) = vms::image_url(&os)
+        && let Err(e) = vms::Image::of(&os)
     {
         eprintln!("error: {e}");
         std::process::exit(2);

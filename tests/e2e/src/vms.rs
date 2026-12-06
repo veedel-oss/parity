@@ -48,7 +48,6 @@ impl Vms {
     pub(crate) fn boot(os: &str) -> Result<Self, Failed> {
         let root = repository();
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let url = image_url(os)?;
         let cache = std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
@@ -56,7 +55,7 @@ impl Vms {
             .join("parity-vm");
         fs::create_dir_all(&cache)?;
         let image = format!("{os}.qcow2");
-        download_image(&url, &cache.join(&image))?;
+        Image::of(os)?.download(&cache.join(&image))?;
 
         let bin = if let Some(bin) = prebuilt("PARITY_E2E_BIN") {
             bin
@@ -431,42 +430,77 @@ pub(crate) fn prebuilt(var: &str) -> Option<PathBuf> {
         .map(|v| repository().join(v))
 }
 
-pub(crate) fn image_url(os: &str) -> Result<String, String> {
-    let images = include_str!("../images.txt");
-    let mut known = Vec::new();
-    for line in images.lines().filter(|line| !line.starts_with('#')) {
-        if let Some((name, url)) = line.split_once(' ') {
+/// An OS's line in images.txt.
+pub(crate) struct Image {
+    url: String,
+    sha512: String,
+}
+
+impl Image {
+    pub(crate) fn of(os: &str) -> Result<Self, String> {
+        let images = include_str!("../images.txt");
+        let mut known = Vec::new();
+        for line in images.lines().filter(|line| !line.starts_with('#')) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let [name, url, sha512] = fields[..] else {
+                return Err(format!("images.txt: not 'OS URL SHA512': {line}"));
+            };
             if name == os {
-                return Ok(url.to_owned());
+                return Ok(Self {
+                    url: url.to_owned(),
+                    sha512: sha512.to_owned(),
+                });
             }
             known.push(name);
         }
+        Err(format!(
+            "set PARITY_E2E_OS to one of {}, not '{os}'",
+            known.join(", ")
+        ))
     }
-    Err(format!(
-        "set PARITY_E2E_OS to one of {}, not '{os}'",
-        known.join(", ")
-    ))
+
+    /// FILE is kept if its SHA512 matches, downloaded again otherwise. A download that is unfinished or does not match never replaces FILE.
+    fn download(&self, file: &Path) -> Result<(), Failed> {
+        if file.exists() && sha512(file)? == self.sha512 {
+            return Ok(());
+        }
+        let part = file.with_extension("qcow2.part");
+        let _ = fs::remove_file(&part);
+        eprintln!("downloading {}", self.url);
+        let checked = self.fetch(&part).and_then(|()| {
+            let sha512 = sha512(&part)?;
+            if sha512 == self.sha512 {
+                Ok(())
+            } else {
+                Err(format!("{}: SHA512 {sha512}, not as in images.txt", self.url).into())
+            }
+        });
+        match checked {
+            Ok(()) => Ok(fs::rename(&part, file)?),
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                Err(e)
+            }
+        }
+    }
+
+    /// Retries also after a lost connection or a stall below 10 kB/s for 30 s, and resumes where it stopped (-C -), maybe from another
+    /// mirror: the SHA512 decides.
+    fn fetch(&self, part: &Path) -> Result<(), Failed> {
+        run(Command::new("curl")
+            .args(["-fsSL", "--connect-timeout", "10"])
+            .args(["--retry", "5", "--retry-delay", "5", "--retry-all-errors"])
+            .args(["--speed-limit", "10000", "--speed-time", "30"])
+            .args(["-C", "-", "-o"])
+            .arg(part)
+            .arg(&self.url))?;
+        Ok(())
+    }
 }
 
-/// Only if the server's file is newer: -z compares with the time of FILE, -R
-/// sets it. An unfinished download never replaces FILE.
-fn download_image(url: &str, file: &Path) -> Result<(), Failed> {
-    let part = file.with_extension("qcow2.part");
-    let _ = fs::remove_file(&part);
-    let mut curl = Command::new("curl");
-    curl.args(["-fsSL", "-R", "-o"]).arg(&part);
-    if file.exists() {
-        curl.arg("-z").arg(file);
-    } else {
-        eprintln!("downloading {url}");
-    }
-    run(curl.arg(url))?;
-    // Missing or empty if FILE is up to date.
-    if fs::metadata(&part).is_ok_and(|m| m.len() > 0) {
-        fs::rename(&part, file)?;
-    }
-    let _ = fs::remove_file(&part);
-    Ok(())
+fn sha512(file: &Path) -> Result<String, Failed> {
+    let out = run(Command::new("sha512sum").arg(file))?;
+    Ok(out.split_whitespace().next().unwrap_or_default().to_owned())
 }
 
 pub(crate) fn message(failed: &Failed) -> String {

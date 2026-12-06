@@ -93,6 +93,14 @@ The cargo tools that `make` runs, cargo-deny, cargo-fuzz and cargo-mutants, are 
 
 The e2e tests in `tests/e2e` are never shipped, so `make deny` checks their dependencies only for advisories and sources, with `tests/e2e/deny.toml`; in CI `e2e.yml` does. It ignores an unmaintained crate only when no maintained release exists, with the reason.
 
+## Cloud images
+
+`tests/e2e/images.txt` pins the cloud image of each OS of the e2e tests to one build, with its SHA512, from a server that keeps old builds, so a pinned image stays available. `tests/e2e/update-images.sh` pins the newest build of each OS, with a function per kind of OS; it fails for an OS it has none for. For Debian, it takes the newest dated folder of the release on cloud.debian.org and the SHA512 from the folder's `SHA512SUMS`.
+
+`.github/workflows/e2e-images.yml` runs the script every night. When it pins a newer image, it pushes the change to the branch `e2e-images` and opens a pull request, so the e2e tests run on the new images before they reach `main`. A pull request opened with the default `GITHUB_TOKEN` starts no workflow, so the job pushes and opens it as a GitHub App of the organisation, with a token that `actions/create-github-app-token` makes for the run. The app may only write contents and pull requests, and is installed on this repository only. Its App ID and private key are the secrets `E2E_IMAGES_APP_ID` and `E2E_IMAGES_APP_KEY` of the environment `e2e-images`, which only `main` may use.
+
+`e2e.yml` caches each image under a key made from its line in `images.txt`, without a request to the image's server, so the tests run from the cache while that server is down. Without a cache entry, a download that fails after its retries fails the job, and an image whose SHA512 does not match always does. A cache entry not used for 7 days expires: `e2e-images.yml` also restores the entries of `main` every night.
+
 ## Code scanning
 
 `.github/workflows/codeql.yml` runs CodeQL on the Rust code and the workflows with the `security-extended` queries, on every push to `main`, every pull request and once a week. `.github/codeql/codeql-config.yml` leaves out `tests/e2e`: the e2e tests are never shipped, and the fixed passwords of their VMs and the paths they pass to curl and ssh are no findings. CodeQL's default setup on GitHub is off, since it cannot leave out a path.
@@ -120,5 +128,5 @@ The maintainer sets these on GitHub, not in the repository, so that only the mai
 - Organisation: the maintainer is the only owner, the base permission gives members no write access, and two-factor authentication is required.
 - Repository: nobody else has write, maintain or admin access. Releases are immutable.
 - Rulesets: only organisation owners can push `v*` tags. The CI jobs are required status checks, so renaming a job needs a change of the ruleset.
-- Actions: only the actions the workflows use are allowed, those of GitHub and `hadolint/hadolint-action`, each pinned to a full-length commit SHA. The default `GITHUB_TOKEN` is read-only and cannot create or approve pull requests, and workflows from fork pull requests of external contributors need approval. Only the release job has write access.
+- Actions: only the actions the workflows use are allowed, those of GitHub and `hadolint/hadolint-action`, each pinned to a full-length commit SHA. The default `GITHUB_TOKEN` is read-only and cannot create or approve pull requests, and workflows from fork pull requests of external contributors need approval. Only the release job has write access, and the update job of `e2e-images.yml`, as a GitHub App that may only write contents and pull requests ([Cloud images](#cloud-images)).
 - Security: Dependabot alerts and security updates, Secret Protection (secret scanning and push protection) and private vulnerability reporting are enabled.

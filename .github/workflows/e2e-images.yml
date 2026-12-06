@@ -1,0 +1,118 @@
+# The cloud images of the e2e tests: a pull request when an OS has newer ones, and the image cache of e2e.yml kept from expiring
+# (docs/maintaining.md, Cloud images).
+name: e2e images
+
+on:
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Without a shell, Actions runs bash without -u and pipefail.
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  update:
+    name: update images
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    # Its secrets are given only to this job, and only on main.
+    environment: e2e-images
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pin the newest images
+        id: pin
+        env:
+          BRANCH: e2e-images
+        run: |
+          tests/e2e/update-images.sh
+          if git diff --quiet; then
+            echo "The images are up to date."
+          elif git fetch --quiet origin "$BRANCH" 2>/dev/null &&
+            git diff --quiet FETCH_HEAD -- tests/e2e/images.txt; then
+            echo "Already proposed on $BRANCH."
+          else
+            git diff
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+      # A token of the GitHub App: a pull request opened with GITHUB_TOKEN starts no workflow, so CI would not run on it.
+      # client-id also takes the App ID.
+      - name: App token
+        id: app
+        if: steps.pin.outputs.changed
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.E2E_IMAGES_APP_ID }}
+          private-key: ${{ secrets.E2E_IMAGES_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open a pull request
+        if: steps.pin.outputs.changed
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          BRANCH: e2e-images
+        run: |
+          gh auth setup-git
+          id=$(gh api "/users/$BOT" --jq .id)
+          git config user.name "$BOT"
+          git config user.email "$id+$BOT@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit --quiet -m 'Update the cloud images of the e2e tests' tests/e2e/images.txt
+          git push --force origin "$BRANCH"
+          open=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[]')
+          if [ -z "$open" ]; then
+            gh pr create --head "$BRANCH" --title 'Update the cloud images of the e2e tests' \
+              --body 'The newest cloud images of the OSes, pinned by `tests/e2e/update-images.sh`.'
+          fi
+
+  oses:
+    name: list OSes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: List OSes
+        id: list
+        run: |
+          list=$(awk '!/^#/ && NF { print $1 }' tests/e2e/images.txt | jq -Rsc 'split("\n")[:-1]')
+          echo "list=$list" >>"$GITHUB_OUTPUT"
+
+  # Restores the entries that e2e.yml saved on main, which pull requests use too; a miss is no error, the next e2e run on main saves them again.
+  keep:
+    name: keep image cache ${{ matrix.os }}
+    needs: oses
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.oses.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As in e2e.yml; change the key in both.
+      - name: Image version
+        id: image
+        env:
+          OS: ${{ matrix.os }}
+        run: |
+          read -r _ url sha < <(awk -v os="$OS" '$1 == os' tests/e2e/images.txt)
+          file=${url##*/}
+          echo "key=parity-vm-${file%.qcow2}-${sha:0:16}" >>"$GITHUB_OUTPUT"
+      - name: Restore image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/parity-vm
+          key: ${{ steps.image.outputs.key }}

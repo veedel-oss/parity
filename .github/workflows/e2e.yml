@@ -149,18 +149,21 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # The cache key changes when a new image is published.
+      # The image and its SHA512 from images.txt, without a request, so a cached image is used while its server is down.
+      # e2e-images.yml keeps the entries of main from expiring; change the key in both.
       - name: Image version
         id: image
+        env:
+          OS: ${{ matrix.os }}
         run: |
-          url=$(awk -v os=${{ matrix.os }} '$1 == os { print $2 }' tests/e2e/images.txt)
-          modified=$(curl -fsSIL "$url" | tr -d '\r' | sed -n 's/^last-modified: //Ip' | tail -1)
-          echo "version=$(echo "$url $modified" | sha256sum | cut -c1-16)" >>"$GITHUB_OUTPUT"
+          read -r _ url sha < <(awk -v os="$OS" '$1 == os' tests/e2e/images.txt)
+          file=${url##*/}
+          echo "key=parity-vm-${file%.qcow2}-${sha:0:16}" >>"$GITHUB_OUTPUT"
       - name: Cache image
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/parity-vm
-          key: parity-vm-${{ matrix.os }}-${{ steps.image.outputs.version }}
+          key: ${{ steps.image.outputs.key }}
       - name: run
         env:
           PARITY_E2E_OS: ${{ matrix.os }}
