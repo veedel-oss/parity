@@ -15,7 +15,7 @@ mod workspace;
 use std::sync::{Arc, OnceLock};
 
 use libtest_mimic::{Arguments, Failed, Trial};
-use vms::Vms;
+use vms::{Vms, message};
 
 pub(crate) type Test = fn(&Vms) -> Result<(), Failed>;
 
@@ -46,7 +46,7 @@ fn main() {
 
     // Booted by the first test that runs, so --list or a filter that matches
     // nothing boots no VM.
-    let vms: Arc<OnceLock<Result<Vms, String>>> = Arc::default();
+    let vms: Arc<OnceLock<Result<Vms, Failed>>> = Arc::default();
     let mut trials = [
         ("workspace", workspace::TESTS),
         ("escalation", escalation::TESTS),
@@ -74,7 +74,7 @@ fn main() {
             Trial::test(format!("{module}::{name}"), move || {
                 match vms.get_or_init(|| Vms::boot(&os)) {
                     Ok(vms) => vms.run_test(access, test),
-                    Err(e) => Err(format!("VMs did not come up: {e}").into()),
+                    Err(e) => Err(format!("VMs did not come up: {}", message(e)).into()),
                 }
             })
         })

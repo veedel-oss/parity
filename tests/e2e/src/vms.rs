@@ -46,7 +46,7 @@ pub(crate) struct Vms {
 }
 
 impl Vms {
-    pub(crate) fn boot(os: &str) -> Result<Self, String> {
+    pub(crate) fn boot(os: &str) -> Result<Self, Failed> {
         let root = repository();
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let url = image_url(os)?;
@@ -55,7 +55,7 @@ impl Vms {
             .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
             .ok_or("neither XDG_CACHE_HOME nor HOME set")?
             .join("parity-vm");
-        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&cache)?;
         let image = format!("{os}.qcow2");
         download_image(&url, &cache.join(&image))?;
 
@@ -83,21 +83,18 @@ impl Vms {
                 .map_err(|e| format!("building the runner image: {e}"))?,
         };
 
-        let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let work = tempfile::tempdir()?;
         let key = work.path().join("key");
         run(Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-f"])
             .arg(&key))?;
-        let public_key =
-            fs::read_to_string(key.with_extension("pub")).map_err(|e| e.to_string())?;
+        let public_key = fs::read_to_string(key.with_extension("pub"))?;
 
         let mut ssh_config = String::new();
         let mut containers = Vec::new();
         for vm in NAMES {
             let container = start_vm(&runner, vm, &image, &cache, &public_key)?;
-            let port = container
-                .get_host_port_ipv4(2222.tcp())
-                .map_err(|e| e.to_string())?;
+            let port = container.get_host_port_ipv4(2222.tcp())?;
             write!(
                 ssh_config,
                 "Host {vm}\n  HostName 127.0.0.1\n  Port {port}\n  User tester\n  \
@@ -109,7 +106,7 @@ impl Vms {
             containers.push(container);
         }
         let ssh_config_path = work.path().join("ssh_config");
-        fs::write(&ssh_config_path, ssh_config).map_err(|e| e.to_string())?;
+        fs::write(&ssh_config_path, ssh_config)?;
 
         let vms = Self {
             root,
@@ -124,7 +121,7 @@ impl Vms {
         for (vm, container) in NAMES.iter().zip(&vms.containers) {
             vms.wait_for(vm, container)?;
             vms.install_parity(vm)?;
-            let kernel = vms.ssh(vm, "uname -r").map_err(|e| message(&e))?;
+            let kernel = vms.ssh(vm, "uname -r")?;
             eprintln!("{vm}: {os}, Linux {}", kernel.trim());
         }
         Ok(vms)
@@ -183,7 +180,7 @@ impl Vms {
             .expect("piped")
             .write_all(input.as_bytes())?;
         let out = child.wait_with_output()?;
-        check(&format!("ssh {target} {script}"), &out).map_err(Failed::from)
+        check(&format!("ssh {target} {script}"), &out)
     }
 
     /// Runs TEST with what ACCESS asks for: tests that only read run at the
@@ -303,7 +300,7 @@ impl Vms {
         Ok(())
     }
 
-    fn wait_for(&self, vm: &str, container: &Container<GenericImage>) -> Result<(), String> {
+    fn wait_for(&self, vm: &str, container: &Container<GenericImage>) -> Result<(), Failed> {
         eprintln!("waiting for {vm}");
         // A deadline, not a count of tries: one try can take seconds.
         let deadline = Instant::now() + Duration::from_secs(600);
@@ -322,20 +319,19 @@ impl Vms {
         Err(format!(
             "{vm} did not come up; its console ended with:\n{}",
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        ))
+        )
+        .into())
     }
 
     /// Owned by root: the CLI refuses a binary that other users can change.
-    fn install_parity(&self, vm: &str) -> Result<(), String> {
-        self.copy(vm, std::slice::from_ref(&self.bin), "/tmp/parity")
-            .map_err(|e| message(&e))?;
+    fn install_parity(&self, vm: &str) -> Result<(), Failed> {
+        self.copy(vm, std::slice::from_ref(&self.bin), "/tmp/parity")?;
         self.ssh(
             vm,
             r#"echo testerpw | sudo -S -p "" sh -c "
                 install -o root -g root -m 0755 /tmp/parity /usr/local/bin/parity &&
                 install -o root -g root -m 0600 ~tester/.ssh/authorized_keys /root/.ssh/authorized_keys""#,
-        )
-        .map_err(|e| message(&e))?;
+        )?;
         Ok(())
     }
 }
@@ -366,7 +362,7 @@ fn start_vm(
     image: &str,
     cache: &Path,
     public_key: &str,
-) -> Result<Container<GenericImage>, String> {
+) -> Result<Container<GenericImage>, Failed> {
     let key = public_key.trim();
     let user_data = format!(
         "#cloud-config
@@ -433,7 +429,7 @@ chpasswd:
             );
         })
         .start()
-        .map_err(|e| format!("starting {vm}: {e}"))
+        .map_err(|e| format!("starting {vm}: {e}").into())
 }
 
 fn repository() -> PathBuf {
@@ -467,7 +463,7 @@ pub(crate) fn image_url(os: &str) -> Result<String, String> {
 
 /// Only if the server's file is newer: -z compares with the time of FILE, -R
 /// sets it. An unfinished download never replaces FILE.
-fn download_image(url: &str, file: &Path) -> Result<(), String> {
+fn download_image(url: &str, file: &Path) -> Result<(), Failed> {
     let part = file.with_extension("qcow2.part");
     let _ = fs::remove_file(&part);
     let mut curl = Command::new("curl");
@@ -480,17 +476,17 @@ fn download_image(url: &str, file: &Path) -> Result<(), String> {
     run(curl.arg(url))?;
     // Missing or empty if FILE is up to date.
     if fs::metadata(&part).is_ok_and(|m| m.len() > 0) {
-        fs::rename(&part, file).map_err(|e| e.to_string())?;
+        fs::rename(&part, file)?;
     }
     let _ = fs::remove_file(&part);
     Ok(())
 }
 
-fn message(failed: &Failed) -> String {
+pub(crate) fn message(failed: &Failed) -> String {
     failed.message().unwrap_or("failed").to_owned()
 }
 
-pub(crate) fn run(command: &mut Command) -> Result<String, String> {
+pub(crate) fn run(command: &mut Command) -> Result<String, Failed> {
     let out = command
         .stderr(Stdio::inherit())
         .output()
@@ -498,7 +494,7 @@ pub(crate) fn run(command: &mut Command) -> Result<String, String> {
     check(&format!("{command:?}"), &out)
 }
 
-fn check(what: &str, out: &Output) -> Result<String, String> {
+fn check(what: &str, out: &Output) -> Result<String, Failed> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -506,6 +502,7 @@ fn check(what: &str, out: &Output) -> Result<String, String> {
             "{what}: {}\n{}",
             out.status,
             String::from_utf8_lossy(&out.stderr).trim_end()
-        ))
+        )
+        .into())
     }
 }
