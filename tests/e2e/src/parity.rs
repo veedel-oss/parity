@@ -164,6 +164,7 @@ impl Run<'_> {
     /// Without a terminal, so only for commands that ask for no password.
     pub(crate) fn piped(mut self) -> Result<Outcome, Failed> {
         let out = self.command.output()?;
+        no_secret(&String::from_utf8_lossy(&out.stderr))?;
         Outcome::new(
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -172,12 +173,17 @@ impl Run<'_> {
     }
 }
 
+/// No report may show the content of a sensitive file.
+fn no_secret(text: &str) -> Result<(), Failed> {
+    if text.contains(SECRET) {
+        return Err(format!("sensitive content in the output:\n{text}").into());
+    }
+    Ok(())
+}
+
 impl Outcome {
-    /// No report may show the content of a sensitive file.
     fn new(code: i32, text: String, version: &str) -> Result<Self, Failed> {
-        if text.contains(SECRET) {
-            return Err(format!("sensitive content in the output:\n{text}").into());
-        }
+        no_secret(&text)?;
         Ok(Self {
             code,
             text,
