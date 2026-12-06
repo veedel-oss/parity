@@ -30,11 +30,9 @@ pub(crate) const TARGET: &str = "x86_64-unknown-linux-musl";
 pub(crate) const NAMES: [&str; 2] = ["vm1", "vm2"];
 
 pub(crate) struct Vms {
-    /// The repository's root.
-    pub(crate) root: PathBuf,
     pub(crate) bin: PathBuf,
     pub(crate) version: String,
-    ssh_config: PathBuf,
+    pub(crate) ssh_config: PathBuf,
     /// Whether the scenario is built. A test that only reads holds it for
     /// reading, one that runs alone for writing (README.md, How they are
     /// written).
@@ -109,7 +107,6 @@ impl Vms {
         fs::write(&ssh_config_path, ssh_config)?;
 
         let vms = Self {
-            root,
             bin,
             scenario: RwLock::new(false),
             left_changed: OnceLock::new(),
@@ -125,10 +122,6 @@ impl Vms {
             eprintln!("{vm}: {os}, Linux {}", kernel.trim());
         }
         Ok(vms)
-    }
-
-    pub(crate) fn ssh_config(&self) -> &Path {
-        &self.ssh_config
     }
 
     /// Copies FILES to DIR on VM, as the ssh config's user.
@@ -151,21 +144,7 @@ impl Vms {
         self.ssh(&format!("root@{vm}"), script)
     }
 
-    pub(crate) fn root_with_input(
-        &self,
-        vm: &str,
-        script: &str,
-        input: &str,
-    ) -> Result<String, Failed> {
-        self.ssh_with_input(&format!("root@{vm}"), script, input)
-    }
-
-    pub(crate) fn ssh_with_input(
-        &self,
-        target: &str,
-        script: &str,
-        input: &str,
-    ) -> Result<String, Failed> {
+    fn ssh_with_input(&self, target: &str, script: &str, input: &str) -> Result<String, Failed> {
         let mut child = Command::new("ssh")
             .arg("-F")
             .arg(&self.ssh_config)
@@ -231,7 +210,7 @@ impl Vms {
         &'a self,
         vm: &'a str,
         setup: &str,
-        undo: impl Into<String>,
+        undo: &'a str,
     ) -> Result<Change<'a>, Failed> {
         if !ALONE.get() {
             return Err(
@@ -241,7 +220,7 @@ impl Vms {
         let change = Change {
             vms: self,
             vm,
-            undo: undo.into(),
+            undo,
         };
         self.root(vm, setup)?;
         Ok(change)
@@ -257,8 +236,8 @@ impl Vms {
             // Half-built is cleaned up when it is removed.
             *built = true;
             let script = include_str!("../scenario.sh");
-            self.root_with_input("vm1", "bash -s a", script)?;
-            self.root_with_input("vm2", "bash -s b", script)?;
+            self.ssh_with_input("root@vm1", "bash -s a", script)?;
+            self.ssh_with_input("root@vm2", "bash -s b", script)?;
         } else {
             // dpkg keeps its database from before the purge, with the
             // scenario's packages, in status-old.
@@ -335,12 +314,12 @@ impl Vms {
 pub(crate) struct Change<'a> {
     vms: &'a Vms,
     vm: &'a str,
-    undo: String,
+    undo: &'a str,
 }
 
 impl Drop for Change<'_> {
     fn drop(&mut self) {
-        if let Err(e) = self.vms.root(self.vm, &self.undo) {
+        if let Err(e) = self.vms.root(self.vm, self.undo) {
             let e = format!("undoing a change on {} failed: {}", self.vm, message(&e));
             eprintln!("{e}");
             let _ = self.vms.left_changed.set(e);
@@ -428,7 +407,7 @@ chpasswd:
         .map_err(|e| format!("starting {vm}: {e}").into())
 }
 
-fn repository() -> PathBuf {
+pub(crate) fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 

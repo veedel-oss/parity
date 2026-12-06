@@ -8,13 +8,13 @@ use std::process::Command;
 use libtest_mimic::Failed;
 use serde_json::Value;
 
-use crate::vms::{NAMES, TARGET, Vms, prebuilt, run};
+use crate::vms::{NAMES, TARGET, Vms, prebuilt, repository, run};
 use crate::{Access, Test};
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[("as_root", Access::Alone, as_root)];
 
 fn as_root(vms: &Vms) -> Result<(), Failed> {
-    let tests = test_executables(vms)?;
+    let tests = test_executables()?;
     for vm in NAMES {
         vms.ssh(vm, "rm -rf /tmp/parity-tests && mkdir /tmp/parity-tests")?;
         vms.copy(vm, &tests, "/tmp/parity-tests/")?;
@@ -33,7 +33,7 @@ fn as_root(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-fn test_executables(vms: &Vms) -> Result<Vec<PathBuf>, Failed> {
+fn test_executables() -> Result<Vec<PathBuf>, Failed> {
     if let Some(dir) = prebuilt("PARITY_E2E_TESTS") {
         let mut executables = Vec::new();
         for entry in fs::read_dir(dir)? {
@@ -44,7 +44,7 @@ fn test_executables(vms: &Vms) -> Result<Vec<PathBuf>, Failed> {
     let messages = run(Command::new("cargo")
         .args(["test", "--workspace", "--locked", "--target", TARGET])
         .args(["--no-run", "--message-format=json"])
-        .current_dir(&vms.root))?;
+        .current_dir(repository()))?;
     let mut executables = Vec::new();
     for line in messages.lines() {
         let message: Value = serde_json::from_str(line)?;

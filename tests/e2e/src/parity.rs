@@ -41,7 +41,7 @@ impl Vms {
         command
             .arg(args.next().expect("a subcommand"))
             .arg("--ssh-config")
-            .arg(self.ssh_config())
+            .arg(&self.ssh_config)
             .args(args);
         // Checks of colours set them themselves.
         command.env("NO_COLOR", "1");
