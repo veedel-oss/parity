@@ -6,7 +6,7 @@ Use this to find out what was added or changed on a legacy or manually set up ma
 
 Install a fresh machine (a VM is enough) with the same release and architecture as the system to inspect, for example Debian 12 on amd64. Use the same installation method where you know it (netinst, cloud image, debootstrap), because each brings a slightly different package set. Do not configure anything on it apart from SSH access and sudo for your user.
 
-Install the same version of `parity` on both machines, for example in `/usr/local/bin`.
+Install the same version of `parity-collect` on both machines, for example with its Debian package, so that its files compare as identical.
 
 ## 2. Compare
 

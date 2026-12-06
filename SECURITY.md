@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes. Parity is before 1.0, so a fix comes as a new release, not as a backport to an older one.
+Only the latest release of `parity` and of `parity-collect` gets security fixes. A fix comes as a new release, not as a backport to an older one.
 
 ## Reporting a vulnerability
 
