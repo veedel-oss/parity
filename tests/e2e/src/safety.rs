@@ -1,9 +1,10 @@
 //! What Parity must never do to a target: change access times, or leave a
-//! process behind after Ctrl-C. After errors, `Vms::run_test` checks it.
+//! process behind, also after Ctrl-C. `Vms::run_test` checks for processes
+//! after every test that runs alone.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{scope, sleep};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use libtest_mimic::Failed;
 
@@ -63,14 +64,10 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
     let hashing = AtomicBool::new(false);
     let finished = AtomicBool::new(false);
     let outcome = scope(|s| {
-        // Ctrl-C once a process on vm1 has /opt/big open, or after the timeout.
+        // Ctrl-C once a process on vm1 has /opt/big open.
         s.spawn(|| {
-            let end = Instant::now() + TIMEOUT;
-            while Instant::now() < end && !finished.load(Ordering::SeqCst) {
-                let open = "find /proc/[0-9]*/fd -lname /opt/big 2>/dev/null | grep -q .";
-                if vms.root("vm1", open).is_ok() {
-                    break;
-                }
+            let open = "find /proc/[0-9]*/fd -lname /opt/big 2>/dev/null | grep -q .";
+            while !finished.load(Ordering::SeqCst) && vms.root("vm1", open).is_err() {
                 sleep(Duration::from_millis(200));
             }
             hashing.store(true, Ordering::SeqCst);
@@ -91,9 +88,7 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
         }
         return Ok(());
     };
-    // 128 + SIGINT.
+    // 128 + SIGINT; `Vms::run_test` checks for processes.
     out.exit(130)?;
-    // The processes on the targets need a moment to exit.
-    sleep(Duration::from_secs(1));
-    vms.no_processes_left()
+    Ok(())
 }

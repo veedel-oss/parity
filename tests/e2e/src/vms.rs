@@ -246,20 +246,21 @@ impl Vms {
         Ok(())
     }
 
-    /// No process of parity is left on either VM.
+    /// No process of parity is left on either VM, after a few seconds for
+    /// those that are ending.
     pub(crate) fn no_processes_left(&self) -> Result<(), Failed> {
         for vm in NAMES {
-            let processes = self.root(vm, "ps -eo pid,user,args")?;
-            let left: Vec<_> = processes
-                .lines()
-                .filter(|line| {
-                    line.split_whitespace()
-                        .nth(2)
-                        .is_some_and(|program| program.ends_with("parity"))
-                })
-                .collect();
+            let left = self.root(
+                vm,
+                r#"for _ in $(seq 10); do
+                    left=$(ps -eo pid=,user=,args= | awk '$3 ~ /parity$/')
+                    [ -z "$left" ] && break
+                    sleep 0.5
+                done
+                printf '%s' "$left""#,
+            )?;
             if !left.is_empty() {
-                return Err(format!("processes left on {vm}:\n{}", left.join("\n")).into());
+                return Err(format!("processes left on {vm}:\n{left}").into());
             }
         }
         Ok(())
