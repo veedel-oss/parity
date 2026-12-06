@@ -1,10 +1,12 @@
 //! Runs the parity that `Vms::boot` built, with the VMs' ssh config, and
 //! checks what it printed.
 
-use std::process::Command;
+use std::io::{self, Read};
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::sleep;
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use expectrl::process::unix::{Signal, WaitStatus};
@@ -163,14 +165,50 @@ impl Run<'_> {
 
     /// Without a terminal, so only for commands that ask for no password.
     pub(crate) fn piped(mut self) -> Result<Outcome, Failed> {
-        let out = self.command.output()?;
-        no_secret(&String::from_utf8_lossy(&out.stderr))?;
+        let deadline = Instant::now() + self.timeout;
+        let timed_out = || Failed::from(format!("not finished after {:?}", self.timeout));
+        let mut child = self
+            .command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stdout = read_to_end(child.stdout.take().expect("piped"));
+        let stderr = read_to_end(child.stderr.take().expect("piped"));
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() > deadline {
+                child.kill()?;
+                child.wait()?;
+                return Err(timed_out());
+            }
+            sleep(Duration::from_millis(50));
+        };
+        // Until the deadline: what parity started may keep the pipes open.
+        let read = |output: &Receiver<io::Result<Vec<u8>>>| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let bytes = output.recv_timeout(left).map_err(|_| timed_out())??;
+            Ok::<_, Failed>(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        no_secret(&read(&stderr)?)?;
         Outcome::new(
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
+            status.code().unwrap_or(-1),
+            read(&stdout)?,
             &self.vms.version,
         )
     }
+}
+
+fn read_to_end(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>> {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        // Nobody receives after a timeout.
+        let _ = send.send(pipe.read_to_end(&mut bytes).map(|_| bytes));
+    });
+    receive
 }
 
 /// No report may show the content of a sensitive file.
