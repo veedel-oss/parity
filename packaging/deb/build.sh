@@ -44,7 +44,7 @@ install -D -m 0755 "${bin}" "${tree}/usr/bin/${package}"
 doc=${tree}/usr/share/doc/${package}
 install -d "${doc}"
 gzip -9n <"${root}/${changelog}" >"${doc}/changelog.gz"
-install -m 0644 "${root}/packaging/deb/${package}/copyright" "${doc}/copyright"
+install -m 0644 "${root}/packaging/deb/copyright" "${doc}/copyright"
 
 install -d "${tree}/DEBIAN"
 (cd "${tree}" && find usr -type f -print0 | sort -z | xargs -0 md5sum) >"${tree}/DEBIAN/md5sums"

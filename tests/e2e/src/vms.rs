@@ -352,14 +352,14 @@ impl Vms {
         for (files, dir) in [
             (vec![bin.to_owned()], format!("{deb}/parity-collect")),
             (
-                vec![root.join("packaging/deb/build.sh")],
+                vec![
+                    root.join("packaging/deb/build.sh"),
+                    root.join("packaging/deb/copyright"),
+                ],
                 format!("{deb}/packaging/deb/"),
             ),
             (
-                vec![
-                    root.join("packaging/deb/parity-collect/control"),
-                    root.join("packaging/deb/parity-collect/copyright"),
-                ],
+                vec![root.join("packaging/deb/parity-collect/control")],
                 format!("{deb}/packaging/deb/parity-collect/"),
             ),
             (

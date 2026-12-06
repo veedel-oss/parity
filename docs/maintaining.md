@@ -53,7 +53,7 @@ The maintainer publishes the draft. The provenance can be checked with `gh attes
 
 ## Debian packages
 
-There are two packages, one for each binary: `parity` for the workstation and `parity-collect` for the targets. `packaging/deb/build.sh BINARY OUTDIR` packages a static binary as it is, with `dpkg-deb`: the package the binary names in `--version`, with the control file and the copyright file from `packaging/deb/<package>/` and the binary's changelog. The release builds the package from the binary it built and checked, and checks that the binary in the package is byte-identical to it, so the package holds the tested bytes. The script works the same locally; `make build-deb` runs it in a container from `packaging/deb/Dockerfile`, for hosts without dpkg-deb. dpkg-deb comes with dpkg on every Debian and Ubuntu system, so the release installs no packaging tool.
+There are two packages, one for each binary: `parity` for the workstation and `parity-collect` for the targets. `packaging/deb/build.sh BINARY OUTDIR` packages a static binary as it is, with `dpkg-deb`: the package the binary names in `--version`, with the control file from `packaging/deb/<package>/`, the copyright file `packaging/deb/copyright`, the same for both, and the binary's changelog. The release builds the package from the binary it built and checked, and checks that the binary in the package is byte-identical to it, so the package holds the tested bytes. The script works the same locally; `make build-deb` runs it in a container from `packaging/deb/Dockerfile`, for hosts without dpkg-deb. dpkg-deb comes with dpkg on every Debian and Ubuntu system, so the release installs no packaging tool.
 
 | Each package | Why |
 | --- | --- |
@@ -67,7 +67,7 @@ There are two packages, one for each binary: `parity` for the workstation and `p
 
 ## License notices
 
-`packaging/deb/parity/copyright` and `packaging/deb/parity-collect/copyright`, in Debian's machine-readable format, hold Parity's own copyright and license, AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have. A comment points to `Cargo.lock` for the crates linked statically into the binary, the Rust standard library and musl, each under its own license ([decisions.md](decisions.md#output-name-and-distribution)). `cargo deny` checks that every crate has a license that `deny.toml` allows.
+`packaging/deb/copyright`, the copyright file of both packages in Debian's machine-readable format, holds Parity's own copyright and license, AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have. A comment points to `Cargo.lock` for the crates linked statically into the binary, the Rust standard library and musl, each under its own license ([decisions.md](decisions.md#output-name-and-distribution)). `cargo deny` checks that every crate has a license that `deny.toml` allows.
 
 ## Lints
 

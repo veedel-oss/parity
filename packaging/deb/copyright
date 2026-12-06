@@ -2,7 +2,7 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: parity
 Upstream-Contact: veedel-oss <veedel-oss@mailbox.org>
 Source: https://github.com/veedel-oss/parity
-Comment: /usr/bin/parity is linked statically against the Rust crates that
+Comment: The binary is linked statically against the Rust crates that
  Cargo.lock in the source names, the Rust standard library and musl, each
  under its own license.
 
