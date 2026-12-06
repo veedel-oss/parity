@@ -49,7 +49,7 @@ The draft release, titled `<package> <version>`, holds:
 | `SHA256SUMS` | the checksums of both |
 | release notes | the section of the package's changelog for the version |
 
-The maintainer publishes the draft. The provenance can be checked with `gh attestation verify <file> --repo veedel-oss/parity`.
+The maintainer publishes the draft. GitHub marks one release of the repository as the latest, and that is always one of `parity`, which users install first: publish a draft of `parity-collect` with `gh release edit parity-collect-v<version> --draft=false --latest=false`, or with "Set as the latest release" unticked. The provenance can be checked with `gh attestation verify <file> --repo veedel-oss/parity`.
 
 ## Debian packages
 
