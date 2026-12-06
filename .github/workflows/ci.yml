@@ -103,6 +103,15 @@ jobs:
       - name: Install Rust
         # The version and targets from rust-toolchain.toml.
         run: rustup toolchain install
+      # Saved once per Cargo.lock and toolchain; the code of the repository is
+      # built again each time. Release builds are not incremental.
+      - name: Cache crates and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: build-static-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: cargo build
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: check static linking and size
