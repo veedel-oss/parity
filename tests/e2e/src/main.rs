@@ -1,6 +1,4 @@
-//! The e2e tests on two VMs (README.md next to Cargo.toml):
-//! `PARITY_E2E_OS=debian-12 cargo test --manifest-path tests/e2e/Cargo.toml`.
-//! Filters and `--list` work as for any cargo test.
+//! The e2e tests on two VMs (README.md next to Cargo.toml).
 
 mod colours;
 mod commands;
