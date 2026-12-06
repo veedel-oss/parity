@@ -57,7 +57,7 @@ Install `parity` on your workstation and `parity-collect` on every machine you w
   sudo install -o root -g root -m 0755 parity-collect-<version>-x86_64-unknown-linux-musl /usr/local/bin/parity-collect
   ```
 
-Use the latest release of each. `parity` checks the collector on each machine before it asks for a password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root from a binary that users other than root and the SSH user could change, so keep it in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
+Use the latest release of each, and the same version of `parity-collect` on the machines you compare, so that its own files compare as identical. `parity` checks the collector on each machine before it asks for a password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root from a binary that users other than root and the SSH user could change, so keep it in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
 
 ## Usage
 
