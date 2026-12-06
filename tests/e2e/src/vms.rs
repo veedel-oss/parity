@@ -73,7 +73,10 @@ impl Vms {
 
         let runner = match std::env::var("PARITY_E2E_IMAGE") {
             Ok(image) if !image.is_empty() => {
-                let (name, tag) = image.split_once(':').unwrap_or((&image, "latest"));
+                let (name, tag) = image
+                    .rsplit_once(':')
+                    .filter(|(_, tag)| !tag.contains('/'))
+                    .unwrap_or((&image, "latest"));
                 GenericImage::new(name, tag)
             }
             _ => GenericBuildableImage::new("parity-vm-runner", "latest")
