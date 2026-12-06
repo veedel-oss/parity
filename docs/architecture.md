@@ -10,41 +10,42 @@ It runs on every Linux system that can be reached over SSH. Package collection s
 
 ## Core design principle
 
-Parity is a single binary with two roles:
+Parity is two binaries, one for each role:
 
 ```
 workstation                           target a
-parity compare a b  ─── ssh ───────▶  parity collect, as root, read-only
+parity compare a b  ─── ssh ───────▶  parity-collect, as root, read-only
 no privileges,      ◀── raw data ────
 compares, reports                     target b
-                    ─── ssh ───────▶  parity collect, as root, read-only
+                    ─── ssh ───────▶  parity-collect, as root, read-only
                     ◀── raw data ────
 ```
 
-On the workstation it is the CLI: it needs no special privileges, connects to the targets over SSH, compares and reports. On each target the CLI starts the same binary in collect mode, for one run. Collect mode runs as root, is strictly read-only, and only collects raw data: package states, paths, metadata, hashes, and file contents where requested. All analysis lives in the CLI. This keeps the code that runs as root small, and lets the analysis grow without touching the collector.
+On the workstation `parity` is the CLI: it needs no special privileges, connects to the targets over SSH, compares and reports. On each target the CLI starts collect mode, `parity-collect`, for one run. Collect mode runs as root, is strictly read-only, and only collects raw data: package states, paths, metadata, hashes, and file contents where requested. All analysis lives in the CLI. This keeps the code that runs as root small, since none of the CLI's code and crates are in its binary, and lets the analysis grow without touching the collector.
 
 ## Components
 
-The roles are subcommands of the one binary:
+The commands of the two binaries:
 
 | Command | Run by | Runs on |
 | --- | --- | --- |
 | `parity compare`, `packages`, `ping`, `completion` | the user | the workstation, as the CLI |
-| `parity collect` | the CLI, over SSH | a target, as root |
-| `parity hold <nonce>` | the CLI, over SSH, with sudo or su (see Connection model) | a target, as the SSH user |
+| `parity-collect` | the CLI, over SSH, with `--become none` | a target, as root |
+| `parity-collect hold <nonce>` | the CLI, over SSH, with sudo or su (see Connection model) | a target, as the SSH user |
+| `parity-collect attach <pid> <nonce>` | the CLI, over SSH, with sudo or su | a target, as root |
 
-`collect` and `hold` are not meant to be run by hand. The commands and options are under Command line.
+`parity-collect` is not meant to be run by hand: it takes only these arguments and `--version`, and has no help. The commands and options of `parity` are under Command line.
 
-The binary is built from separate crates, libraries rather than programs:
+The binaries are built from separate crates:
 
 | Crate | What it does | Runs |
 | --- | --- | --- |
-| `parity` | the binary: hands `collect` and `hold` to `parity-collect` before any other argument parsing, so no CLI code runs as root | on both sides |
-| `parity-collect` | collect mode: reads requests from stdin, answers on stdout, logs to stderr and exits; read-only, no network, no SSH, no analysis | on a target, as root |
+| `parity` | the binary `parity`, which hands its arguments to `parity-analyze` | on the workstation |
+| `parity-collect` | collect mode and the binary `parity-collect`: reads requests from stdin, answers on stdout, logs to stderr and exits; read-only, no network, no SSH, no analysis | on a target, as root |
 | `parity-analyze` | the CLI: starts SSH, handles escalation, speaks the protocol, compares and reports | on the workstation |
 | `parity-proto` | the protocol of both sides: messages, version, framing, errors | on both sides |
 
-`parity-collect` and `parity-analyze` never depend on each other; both depend only on `parity-proto` for what they share. `parity-collect` keeps its dependency list short, because it runs as root: every dependency there needs a reason.
+`parity-collect` and `parity-analyze` never depend on each other; both depend only on `parity-proto` for what they share. `parity` does not depend on `parity-collect`, so neither binary contains the other's code; CI checks both. `parity-collect` keeps its dependency list short, because it runs as root: every dependency there needs a reason.
 
 ## Connection model
 
@@ -64,23 +65,23 @@ The password never passes through Parity. There is no password option, and the p
 
 ### Two sessions over one connection
 
-With `--become none`, one session runs `parity collect`. With sudo or su, the prompt needs a terminal, but the protocol must not pass through one. So the CLI opens two sessions over one SSH connection, with OpenSSH connection multiplexing and a private control socket on the workstation:
+With `--become none`, one session runs `parity-collect`. With sudo or su, the prompt needs a terminal, but the protocol must not pass through one. So the CLI opens two sessions over one SSH connection, with OpenSSH connection multiplexing and a private control socket on the workstation:
 
 ```
 workstation                           target
                  protocol session
-CLI  ── ssh -T ─────────────────────▶ parity hold <nonce>            SSH user
+CLI  ── ssh -T ─────────────────────▶ parity-collect hold <nonce>    SSH user
      ◀─────────── hold line ────────  keeps its pipes open
                  escalation session
-     ── ssh -tt ────────────────────▶ sudo parity collect --attach   root
+     ── ssh -tt ────────────────────▶ sudo parity-collect attach     root
 terminal ◀──── password prompt ─────  takes over the holder's pipes,
                                       detaches, sudo returns
 CLI  ◀═══════════ protocol ════════▶  collect mode
 ```
 
-1. The protocol session runs `parity hold <nonce>` as the SSH user. It prints one line with its PID, the protocol version and the path of its binary, and keeps its pipes open.
-2. The escalation session runs `sudo` or `su` with `parity collect --attach <pid> <nonce>` on a terminal, so the prompt reaches the user.
-3. Collect mode, now root, checks that the holder is the user's own `parity hold` with the same nonce, takes over its pipes and detaches. sudo or su return, and the escalation session ends.
+1. The protocol session runs `parity-collect hold <nonce>` as the SSH user. It prints one line with its PID, the protocol version and the path of its binary, and keeps its pipes open.
+2. The escalation session runs `sudo` or `su` with `parity-collect attach <pid> <nonce>` on a terminal, so the prompt reaches the user.
+3. Collect mode, now root, checks that the holder is the user's own `parity-collect hold` with the same nonce, takes over its pipes and detaches. sudo or su return, and the escalation session ends.
 4. The CLI speaks the protocol over the protocol session.
 
 The checks of steps 1 and 3 are in [collect-mode.md](collect-mode.md#attaching).
@@ -89,7 +90,7 @@ The checks of steps 1 and 3 are in [collect-mode.md](collect-mode.md#attaching).
 
 The hold line carries the protocol version, so a mismatch is reported before anyone is asked for a password. The first message of every session carries it too, in an encoding that never changes (see Protocol).
 
-The CLI runs `parity` from the SSH user's `PATH`, or the path given with `--parity-path`. The escalated command uses the absolute path the holder reports, so sudo's `secure_path` and su's environment do not matter, and the same binary runs in both sessions. A missing binary therefore always shows up in the unprivileged session.
+The CLI runs `parity-collect` from the SSH user's `PATH`, or the path given with `--parity-path`. The escalated command uses the absolute path the holder reports, so sudo's `secure_path` and su's environment do not matter, and the same binary runs in both sessions. A missing binary therefore always shows up in the unprivileged session.
 
 ### End of a session
 
@@ -104,7 +105,7 @@ Each failure gets its own message:
 | Failure | Detected by |
 | --- | --- |
 | ssh failed | exit code 255 |
-| `parity` not found on the target | exit code 126 or 127; the message points to `--parity-path` |
+| `parity-collect` not found on the target | exit code 126 or 127; the message points to `--parity-path` |
 | not root with `--become none` | collect mode refuses |
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | version mismatch | the hold line or the first message; both versions are named |
@@ -173,7 +174,7 @@ Colours never change the text: every coloured piece ends with a reset, columns a
 
 ## Command line
 
-The commands and options are fixed for the first release: renaming or removing one breaks the scripts that use it. They are the ones `parity --help` and `parity <command> --help` show, and the [README](../README.md#usage) lists them with examples. `collect` and `hold` are internal and not in the help.
+The commands and options are fixed for the first release: renaming or removing one breaks the scripts that use it. They are the ones `parity --help` and `parity <command> --help` show, and the [README](../README.md#usage) lists them with examples.
 
 ### Names
 
@@ -189,13 +190,13 @@ The commands and options are fixed for the first release: renaming or removing o
 
 `parity completion <shell>` works like `kubectl completion`: the shell, `bash`, `fish` or `zsh`, is an argument, and the script goes to stdout, for `source <(parity completion bash)` or `parity completion fish | source`. Its help says how to load it. More shells can be added later without breaking anything.
 
-The scripts are rendered at run time from the clap definition with `clap_complete`, so they always match the help texts. `collect` and `hold` are not part of them. clap_complete's fish script completes no positional arguments, so fish offers no shells after `parity completion`.
+The scripts are rendered at run time from the clap definition with `clap_complete`, so they always match the help texts. clap_complete's fish script completes no positional arguments, so fish offers no shells after `parity completion`.
 
 There are no man pages: `parity <command> --help` is the reference.
 
 ## Open points
 
-- How the binary gets onto the target: installed beforehand (current assumption) or copied for one run (which would write to the target).
+- How `parity-collect` gets onto a target: it is installed beforehand. An option of the CLI that installs it on request is planned ([plan.md](plan.md)).
 - Further architectures (see [decisions.md](decisions.md#where-it-runs)), and how the right binary for a target is chosen once there is more than one.
 - Package state collection beyond Debian.
 - Hashing on large file systems: hashing only where the sizes match, or in a second pass. It needs no protocol change beyond a flag.

@@ -49,7 +49,7 @@ fn ping_sudo(vms: &Vms) -> Result<(), Failed> {
         .run()?
         .exit(0)?
         .own_lines(str![[r#"
-vm1: collect mode running, parity VERSION (protocol 4)
+vm1: collect mode running, parity-collect VERSION (protocol 4)
 
 "#]])?;
     Ok(())
@@ -61,7 +61,7 @@ fn ping_su(vms: &Vms) -> Result<(), Failed> {
         .run()?
         .exit(0)?
         .own_lines(str![[r#"
-vm1: collect mode running, parity VERSION (protocol 4)
+vm1: collect mode running, parity-collect VERSION (protocol 4)
 
 "#]])?;
     Ok(())
@@ -73,7 +73,7 @@ fn ping_root_without_escalation(vms: &Vms) -> Result<(), Failed> {
         .run()?
         .exit(0)?
         .own_lines(str![[r#"
-vm1: collect mode running, parity VERSION (protocol 4)
+vm1: collect mode running, parity-collect VERSION (protocol 4)
 
 "#]])?;
     Ok(())
@@ -81,7 +81,7 @@ vm1: collect mode running, parity VERSION (protocol 4)
 
 fn no_escalation_as_non_root(vms: &Vms) -> Result<(), Failed> {
     vms.parity("ping --become none vm1").run()?.exit(2)?.own_lines(str![[r#"
-[vm1] parity collect: must run as root (effective UID 0); the parity CLI starts it with sudo or su
+[vm1] parity-collect: must run as root (effective UID 0); the parity CLI starts it with sudo or su
 parity: collect mode on vm1 is not running as root; use --become sudo or --become su, or log in as root
 
 "#]])?;
@@ -113,8 +113,8 @@ parity: privilege escalation with su on vm1 failed (exit status 1): wrong passwo
 }
 
 fn binary_not_found(vms: &Vms) -> Result<(), Failed> {
-    vms.parity("ping --parity-path /opt/none/parity vm1").run()?.exit(2)?.own_lines(str![[r#"
-parity: parity not found or not executable on vm1 as '/opt/none/parity'; install it there (for example in /usr/local/bin) or point to it with --parity-path
+    vms.parity("ping --parity-path /opt/none/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
+parity: parity-collect not found or not executable on vm1 as '/opt/none/parity-collect'; install it there (for example in /usr/local/bin) or point to it with --parity-path
 
 "#]])?;
     Ok(())
@@ -143,15 +143,15 @@ parity: invalid target '-oProxyCommand=x': a target must not start with '-'
 }
 
 /// Refused before the password prompt. The stand-in prints a hold line of
-/// protocol 99 (docs/architecture.md, parity hold).
+/// protocol 99 (docs/collect-mode.md, Attaching).
 fn version_mismatch_before_password(vms: &Vms) -> Result<(), Failed> {
     let _old = vms.change(
         "vm1",
-        r#"printf '#!/bin/sh\necho "PARITY-HOLD 99 9.9.9 $$ 2f"\n' >/usr/local/bin/parity-old &&
-            chmod 755 /usr/local/bin/parity-old"#,
-        "rm -f /usr/local/bin/parity-old",
+        r#"printf '#!/bin/sh\necho "PARITY-HOLD 99 9.9.9 $$ 2f"\n' >/usr/local/bin/parity-collect-old &&
+            chmod 755 /usr/local/bin/parity-collect-old"#,
+        "rm -f /usr/local/bin/parity-collect-old",
     )?;
-    vms.parity("ping --parity-path /usr/local/bin/parity-old vm1").run()?.exit(2)?.own_lines(str![[r#"
+    vms.parity("ping --parity-path /usr/local/bin/parity-collect-old vm1").run()?.exit(2)?.own_lines(str![[r#"
 parity: version mismatch on vm1: local parity VERSION (protocol 4), remote parity 9.9.9 (protocol 99); install the same version on both sides
 
 "#]])?;
@@ -161,12 +161,12 @@ parity: version mismatch on vm1: local parity VERSION (protocol 4), remote parit
 fn binary_writable_by_others(vms: &Vms) -> Result<(), Failed> {
     let _open = vms.change(
         "vm1",
-        "mkdir -m 777 /opt/open && cp /usr/local/bin/parity /opt/open/",
+        "mkdir -m 777 /opt/open && cp /usr/local/bin/parity-collect /opt/open/",
         "rm -rf /opt/open",
     )?;
-    vms.parity("ping --parity-path /opt/open/parity vm1").run()?.exit(2)?.own_lines(str![[r#"
-[vm1] parity hold: refusing to run /opt/open/parity as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
-parity: parity on vm1 ended with exit status 3; see the messages above
+    vms.parity("ping --parity-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
+[vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
+parity: parity-collect on vm1 ended with exit status 3; see the messages above
 
 "#]])?;
     Ok(())
@@ -175,12 +175,12 @@ parity: parity on vm1 ended with exit status 3; see the messages above
 fn binary_owned_by_another_user(vms: &Vms) -> Result<(), Failed> {
     let _foreign = vms.change(
         "vm1",
-        "mkdir -m 755 /opt/open && cp /usr/local/bin/parity /opt/open/ && chown 1001 /opt/open/parity",
+        "mkdir -m 755 /opt/open && cp /usr/local/bin/parity-collect /opt/open/ && chown 1001 /opt/open/parity-collect",
         "rm -rf /opt/open",
     )?;
-    vms.parity("ping --parity-path /opt/open/parity vm1").run()?.exit(2)?.own_lines(str![[r#"
-[vm1] parity hold: refusing to run /opt/open/parity as root: /opt/open/parity can be changed by other users: it belongs to neither root nor you
-parity: parity on vm1 ended with exit status 3; see the messages above
+    vms.parity("ping --parity-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
+[vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open/parity-collect can be changed by other users: it belongs to neither root nor you
+parity: parity-collect on vm1 ended with exit status 3; see the messages above
 
 "#]])?;
     Ok(())

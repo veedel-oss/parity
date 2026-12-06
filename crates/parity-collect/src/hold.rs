@@ -1,4 +1,4 @@
-//! `parity hold <nonce>`, the unprivileged half of an escalated session:
+//! `parity-collect hold <nonce>`, the unprivileged half of an escalated session:
 //! `docs/architecture.md`, Connection model.
 
 use std::ffi::OsString;
@@ -7,28 +7,30 @@ use std::io::Write;
 
 use crate::attach::valid_nonce;
 
-pub const PREFIX: &str = "PARITY-HOLD";
+pub(crate) const PREFIX: &str = "PARITY-HOLD";
 
 // Not unit tested: the holder process itself, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-pub fn main(args: &[OsString]) -> i32 {
+pub(crate) fn main(args: &[OsString]) -> u8 {
     let nonce = match args {
         [n] => n.to_str().filter(|n| valid_nonce(n)),
         _ => None,
     };
     if nonce.is_none() {
-        eprintln!("parity hold: started by the parity CLI, not meant to be run by hand");
+        eprintln!(
+            "parity-collect hold: started by the parity CLI over SSH, not meant to be run by hand"
+        );
         return 2;
     }
     let exe = match std::fs::read_link("/proc/self/exe") {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("parity hold: cannot find own binary: {e}");
+            eprintln!("parity-collect hold: cannot find own binary: {e}");
             return 1;
         }
     };
     if let Err(e) = check_safe_path(&exe) {
-        eprintln!("parity hold: {e}");
+        eprintln!("parity-collect hold: {e}");
         return 3;
     }
     let exe = std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str()).to_vec();
@@ -143,7 +145,7 @@ mod tests {
 
     const USER: u32 = 1000;
 
-    // The chain of /usr/local/bin/parity with the given owner and mode of
+    // The chain of /usr/local/bin/parity-collect with the given owner and mode of
     // the binary and of the directory it is in.
     fn chain(file: (u32, u32), dir: (u32, u32)) -> Vec<PathInfo> {
         let info = |path: &str, (uid, mode): (u32, u32), is_dir| PathInfo {
@@ -153,7 +155,7 @@ mod tests {
             is_dir,
         };
         vec![
-            info("/usr/local/bin/parity", file, false),
+            info("/usr/local/bin/parity-collect", file, false),
             info("/usr/local/bin", dir, true),
             info("/usr/local", (0, 0o755), true),
             info("/usr", (0, 0o755), true),
@@ -162,7 +164,11 @@ mod tests {
     }
 
     fn check(file: (u32, u32), dir: (u32, u32)) -> Result<(), String> {
-        check_chain(Path::new("/usr/local/bin/parity"), &chain(file, dir), USER)
+        check_chain(
+            Path::new("/usr/local/bin/parity-collect"),
+            &chain(file, dir),
+            USER,
+        )
     }
 
     #[test]
@@ -172,7 +178,7 @@ mod tests {
         let e = check((1001, 0o755), (0, 0o755)).unwrap_err();
         assert!(
             e.contains(
-                "/usr/local/bin/parity can be changed by other users: it belongs to neither root nor you"
+                "/usr/local/bin/parity-collect can be changed by other users: it belongs to neither root nor you"
             ),
             "{e}"
         );
@@ -202,7 +208,7 @@ mod tests {
     fn whole_chain_is_checked() {
         let mut c = chain((0, 0o755), (0, 0o755));
         c[4].mode = 0o777;
-        let e = check_chain(Path::new("/usr/local/bin/parity"), &c, USER).unwrap_err();
+        let e = check_chain(Path::new("/usr/local/bin/parity-collect"), &c, USER).unwrap_err();
         assert!(e.contains(": / can be changed"), "{e}");
     }
 }

@@ -54,7 +54,7 @@ jobs:
           cargo-deny --manifest-path tests/e2e/Cargo.toml --config tests/e2e/deny.toml \
             --locked check advisories sources
 
-  # The binary, the workspace tests and the e2e tests, for every OS the same
+  # The binaries, the workspace tests and the e2e tests, for every OS the same
   # (tests/e2e/README.md, How they run); only from code that passed lint.
   build:
     name: e2e build
@@ -82,7 +82,7 @@ jobs:
         run: |
           cargo build --release --locked --target x86_64-unknown-linux-musl
           mkdir -p e2e-build/tests
-          cp target/x86_64-unknown-linux-musl/release/parity e2e-build/
+          cp target/x86_64-unknown-linux-musl/release/{parity,parity-collect} e2e-build/
           cargo test --workspace --locked --target x86_64-unknown-linux-musl --no-run \
               --message-format=json |
             jq -r 'select(.profile.test == true) | .executable // empty' |
@@ -168,9 +168,10 @@ jobs:
         env:
           PARITY_E2E_OS: ${{ matrix.os }}
           PARITY_E2E_BIN: e2e-build/parity
+          PARITY_E2E_COLLECT_BIN: e2e-build/parity-collect
           PARITY_E2E_TESTS: e2e-build/tests
           PARITY_E2E_IMAGE: parity-vm-runner
         # An artifact keeps no file modes.
         run: |
-          chmod +x e2e-build/parity e2e-build/tests/* e2e-build/e2e
+          chmod +x e2e-build/parity e2e-build/parity-collect e2e-build/tests/* e2e-build/e2e
           e2e-build/e2e

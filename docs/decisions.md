@@ -4,7 +4,7 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 
 ## Roles and privileges
 
-- **One binary for both roles.** The CLI starts collect mode over SSH for one run: root privileges exist only for that run, a target needs nothing set up apart from the binary, and authorisation comes from its existing sudo or su setup.
+- **Two binaries, one for each role:** `parity`, the CLI on the workstation, and `parity-collect`, collect mode on the targets. The CLI starts the collector over SSH for one run: root privileges exist only for that run, a target needs nothing set up apart from the collector, and authorisation comes from its existing sudo or su setup. The binary that runs as root contains none of the CLI's code and crates, by construction: a review of the crates it links covers all of it, and features of the CLI to come never reach the targets. One binary for both roles is ruled out: it would carry the CLI and its crates onto every target, and that none of their code runs as root would hold only by convention: as long as the binary hands over to collect mode before parsing its arguments, and no linked crate registers code that runs before `main`.
 - **Collecting and analysing in separate crates** (see [architecture.md](architecture.md#components)), so the code that runs as root stays small and reviewable.
 - **Collect mode runs only as root** (effective UID 0) and says so otherwise. The CLI needs no privileges.
 - **Only users who can become root on a target can inspect it.** They can read the whole file system anyway, so Parity adds no access.
@@ -29,7 +29,7 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 
 ## Where it runs
 
-- **Rust, statically linked against musl,** so that the same binary runs on every Linux system, old and new, and needs no libraries on the target. Supported and tested are Debian 10 to 13, as target and as workstation. A target needs the binary, an SSH server and sudo or su. What stays limited: the minimum kernel of the Rust target (Linux 3.2), one build per CPU architecture, and package collection, which needs support for each distribution.
+- **Rust, statically linked against musl,** so that the same binaries run on every Linux system, old and new, and need no libraries. Supported and tested are Debian 10 to 13, as target and as workstation. A target needs `parity-collect`, an SSH server and sudo or su. What stays limited: the minimum kernel of the Rust target (Linux 3.2), one build per CPU architecture, and package collection, which needs support for each distribution.
 - **Newer system calls only with a fallback,** so old kernels keep working: `statx` is from Linux 4.11, `openat2` from 5.6, and Debian 10 ships 4.19. Symlinks are not followed thanks to `openat` with `O_NOFOLLOW` step by step, not `openat2`.
 - **x86_64 only,** the architecture the e2e tests run on. Another one is built, tested and released together, once CI can run the e2e tests on it.
 
@@ -37,7 +37,7 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 
 - **A compact binary protocol of its own,** not JSON lines, so collect mode needs no serialisation library (see [architecture.md](architecture.md#protocol)).
 - **Collect mode depends only on `parity-proto`, `libc` and `xxhash-rust`** (XXH3-128 for content hashes, see [architecture.md](architecture.md#content-hash)). Hashes and other security-relevant algorithms come from well-known libraries, never from this repository. The CLI takes the nonces for attaching from `rand`, a ChaCha CSPRNG seeded from the system's random source.
-- **clap without its features `color` and `suggestions`.** Help and errors are plain text without "did you mean" hints, which keeps the seven crates for terminal colours and string similarity out of the binary.
+- **clap without its features `color` and `suggestions`.** Help and errors are plain text without "did you mean" hints, which keeps the seven crates for terminal colours and string similarity out of `parity`.
 
 ## Output, name and distribution
 
@@ -57,7 +57,7 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 - **A directory with differences below it is listed as changed,** in text and JSON, with their number, so a change deep in a tree shows at every level above it. It counts as a difference only with changes of its own, so the counts do not grow with the depth of a tree.
 - **Package differences are a table whose columns fit their content:** names, architectures and versions are single words.
 - **Colours on a terminal, decided as git and GNU tools do** (see [architecture.md](architecture.md#colours)): `--color` as `ls`, `grep` and `git` name it, and `NO_COLOR` as most command line tools honour it. `--color` wins over `NO_COLOR`, since an option is the more deliberate choice in a call. Colours never change the text: without the escape codes the output is the plain one, in the same layout.
-- **The colours are a few escape codes of Parity's own,** with `std::io::IsTerminal` to detect a terminal, so no crate for terminal colours enters the binary, as none does through clap (see [Protocol and dependencies](#protocol-and-dependencies)).
+- **The colours are a few escape codes of Parity's own,** with `std::io::IsTerminal` to detect a terminal, so no crate for terminal colours enters `parity`, as none does through clap (see [Protocol and dependencies](#protocol-and-dependencies)).
 - **No rsync.** A comparison with rsync depends too much on the network setup: sudo on both targets, and SSH port forwarding between them for itemized changes.
 - **The name stays `parity`, and the crates are not published on crates.io** (`publish = false`). There `parity` is taken by an unrelated crate, the `parity-` prefix is in practice that of Parity Technologies (`parity-scale-codec`, `parity-wasm`, `parity-db`), and `cargo install` would not build the static musl binary a target needs. Releases are on GitHub, with the static binary and a Debian package made from it (see [maintaining.md](maintaining.md#releases)).
 - **The Debian package is called `parity` too.** No distribution has a package of that name: Repology lists only `parity-git` in the AUR, the discontinued Parity Ethereum client, whose binary was also called `parity`.

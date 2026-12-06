@@ -24,8 +24,10 @@ static PROMPT_BYTES: LazyLock<regex::bytes::Regex> =
 /// Parity's own lines: those of sudo, su, ssh and the shell on the target
 /// differ between OSes.
 static OWN_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^(parity: |\[[^]]+\] parity [a-z]+: |[^ ]+: collect mode running)")
-        .expect("valid")
+    regex::Regex::new(
+        r"^(parity: |\[[^]]+\] parity-collect( [a-z]+)?: |[^ ]+: collect mode running)",
+    )
+    .expect("valid")
 });
 
 /// What the sensitive files of the scenario hold (`scenario.sh`): sensitive
@@ -67,7 +69,8 @@ pub(crate) struct Outcome {
     pub(crate) code: i32,
     /// On a terminal, stdout and stderr together; otherwise stdout.
     pub(crate) text: String,
-    version: String,
+    /// Each binary's name with its version, as `Vms` found them.
+    versions: [(&'static str, String); 2],
 }
 
 #[derive(Debug)]
@@ -148,7 +151,7 @@ impl<'a> Run<'a> {
             status => return Err(format!("unexpected status {status:?}").into()),
         };
         let text = String::from_utf8_lossy(&out).replace("\r\n", "\n");
-        Outcome::new(code, text, &self.vms.version).map(Ok)
+        Outcome::new(code, text, self.vms).map(Ok)
     }
 
     /// Without a terminal, so only for commands that ask for no password.
@@ -181,11 +184,7 @@ impl<'a> Run<'a> {
             Ok::<_, Failed>(String::from_utf8_lossy(&bytes).into_owned())
         };
         no_secret(&read(&stderr)?)?;
-        Outcome::new(
-            status.code().unwrap_or(-1),
-            read(&stdout)?,
-            &self.vms.version,
-        )
+        Outcome::new(status.code().unwrap_or(-1), read(&stdout)?, self.vms)
     }
 }
 
@@ -208,12 +207,15 @@ fn no_secret(text: &str) -> Result<(), Failed> {
 }
 
 impl Outcome {
-    fn new(code: i32, text: String, version: &str) -> Result<Self, Failed> {
+    fn new(code: i32, text: String, vms: &Vms) -> Result<Self, Failed> {
         no_secret(&text)?;
         Ok(Self {
             code,
             text,
-            version: version.to_owned(),
+            versions: [
+                ("parity", vms.version.clone()),
+                ("parity-collect", vms.collect_version.clone()),
+            ],
         })
     }
 
@@ -225,13 +227,15 @@ impl Outcome {
         }
     }
 
-    /// Parity's own lines are EXPECTED, with its version as VERSION.
-    /// `SNAPSHOTS=overwrite` writes them into the test instead.
+    /// Parity's own lines are EXPECTED, with the versions of parity and
+    /// parity-collect as VERSION. `SNAPSHOTS=overwrite` writes them into the
+    /// test instead.
     pub(crate) fn own_lines(&self, expected: impl IntoData) -> Result<&Self, Failed> {
         let mut own = String::new();
-        let text = self
-            .text
-            .replace(&format!("parity {}", self.version), "parity VERSION");
+        let mut text = self.text.clone();
+        for (name, version) in &self.versions {
+            text = text.replace(&format!("{name} {version}"), &format!("{name} VERSION"));
+        }
         for line in text.lines().filter(|line| OWN_LINE.is_match(line)) {
             own.push_str(line);
             own.push('\n');

@@ -5,13 +5,13 @@ Toolchain, builds, releases and the settings on GitHub, for the maintainer. How 
 ## Toolchain
 
 `rust-toolchain.toml` pins one Rust version, with rustfmt, clippy and the musl target, for every build: CI, the e2e tests, releases and local development. It is the only supported Rust version.
-It changes only with a commit, and Dependabot proposes updates after a 7-day wait. So the release binary is built with the toolchain the e2e tests ran with.
+It changes only with a commit, and Dependabot proposes updates after a 7-day wait. So the release binaries are built with the toolchain the e2e tests ran with.
 
 Only mutation testing and the fuzz targets use the current nightly. 
 
 ## Static release build
 
-The release binary is built for `x86_64-unknown-linux-musl` and is fully static. No C code is compiled: `rust-lld` from the pinned toolchain links the binary against the musl of Rust's target, not the system's linker (`.cargo/config.toml`).
+The release binaries are built for `x86_64-unknown-linux-musl` and are fully static. No C code is compiled: `rust-lld` from the pinned toolchain links them against the musl of Rust's target, not the system's linker (`.cargo/config.toml`).
 
 | Flag | Why |
 | --- | --- |
@@ -22,7 +22,7 @@ A `RUSTFLAGS` from the environment replaces these flags without an error. CI the
 
 Everything built for the build machine itself is linked with its `cc`: development builds and tests, and the build scripts and proc macros of the dependencies. So building needs a C compiler.
 
-CI builds the binary and checks that it is static and smaller than 5 MB.
+CI builds both binaries and checks that each is static and smaller than 5 MB.
 
 ## Releases
 
@@ -78,7 +78,7 @@ CI runs clippy with `-D warnings`, so every warning fails. The lints are set in 
 
 The crate roots add their own:
 
-- parity-analyze, parity-proto and the binary forbid unsafe code, so all of it is in parity-collect.
+- parity-analyze, parity-proto and the `main.rs` of both binaries forbid unsafe code, so all of it is in the library of parity-collect.
 - parity-collect denies `unwrap`, `std::process::exit` and printing to stdout, which carries the protocol, and allows only one unsafe operation per `unsafe` block, each with its own reason: a panic or an early exit as root ends the session without an answer. `expect` stays allowed, with a message that names the invariant. `clippy.toml` allows `unwrap` in tests.
 
 A cast that can lose information is a conversion with `try_from` instead. Clippy runs for the build machine's target in CI; the lints also pass for the musl target, where some libc types differ.
@@ -111,7 +111,7 @@ The e2e tests in `tests/e2e` are never shipped, so `make deny` checks their depe
 
 `.github/workflows/weekly.yml` runs it every Monday and keeps the report as an artifact. A full run takes too long for every pull request. A new nightly can make the run fail without a change in the repository.
 
-A function that only the e2e tests can exercise is marked `#[cfg_attr(test, mutants::skip)]`, with the reason in a comment above it. The attribute exists only in test builds, so `mutants` is a dev-dependency and not part of the binary.
+A function that only the e2e tests can exercise is marked `#[cfg_attr(test, mutants::skip)]`, with the reason in a comment above it. The attribute exists only in test builds, so `mutants` is a dev-dependency and not part of the binaries.
 
 ## Fuzzing
 

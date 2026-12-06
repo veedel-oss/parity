@@ -96,8 +96,8 @@ struct ConnArgs {
     /// How to become root on the targets
     #[arg(long = "become", value_enum, default_value = "sudo")]
     become_: BecomeArg,
-    /// Path of parity on the targets, or a command name looked up in the SSH user's PATH
-    #[arg(long, value_name = "PATH", default_value = "parity")]
+    /// Path of parity-collect on the targets, or a command name looked up in the SSH user's PATH
+    #[arg(long, value_name = "PATH", default_value = "parity-collect")]
     parity_path: String,
     /// ssh configuration file (passed to ssh as -F)
     #[arg(long, value_name = "FILE")]
@@ -265,7 +265,7 @@ fn run(cli: Cli) -> Result<i32> {
             let mut c = Connection::open(&target, &conn.options())?;
             c.ping()?;
             println!(
-                "{}: collect mode running, parity {} (protocol {})",
+                "{}: collect mode running, parity-collect {} (protocol {})",
                 c.hostname, c.remote.version, c.remote.protocol
             );
             c.close()?;
@@ -564,7 +564,7 @@ mod tests {
             "--become",
             "su",
             "--parity-path",
-            "/opt/parity",
+            "/opt/parity-collect",
             "--ssh-config",
             "/c",
             "--ssh-option",
@@ -580,7 +580,7 @@ mod tests {
         };
         let o = a.conn.options();
         assert_eq!(o.become_, Become::Su);
-        assert_eq!(o.parity_path, "/opt/parity");
+        assert_eq!(o.parity_path, "/opt/parity-collect");
         assert_eq!(o.ssh_config, Some("/c".into()));
         assert_eq!(o.ssh_options, ["A=b"]);
         assert!(!file_options(&a).unwrap().unwrap().content);

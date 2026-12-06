@@ -8,7 +8,7 @@ Parity compares two Linux machines and reports differences in files, configurati
 
 ## Core principles
 
-- Parity is a single binary. On the workstation it is the CLI, on a target the CLI starts it over SSH in collect mode for one run.
+- Parity is two binaries: `parity`, the CLI on the workstation, and `parity-collect`, collect mode on the targets, which the CLI starts over SSH for one run.
 - Collect mode stays minimal: it runs as root, is read-only, reads requests from stdin, answers on stdout and exits. It only collects and sends raw data. Never add analysis logic, writing, or configuration changes to it.
 - All analysis lives in the CLI side, which runs without special privileges.
 - All communication runs over the SSH session (stdin and stdout). Do not require SSH port forwarding.
@@ -19,16 +19,16 @@ Parity compares two Linux machines and reports differences in files, configurati
 
 ## Workspace layout
 
-One binary, `parity`, with the CLI commands `compare`, `packages`, `ping` and `completion`, and the internal `collect` (collect mode) and `hold` (its unprivileged helper on the target). The other crates are libraries linked into it, not separate programs.
+Two binaries: `parity`, with the CLI commands `compare`, `packages`, `ping` and `completion`, and `parity-collect`, with collect mode and its unprivileged helper on the target (`hold`), which only the CLI starts. The other crates are libraries linked into them, not separate programs.
 
-- `crates/parity`: the binary, dispatches to collect mode or the CLI
-- `crates/parity-collect`: collect mode, runs as root on the target
+- `crates/parity`: the binary `parity`, the CLI
+- `crates/parity-collect`: collect mode and the binary `parity-collect`, runs as root on the target
 - `crates/parity-analyze`: CLI side: SSH, escalation, comparison, reports
 - `crates/parity-proto`: shared protocol types
-- `fuzz/`: the fuzz targets, a workspace of their own, never part of the binary (`docs/maintaining.md`, Fuzzing)
-- `tests/e2e`: the e2e tests on VMs, a workspace of their own, never part of the binary (`tests/e2e/README.md`)
+- `fuzz/`: the fuzz targets, a workspace of their own, never part of a binary (`docs/maintaining.md`, Fuzzing)
+- `tests/e2e`: the e2e tests on VMs, a workspace of their own, never part of a binary (`tests/e2e/README.md`)
 
-`parity-collect` and `parity-analyze` never depend on each other. The binary hands over to `parity-collect` before any other argument parsing, so no CLI code runs as root.
+`parity-collect` and `parity-analyze` never depend on each other, and `parity` does not depend on `parity-collect`: no CLI code is in the binary that runs as root.
 
 ## Conventions
 

@@ -70,7 +70,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: check crate boundaries
         run: |
-          for pair in "parity-collect parity-analyze" "parity-analyze parity-collect"; do
+          # The CLI's binary holds no collect mode, the collector no CLI code.
+          for pair in "parity-collect parity-analyze" "parity-analyze parity-collect" "parity parity-collect"; do
             set -- $pair
             deps=$(cargo tree --locked -p "$1" -e normal,build,dev --prefix none)
             if grep -q "^$2 " <<< "$deps"; then
@@ -128,11 +129,14 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: check static linking and size
         run: |
-          bin=target/${{ matrix.target }}/release/parity
-          file "$bin"
-          file "$bin" | grep -q 'statically linked\|static-pie linked'
-          size=$(stat -c %s "$bin")
-          echo "size: $size bytes"
-          test "$size" -lt 5000000
+          for bin in target/${{ matrix.target }}/release/{parity,parity-collect}; do
+            file "$bin"
+            file "$bin" | grep -q 'statically linked\|static-pie linked'
+            size=$(stat -c %s "$bin")
+            echo "size: $size bytes"
+            test "$size" -lt 5000000
+          done
       - name: run on this runner
-        run: target/${{ matrix.target }}/release/parity --version
+        run: |
+          target/${{ matrix.target }}/release/parity --version
+          target/${{ matrix.target }}/release/parity-collect --version

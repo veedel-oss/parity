@@ -1,4 +1,4 @@
-//! Attaches collect mode to the session of `parity hold`:
+//! Attaches collect mode to the session of `parity-collect hold`:
 //! `docs/collect-mode.md`, Attaching.
 
 use std::ffi::OsString;
@@ -136,7 +136,7 @@ fn exit_now(code: libc::c_int) -> ! {
 pub(crate) fn attach(args: &[OsString]) -> Result<(), String> {
     let (pid, nonce) = match args {
         [pid, nonce] => (pid.to_str(), nonce.to_str()),
-        _ => return Err("usage: parity collect --attach <pid> <nonce>".into()),
+        _ => return Err("usage: parity-collect attach <pid> <nonce>".into()),
     };
     let pid: u32 = pid
         .and_then(|p| p.parse().ok())
@@ -222,11 +222,11 @@ mod tests {
         assert!(valid_nonce(&test_nonce));
         let cmdline = |s: &str| s.replace(' ', "\0") + "\0";
         assert!(cmdline_matches(
-            cmdline(&format!("/usr/bin/parity hold {test_nonce}")).as_bytes(),
+            cmdline(&format!("/usr/bin/parity-collect hold {test_nonce}")).as_bytes(),
             &test_nonce
         ));
         assert!(!cmdline_matches(
-            cmdline("/usr/bin/parity hold other").as_bytes(),
+            cmdline("/usr/bin/parity-collect hold other").as_bytes(),
             &test_nonce
         ));
         assert!(!cmdline_matches(

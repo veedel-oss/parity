@@ -139,7 +139,6 @@ version = "0.0.1"
 dependencies = [
  "mutants",
  "parity-analyze",
- "parity-collect",
 ]
 
 [[package]]

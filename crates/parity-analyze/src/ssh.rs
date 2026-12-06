@@ -46,7 +46,7 @@ impl Default for SshOptions {
     fn default() -> Self {
         SshOptions {
             become_: Become::Sudo,
-            parity_path: "parity".into(),
+            parity_path: "parity-collect".into(),
             ssh_config: None,
             ssh_options: Vec::new(),
             ssh_program: "ssh".into(),
@@ -263,7 +263,7 @@ pub fn parse_hold_line(line: &str) -> Option<HoldLine> {
 
 // The command run in the escalation session.
 pub fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String {
-    let inner = format!("{} collect --attach {pid} {nonce}", sh_quote(exe));
+    let inner = format!("{} attach {pid} {nonce}", sh_quote(exe));
     match b {
         Become::Sudo => format!("sudo -- {inner}"),
         Become::Su => format!("su -c {} root", sh_quote(&inner)),
@@ -331,7 +331,7 @@ impl Connection {
     }
 
     fn open_direct(target: &str, hostname: &str, opts: &SshOptions) -> Result<Connection> {
-        let remote = format!("{} collect", sh_quote(&opts.parity_path));
+        let remote = sh_quote(&opts.parity_path);
         let args = ssh_args(opts, &[OsStr::new("-T")], target, &remote);
         let child = Self::spawn(hostname, opts, args)?;
         let mut c = Self::from_child(hostname, opts, child, None);
@@ -417,14 +417,14 @@ impl Connection {
             }
             if line.starts_with("PARITY-HOLD") {
                 bail!(
-                    "unrecognised answer from parity on {}: {}",
+                    "unrecognised answer from parity-collect on {}: {}",
                     self.hostname,
                     line.trim_end()
                 );
             }
             eprintln!("[{}] {}", self.hostname, line.trim_end());
         }
-        bail!("no answer from parity on {}", self.hostname)
+        bail!("no answer from parity-collect on {}", self.hostname)
     }
 
     fn ended_early(&mut self) -> Error {
@@ -550,16 +550,16 @@ pub fn classify_exit(
             "ssh to {hostname} failed (exit status 255); see ssh's message above"
         )),
         Some(126 | 127) => Error(format!(
-            "parity not found or not executable on {hostname} as '{}'; install it there (for example in /usr/local/bin) or point to it with --parity-path",
+            "parity-collect not found or not executable on {hostname} as '{}'; install it there (for example in /usr/local/bin) or point to it with --parity-path",
             opts.parity_path
         )),
         Some(1) if text.contains("must run as root") => Error(format!(
             "collect mode on {hostname} is not running as root; use --become sudo or --become su, or log in as root"
         )),
         Some(code) => Error(format!(
-            "parity on {hostname} ended with exit status {code}; see the messages above"
+            "parity-collect on {hostname} ended with exit status {code}; see the messages above"
         )),
-        None => Error(format!("parity on {hostname} ended unexpectedly")),
+        None => Error(format!("parity-collect on {hostname} ended unexpectedly")),
     }
 }
 
@@ -605,7 +605,7 @@ mod tests {
             ssh_options: vec!["BatchMode=yes".into()],
             ..Default::default()
         };
-        let a = ssh_args(&opts, &[OsStr::new("-T")], "user@host", "parity collect");
+        let a = ssh_args(&opts, &[OsStr::new("-T")], "user@host", "parity-collect");
         let a: Vec<_> = a.iter().map(|x| x.to_str().unwrap()).collect();
         assert_eq!(
             a,
@@ -617,7 +617,7 @@ mod tests {
                 "-T",
                 "--",
                 "user@host",
-                "parity collect"
+                "parity-collect"
             ]
         );
     }
@@ -636,12 +636,12 @@ mod tests {
         // A real nonce, as the CLI generates one for every session.
         let nonce = random_token(32).unwrap();
         assert_eq!(
-            escalation_command(Become::Sudo, "/usr/bin/parity", 42, &nonce),
-            format!("sudo -- /usr/bin/parity collect --attach 42 {nonce}")
+            escalation_command(Become::Sudo, "/usr/bin/parity-collect", 42, &nonce),
+            format!("sudo -- /usr/bin/parity-collect attach 42 {nonce}")
         );
         assert_eq!(
             escalation_command(Become::Su, "/opt/my parity", 42, &nonce),
-            format!(r"su -c ''\''/opt/my parity'\'' collect --attach 42 {nonce}' root")
+            format!(r"su -c ''\''/opt/my parity'\'' attach 42 {nonce}' root")
         );
     }
 
@@ -723,12 +723,12 @@ mod tests {
                 .0
                 .contains("ssh to h failed")
         );
-        let root = vec!["parity collect: must run as root".to_string()];
+        let root = vec!["parity-collect: must run as root".to_string()];
         assert!(classify_exit("h", &o, st(1), &root).0.contains("--become"));
-        let other = vec!["parity collect: something else".to_string()];
+        let other = vec!["parity-collect: something else".to_string()];
         assert_eq!(
             classify_exit("h", &o, st(1), &other).to_string(),
-            "parity on h ended with exit status 1; see the messages above"
+            "parity-collect on h ended with exit status 1; see the messages above"
         );
     }
 }

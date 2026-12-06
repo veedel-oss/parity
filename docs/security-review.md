@@ -6,7 +6,7 @@ Review of `crates/parity-collect` and the parts of the binary and transport that
 
 | Point | Status | Where it is enforced | Tested by |
 | --- | --- | --- | --- |
-| No CLI code reachable as root | ok | `crates/parity/src/main.rs` dispatches `collect` and `hold` before any parsing; `parity-collect` does not depend on `parity-analyze` (CI check) | CI boundary check |
+| No CLI code reachable as root | ok | collect mode is the binary `parity-collect`, which contains no CLI code: it does not depend on `parity-analyze`, and `parity` does not depend on it (CI check; changed after the review: collect mode was a subcommand of the one binary `parity`, which dispatched `collect` and `hold` before any parsing) | CI boundary check |
 | Refuses to run without root | ok | `parity_collect::require_root` | unit test, e2e test `escalation::no_escalation_as_non_root` |
 | Input validation | ok | `path::validate` (absolute, normalised, no NUL, max 4096 bytes), also for every exclude and sensitive pattern (`pattern::Pattern::new`); one path to walk, limits of 4096 excludes and 256 patterns (changed after the review: a walk took up to 64 paths); request frames max 1 MiB; decoders check lengths before allocating | `codec`, `message`, `path`, `pattern` unit tests, `walk_rejects_invalid_requests`, `oversized_request_is_rejected`, `truncated_messages_never_panic` |
 | Resource limits | ok | batches of at most 1000 entries, link targets at most 4096 bytes (a batch always fits in a frame), `ReadFile` at most 64 MiB, dpkg status at most 256 MiB, hard-link scan at most 20,000 paths; excludes are matched as patterns like the sensitive list (changed after the review), bounded in number and length by the 1 MiB request frame | unit and session tests, `walk_excludes_patterns` |

@@ -19,7 +19,7 @@ It also helps with infrastructure as code for existing systems: compare a legacy
 - Shows a diff for every text file whose content differs
 - Gives a fast overview of whether two systems differ, and where
 - Read-only: Parity reports differences and never changes a system
-- Runs on any Linux you can reach over SSH, old or new: one fully static binary written in Rust, no libraries or runtimes needed on the target systems
+- Runs on any Linux you can reach over SSH, old or new: fully static binaries written in Rust, no libraries or runtimes needed on the target systems
 
 ## Status
 
@@ -27,17 +27,17 @@ Parity is in early development. It runs on x86_64 Linux, and its package compari
 
 ## How it works
 
-Parity is one binary with two roles. On your workstation it is the CLI. For each machine you want to compare, the CLI connects over SSH and starts the same binary there in collect mode, with sudo (or su, if you prefer). Collect mode runs as root to read the whole file system, but it only ever reads. It answers the CLI's requests and exits when the run is over. The CLI compares the results locally.
+Parity comes as two programs. On your workstation, `parity` is the CLI. For each machine you want to compare, the CLI connects over SSH and starts the collector `parity-collect` there, with sudo (or su, if you prefer). The collector runs as root to read the whole file system, but it only ever reads. It answers the CLI's requests and exits when the run is over. The CLI compares the results locally.
 
-Each target only needs the `parity` binary, a running SSH server and sudo or su. No SSH port forwarding is needed.
+Each target only needs `parity-collect`, a running SSH server and sudo or su. No SSH port forwarding is needed.
 
-**Design principle:** collect mode stays minimal. It only collects raw data and sends it back, read-only. All analysis, from the comparison itself to evaluating the results, lives in the CLI, which needs no special privileges.
+**Design principle:** the collector stays minimal. It only collects raw data and sends it back, read-only. All analysis, from the comparison itself to evaluating the results, lives in the CLI, which needs no special privileges.
 
 **Connection:** the CLI uses your system's `ssh` client and your existing SSH setup (keys, agent, password, ssh config). Encryption and host verification come from SSH. If sudo or su asks for a password, you type it into your terminal; it never passes through Parity.
 
 **Access:** only users who can become root on a target can inspect it with Parity. Parity adds no access of its own. Secrets such as `/etc/shadow` or SSH host keys are left out of reports by default.
 
-**Content:** collect mode hashes every file with XXH3-128, a fast hash that is not cryptographic, and the CLI compares the hashes of the same path on both machines. That finds every accidental change, but it is no proof against tampering: someone who can write a file on one machine could shape it to hash like the file on the other. Parity is not an integrity checker.
+**Content:** the collector hashes every file with XXH3-128, a fast hash that is not cryptographic, and the CLI compares the hashes of the same path on both machines. That finds every accidental change, but it is no proof against tampering: someone who can write a file on one machine could shape it to hash like the file on the other. Parity is not an integrity checker.
 
 ## Installation
 

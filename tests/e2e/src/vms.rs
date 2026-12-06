@@ -30,8 +30,12 @@ pub(crate) const TARGET: &str = "x86_64-unknown-linux-musl";
 pub(crate) const NAMES: [&str; 2] = ["vm1", "vm2"];
 
 pub(crate) struct Vms {
+    /// The CLI, run here.
     pub(crate) bin: PathBuf,
     pub(crate) version: String,
+    /// The collector, installed on the VMs.
+    pub(crate) collect_bin: PathBuf,
+    pub(crate) collect_version: String,
     pub(crate) ssh_config: PathBuf,
     /// Whether the scenario is built. A test that only reads holds it for
     /// reading, one that runs alone for writing (README.md, How they are
@@ -57,18 +61,26 @@ impl Vms {
         let image = format!("{os}.qcow2");
         Image::of(os)?.download(&cache.join(&image))?;
 
-        let bin = if let Some(bin) = prebuilt("PARITY_E2E_BIN") {
-            bin
-        } else {
-            run(Command::new("cargo")
-                .args(["build", "--release", "--locked", "--target", TARGET])
-                .current_dir(&root))?;
-            root.join("target").join(TARGET).join("release/parity")
+        let built = |name: &str| root.join("target").join(TARGET).join("release").join(name);
+        let (bin, collect_bin) = match (
+            prebuilt("PARITY_E2E_BIN"),
+            prebuilt("PARITY_E2E_COLLECT_BIN"),
+        ) {
+            (Some(bin), Some(collect_bin)) => (bin, collect_bin),
+            (None, None) => {
+                run(Command::new("cargo")
+                    .args(["build", "--release", "--locked", "--target", TARGET])
+                    .current_dir(&root))?;
+                (built("parity"), built("parity-collect"))
+            }
+            _ => {
+                return Err(
+                    "set both PARITY_E2E_BIN and PARITY_E2E_COLLECT_BIN, or neither".into(),
+                );
+            }
         };
-        let version = run(Command::new(&bin).arg("--version"))?
-            .trim()
-            .trim_start_matches("parity ")
-            .to_owned();
+        let version = version_of(&bin, "parity")?;
+        let collect_version = version_of(&collect_bin, "parity-collect")?;
 
         let runner = match std::env::var("PARITY_E2E_IMAGE") {
             Ok(image) if !image.is_empty() => {
@@ -111,6 +123,8 @@ impl Vms {
 
         let vms = Self {
             bin,
+            collect_bin,
+            collect_version,
             scenario: RwLock::new(false),
             left_changed: OnceLock::new(),
             version,
@@ -120,7 +134,7 @@ impl Vms {
         };
         for (vm, container) in NAMES.iter().zip(&vms.containers) {
             vms.wait_for(vm, container)?;
-            vms.install_parity(vm)?;
+            vms.install_collector(vm)?;
             let kernel = vms.ssh(vm, "uname -r")?;
             eprintln!("{vm}: {os}, Linux {}", kernel.trim());
         }
@@ -264,14 +278,14 @@ impl Vms {
         Ok(())
     }
 
-    /// No process of parity is left on either VM, after a few seconds for
+    /// No process of parity-collect is left on either VM, after a few seconds for
     /// those that are ending.
     pub(crate) fn no_processes_left(&self) -> Result<(), Failed> {
         let left = both(|vm| {
             self.root(
                 vm,
                 r#"for _ in $(seq 10); do
-                    left=$(ps -eo pid=,user=,args= | awk '$3 ~ /parity$/')
+                    left=$(ps -eo pid=,user=,args= | awk '$3 ~ /parity-collect$/')
                     [ -z "$left" ] && break
                     sleep 0.5
                 done
@@ -309,13 +323,17 @@ impl Vms {
         .into())
     }
 
-    /// Owned by root: the CLI refuses a binary that other users can change.
-    fn install_parity(&self, vm: &str) -> Result<(), Failed> {
-        self.copy(vm, std::slice::from_ref(&self.bin), "/tmp/parity")?;
+    /// Owned by root: the holder refuses a binary that other users can change.
+    fn install_collector(&self, vm: &str) -> Result<(), Failed> {
+        self.copy(
+            vm,
+            std::slice::from_ref(&self.collect_bin),
+            "/tmp/parity-collect",
+        )?;
         self.ssh(
             vm,
             r#"echo testerpw | sudo -S -p "" sh -c "
-                install -o root -g root -m 0755 /tmp/parity /usr/local/bin/parity &&
+                install -o root -g root -m 0755 /tmp/parity-collect /usr/local/bin/parity-collect &&
                 install -o root -g root -m 0600 ~tester/.ssh/authorized_keys /root/.ssh/authorized_keys""#,
         )?;
         Ok(())
@@ -424,6 +442,15 @@ pub(crate) fn repository() -> PathBuf {
 
 /// A path from the environment to what was built before (README.md, How they
 /// run). Relative to the repository, as cargo runs the tests in tests/e2e.
+/// The version BIN reports as `NAME <version>`.
+fn version_of(bin: &Path, name: &str) -> Result<String, Failed> {
+    let out = run(Command::new(bin).arg("--version"))?;
+    out.trim()
+        .strip_prefix(&format!("{name} "))
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{} --version printed {out:?}", bin.display()).into())
+}
+
 pub(crate) fn prebuilt(var: &str) -> Option<PathBuf> {
     std::env::var_os(var)
         .filter(|v| !v.is_empty())

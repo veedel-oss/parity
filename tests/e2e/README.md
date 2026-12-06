@@ -6,7 +6,7 @@ The e2e tests test what only a real system can show: an own kernel, real ssh, su
 
 The first test that runs boots two VMs, `vm1` and `vm2`, from the cloud image of the OS that [images.txt](images.txt) pins: one build, with its SHA512. The image is cached in `~/.cache/parity-vm` and kept while its SHA512 matches; otherwise it is downloaded again, with retries, and a download that does not match fails the test. [update-images.sh](update-images.sh) pins the newest builds ([docs/maintaining.md](../../docs/maintaining.md#cloud-images)). qemu runs in a container built from the [Dockerfile](Dockerfile) here, started with testcontainers: the disk and the cloud-init seed stay in the container, the VM's ssh port is published on the loopback only, and the containers are removed after the last test and on Ctrl-C.
 
-The static binary is built, installed in `/usr/local/bin` on both VMs and tested over real ssh, with sudo, with su and as root. `PARITY_E2E_BIN` names a binary built before instead, `PARITY_E2E_TESTS` a folder with the executables of the workspace tests (both relative to the repository's root, unless absolute), and `PARITY_E2E_IMAGE` a runner image already in docker: CI builds them and the e2e tests once and runs them on every OS. The tests that only read the VMs run at the same time, four by default; the others run alone. `--list`, `--test-threads` and a filter work as for any cargo test, but with only one filter, such as `reports` or `reports::text`.
+The static binaries are built: `parity-collect` is installed in `/usr/local/bin` on both VMs, and `parity` is tested against them over real ssh, with sudo, with su and as root. `PARITY_E2E_BIN` and `PARITY_E2E_COLLECT_BIN` name the two binaries built before instead, `PARITY_E2E_TESTS` a folder with the executables of the workspace tests (both relative to the repository's root, unless absolute), and `PARITY_E2E_IMAGE` a runner image already in docker: CI builds them and the e2e tests once and runs them on every OS. The tests that only read the VMs run at the same time, four by default; the others run alone. `--list`, `--test-threads` and a filter work as for any cargo test, but with only one filter, such as `reports` or `reports::text`.
 
 ## How they are written
 
@@ -23,7 +23,7 @@ The static binary is built, installed in `/usr/local/bin` on both VMs and tested
 - the workspace tests, run as root on each VM
 - `ping`, `packages` and `compare` with sudo, with su and as root
 - the whole package list of `packages`, against `dpkg-query`
-- escalation and connection errors, and the checks of the installed binary, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))
+- escalation and connection errors, and the checks of the installed `parity-collect`, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))
 - colours on a terminal, none with `NO_COLOR`, a dumb `TERM` or `--color never`, and into a pipe with `--color always`
 - a machine compared with itself is identical, and `/proc/kmsg`, bound to another path, is never read
 - two fresh installs compare as identical, and changes made to one show up

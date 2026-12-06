@@ -10,12 +10,12 @@
 )]
 
 use std::ffi::OsString;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::os::fd::{AsFd, OwnedFd};
 
 mod attach;
 mod fs;
-pub mod hold;
+mod hold;
 mod path;
 mod pattern;
 pub mod sensitive;
@@ -35,27 +35,69 @@ pub fn require_root(euid: u32) -> Result<(), String> {
     }
 }
 
-// Called by the binary before any other argument parsing.
+// The internal command line: docs/architecture.md, Components.
+#[derive(Debug, PartialEq, Eq)]
+enum Command<'a> {
+    Collect,
+    Attach(&'a [OsString]),
+    Hold(&'a [OsString]),
+    Version,
+    Unknown,
+}
+
+fn command(args: &[OsString]) -> Command<'_> {
+    let Some((first, rest)) = args.split_first() else {
+        return Command::Collect;
+    };
+    match first.to_str() {
+        Some("attach") => Command::Attach(rest),
+        Some("hold") => Command::Hold(rest),
+        Some("--version") if rest.is_empty() => Command::Version,
+        _ => Command::Unknown,
+    }
+}
+
+fn version_line() -> String {
+    format!("parity-collect {}\n", env!("CARGO_PKG_VERSION"))
+}
+
 // Not unit tested: the exit code of a real process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-pub fn main(args: &[OsString]) -> i32 {
-    match run(args, sys::euid()) {
+pub fn main(args: &[OsString]) -> u8 {
+    let result = match command(args) {
+        Command::Hold(rest) => return hold::main(rest),
+        Command::Version => {
+            let mut out = std::io::stdout().lock();
+            return match out
+                .write_all(version_line().as_bytes())
+                .and_then(|()| out.flush())
+            {
+                Ok(()) => 0,
+                Err(_) => 1,
+            };
+        }
+        Command::Unknown => {
+            eprintln!(
+                "parity-collect: started by the parity CLI over SSH, not meant to be run by hand"
+            );
+            return 2;
+        }
+        Command::Collect => collect(None, sys::euid()),
+        Command::Attach(rest) => collect(Some(rest), sys::euid()),
+    };
+    match result {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("parity collect: {e}");
+            eprintln!("parity-collect: {e}");
             1
         }
     }
 }
 
-fn run(args: &[OsString], euid: u32) -> Result<(), String> {
+fn collect(attach: Option<&[OsString]>, euid: u32) -> Result<(), String> {
     require_root(euid)?;
-    match args.first().and_then(|a| a.to_str()) {
-        None => {}
-        Some("--attach") => attach::attach(&args[1..])?,
-        Some(_) => {
-            return Err("collect mode is started by the parity CLI; it takes no options".into());
-        }
+    if let Some(args) = attach {
+        attach::attach(args)?;
     }
     sys::raise_fd_limit();
     let dup = |fd: std::os::fd::BorrowedFd<'_>| -> Result<OwnedFd, String> {
@@ -82,6 +124,43 @@ mod tests {
 
     #[test]
     fn refuses_without_root() {
-        assert!(run(&[], 1000).is_err());
+        assert!(
+            collect(None, 1000)
+                .unwrap_err()
+                .contains("must run as root")
+        );
+        let args = [OsString::from("1"), OsString::from("x")];
+        assert!(
+            collect(Some(&args), 1000)
+                .unwrap_err()
+                .contains("must run as root")
+        );
+    }
+
+    #[test]
+    fn commands() {
+        let args = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(command(&[]), Command::Collect);
+        let a = args(&["attach", "42", "nonce"]);
+        assert_eq!(command(&a), Command::Attach(&a[1..]));
+        let a = args(&["hold", "nonce"]);
+        assert_eq!(command(&a), Command::Hold(&a[1..]));
+        assert_eq!(command(&args(&["--version"])), Command::Version);
+        for a in [
+            &["--version", "x"][..],
+            &["collect"],
+            &["--attach", "42", "nonce"],
+            &["--help"],
+        ] {
+            assert_eq!(command(&args(a)), Command::Unknown, "{a:?}");
+        }
+    }
+
+    #[test]
+    fn version() {
+        assert_eq!(
+            version_line(),
+            format!("parity-collect {}\n", env!("CARGO_PKG_VERSION"))
+        );
     }
 }

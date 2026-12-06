@@ -7,7 +7,8 @@ SHELL := bash
 .DEFAULT_GOAL := help
 
 TARGET := x86_64-unknown-linux-musl
-BIN := target/$(TARGET)/release/parity
+RELEASE := target/$(TARGET)/release
+BINS := $(RELEASE)/parity $(RELEASE)/parity-collect
 OS := debian-12
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct)
 
@@ -58,7 +59,7 @@ lint-docker: ## Run hadolint on every Dockerfile
 	$(call each,$(DOCKERFILES)) hadolint
 
 lint-deps: ## Check the crate boundaries and packaging/deb/copyright
-	@for pair in 'parity-collect parity-analyze' 'parity-analyze parity-collect'; do \
+	@for pair in 'parity-collect parity-analyze' 'parity-analyze parity-collect' 'parity parity-collect'; do \
 		read -r crate other <<<"$$pair"; \
 		deps=$$(cargo tree --locked -p "$$crate" -e normal,build,dev --prefix none); \
 		if grep -q "^$$other " <<<"$$deps"; then \
@@ -82,21 +83,23 @@ build: ## Build all targets of the workspace (development build)
 test: ## Run the workspace tests
 	cargo test --workspace --locked
 
-static: ## Build the static release binary and check it as CI does
+static: ## Build the static release binaries and check them as CI does
 	cargo build --release --locked --target $(TARGET)
-	@info=$$(file $(BIN)); \
-	echo "$$info"; \
-	if ! grep -q 'statically linked\|static-pie linked' <<<"$$info"; then \
-		echo "error: $(BIN) is not statically linked" >&2; \
-		exit 1; \
-	fi
-	@size=$$(stat -c %s $(BIN)); \
-	echo "size: $$size bytes"; \
-	if (( size >= 5000000 )); then \
-		echo "error: $(BIN) is not smaller than the limit of 5000000 bytes" >&2; \
-		exit 1; \
-	fi
-	$(BIN) --version
+	@for bin in $(BINS); do \
+		info=$$(file "$$bin"); \
+		echo "$$info"; \
+		if ! grep -q 'statically linked\|static-pie linked' <<<"$$info"; then \
+			echo "error: $$bin is not statically linked" >&2; \
+			exit 1; \
+		fi; \
+		size=$$(stat -c %s "$$bin"); \
+		echo "size: $$size bytes"; \
+		if (( size >= 5000000 )); then \
+			echo "error: $$bin is not smaller than the limit of 5000000 bytes" >&2; \
+			exit 1; \
+		fi; \
+		"$$bin" --version; \
+	done
 
 # Only build.sh runs in the container. It has no git, so the commit time is
 # passed in.
@@ -105,7 +108,7 @@ build-deb: static ## Build the Debian package in target/, with dpkg-deb from doc
 	docker run --rm --network none --user "$$(id -u):$$(id -g)" \
 		-v "$(CURDIR):/src:ro" -v "$(CURDIR)/target:/src/target" -w /src \
 		-e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
-		parity-deb packaging/deb/build.sh $(BIN) target
+		parity-deb packaging/deb/build.sh $(RELEASE)/parity target
 
 e2e: ## Run the e2e tests on VMs with OS (make e2e OS=debian-10)
 	PARITY_E2E_OS=$(OS) cargo test --locked --manifest-path tests/e2e/Cargo.toml

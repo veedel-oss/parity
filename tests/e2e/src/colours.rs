@@ -28,7 +28,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ),
 ];
 
-const NOT_FOUND: &str = "ping --parity-path /opt/none/parity vm1";
+const NOT_FOUND: &str = "ping --parity-path /opt/none/parity-collect vm1";
 
 fn report_on_a_terminal(vms: &Vms) -> Result<(), Failed> {
     vms.parity("compare --check packages vm1 vm1")
@@ -47,7 +47,7 @@ fn error_on_a_terminal(vms: &Vms) -> Result<(), Failed> {
         .env("TERM", "xterm")
         .run()?
         .exit(2)?
-        .line_starting("\x1b[1;31mparity:\x1b[0m parity not found")?;
+        .line_starting("\x1b[1;31mparity:\x1b[0m parity-collect not found")?;
     Ok(())
 }
 
@@ -97,6 +97,6 @@ fn no_colour(out: &crate::parity::Outcome) -> Result<(), Failed> {
     if out.text.contains('\x1b') {
         return Err(format!("colours in:\n{}", out.text.escape_debug()).into());
     }
-    out.line_starting("parity: parity not found")?;
+    out.line_starting("parity: parity-collect not found")?;
     Ok(())
 }
