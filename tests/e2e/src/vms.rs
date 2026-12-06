@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{OnceLock, PoisonError, RwLock};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libtest_mimic::Failed;
 use tempfile::TempDir;
@@ -305,7 +305,9 @@ impl Vms {
 
     fn wait_for(&self, vm: &str, container: &Container<GenericImage>) -> Result<(), String> {
         eprintln!("waiting for {vm}");
-        for _ in 0..600 {
+        // A deadline, not a count of tries: one try can take seconds.
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while Instant::now() < deadline {
             if self
                 .ssh(vm, "test -f /var/lib/cloud/instance/boot-finished")
                 .is_ok()
