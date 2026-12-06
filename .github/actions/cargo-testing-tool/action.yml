@@ -1,0 +1,32 @@
+# A cargo testing tool in the version pinned in tests/tools/Cargo.toml, installed
+# into target/tools as make does, cached, and put on the PATH.
+name: cargo testing tool
+description: Installs a cargo testing tool pinned in tests/tools/Cargo.toml.
+inputs:
+  tool:
+    description: cargo-deny, cargo-fuzz or cargo-mutants
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Cache ${{ inputs.tool }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target/tools
+        key: ${{ inputs.tool }}-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
+    - name: Install ${{ inputs.tool }}
+      # A composite action takes no default shell from the workflow.
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        TOOL: ${{ inputs.tool }}
+      run: |
+        version=$(sed -n "s/^$TOOL = \"=\([0-9.]*\)\"\$/\1/p" tests/tools/Cargo.toml)
+        if [ -z "$version" ]; then
+          echo "::error::tests/tools/Cargo.toml must pin $TOOL to an exact version"
+          exit 1
+        fi
+        root="target/tools/$TOOL-$version"
+        if [ ! -x "$root/bin/$TOOL" ]; then
+          cargo install --locked --quiet --root "$root" "$TOOL@$version"
+        fi
+        echo "$PWD/$root/bin" >> "$GITHUB_PATH"

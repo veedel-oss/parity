@@ -85,7 +85,7 @@ A cast that can lose information is a conversion with `try_from` instead. Clippy
 
 ## Tools
 
-The cargo tools that `make` runs, cargo-deny, cargo-fuzz and cargo-mutants, are pinned to exact versions in `tests/tools/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make` installs each into `target/tools` on first use with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. CI caches `target/tools`.
+The cargo tools that `make` runs, cargo-deny, cargo-fuzz and cargo-mutants, are pinned to exact versions in `tests/tools/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make` installs each into `target/tools` on first use with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. CI installs them the same way with `.github/actions/cargo-testing-tool` and caches `target/tools`.
 
 ## Dependencies
 

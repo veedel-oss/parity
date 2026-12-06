@@ -1,7 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # / covers .github/workflows; the actions of this repository are listed.
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: daily
     # Wait before proposing a new release, so a compromised or yanked

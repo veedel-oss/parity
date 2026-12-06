@@ -78,20 +78,10 @@ jobs:
             diff <(echo "$linked") <(echo "$listed")
             exit 1
           fi
-      - name: Cache cargo-deny
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/tools
-          key: cargo-deny-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
       - name: Install cargo-deny
-        # The version pinned in tests/tools/Cargo.toml.
-        run: |
-          version=$(sed -n 's/^cargo-deny = "=\([0-9.]*\)"$/\1/p' tests/tools/Cargo.toml)
-          root="target/tools/cargo-deny-$version"
-          if [ ! -x "$root/bin/cargo-deny" ]; then
-            cargo install --locked --quiet --root "$root" "cargo-deny@$version"
-          fi
-          echo "$PWD/$root/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/cargo-testing-tool
+        with:
+          tool: cargo-deny
       - name: cargo deny
         # e2e.yml checks tests/e2e.
         run: cargo-deny --locked check
