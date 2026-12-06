@@ -175,10 +175,17 @@ impl Vms {
                 self.set_scenario(&mut built, false)?;
             }
             ALONE.set(true);
-            // Processes left by this test or by any before it.
-            return test(self)
-                .and_then(|()| self.unchanged())
-                .and_then(|()| self.no_processes_left());
+            // Also after a failed test; processes left by it or by any before it.
+            let errors: Vec<String> = [test(self), self.unchanged(), self.no_processes_left()]
+                .into_iter()
+                .filter_map(Result::err)
+                .map(|e| message(&e))
+                .collect();
+            return if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("\n").into())
+            };
         }
         let built = self.scenario.read().unwrap_or_else(PoisonError::into_inner);
         let _reading = if access == Access::ReadsScenario && !*built {
