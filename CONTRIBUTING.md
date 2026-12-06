@@ -96,7 +96,7 @@ packaging/deb/build.sh target/x86_64-unknown-linux-musl/release/parity-collect t
 
 `make build-deb` runs these steps without `dpkg-deb` on the host: it builds the binaries on the host and runs only `build.sh` in a Debian container (`packaging/deb/Dockerfile`), so it needs docker.
 
-The script prints the path of the package, here `target/parity_<version>_amd64.deb` and `target/parity-collect_<version>_amd64.deb`. The version is the one the binary reports, and all file times are the time of the commit (or `SOURCE_DATE_EPOCH`), so the same commit gives the same package. `packaging/deb/<package>/copyright` names the copyright holders and licenses of everything linked into the package's binary. CI checks that it lists exactly the crates linked into it, so a pull request that adds or removes a dependency of a binary updates its file too.
+The script prints the path of the package, here `target/parity_<version>_amd64.deb` and `target/parity-collect_<version>_amd64.deb`. The version is the one the binary reports, and all file times are the time of the commit (or `SOURCE_DATE_EPOCH`), so the same commit gives the same package. `packaging/deb/<package>/copyright` holds Parity's own license ([docs/maintaining.md](docs/maintaining.md#license-notices)).
 
 ## Code guidelines
 

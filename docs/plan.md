@@ -16,5 +16,4 @@ Milestones 1 (end-to-end skeleton), 2 (comparison of packages), 3 (comparison of
 
 ## Open questions
 
-- Whether the plain release binaries `parity` and `parity-collect` should come with the license notices of the linked crates too, for example each package's `copyright` file as a release asset.
 - Whether the matching of path patterns for sensitive paths and excludes (`*` within one component, `crates/parity-collect/src/pattern.rs`) should also come from a well-known library such as `globset`, following the rule in `AGENTS.md` that security-relevant algorithms are never our own. It is the last such piece written here; against it speaks the size of that dependency in collect mode, which runs as root.

@@ -58,22 +58,12 @@ lint-shell: ## Run shellcheck on every *.sh file
 lint-docker: ## Run hadolint on every Dockerfile
 	$(call each,$(DOCKERFILES)) hadolint
 
-lint-deps: ## Check the crate boundaries and the copyright files of the Debian packages
+lint-deps: ## Check the crate boundaries
 	@for pair in 'parity-collect parity-analyze' 'parity-analyze parity-collect' 'parity parity-collect'; do \
 		read -r crate other <<<"$$pair"; \
 		deps=$$(cargo tree --locked -p "$$crate" -e normal,build,dev --prefix none); \
 		if grep -q "^$$other " <<<"$$deps"; then \
 			echo "error: $$crate must not depend on $$other" >&2; \
-			exit 1; \
-		fi; \
-	done
-	@for package in parity parity-collect; do \
-		linked=$$(cargo tree --locked -p "$$package" --target $(TARGET) -e normal,no-proc-macro --prefix none --format '{p}' | \
-			grep -v ' (/' | awk '{ print $$1 }' | sort -u); \
-		listed=$$(sed -n 's|^Files: vendor/\([^/]*\)/\*$$|\1|p' "packaging/deb/$$package/copyright" | sort -u); \
-		if [[ "$$linked" != "$$listed" ]]; then \
-			echo "error: packaging/deb/$$package/copyright does not list the crates linked into $$package (< linked, > listed)" >&2; \
-			diff <(echo "$$linked") <(echo "$$listed"); \
 			exit 1; \
 		fi; \
 	done
