@@ -204,7 +204,10 @@ impl Vms {
                 self.set_scenario(&mut built, want)?;
             }
             ALONE.set(true);
-            return test(self).and_then(|()| self.unchanged());
+            // Processes left by this test or by any before it.
+            return test(self)
+                .and_then(|()| self.unchanged())
+                .and_then(|()| self.no_processes_left());
         }
         loop {
             let built = self.scenario.read().unwrap_or_else(PoisonError::into_inner);

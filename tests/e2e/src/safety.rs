@@ -1,5 +1,5 @@
 //! What Parity must never do to a target: change access times, or leave a
-//! process behind after errors or Ctrl-C.
+//! process behind after Ctrl-C. After errors, `Vms::run_test` checks it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{scope, sleep};
@@ -16,7 +16,6 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         Access::AloneWithoutScenario,
         access_times_unchanged,
     ),
-    ("no_processes_left", Access::Alone, no_processes_left),
     (
         "no_processes_left_after_ctrl_c",
         Access::AloneWithoutScenario,
@@ -49,11 +48,6 @@ fn access_times_unchanged(vms: &Vms) -> Result<(), Failed> {
         }
     }
     Ok(())
-}
-
-/// After the errors of the escalation tests, among others.
-fn no_processes_left(vms: &Vms) -> Result<(), Failed> {
-    vms.no_processes_left()
 }
 
 /// Ctrl-C while collect mode hashes a sparse file, 64 GB so that hashing
