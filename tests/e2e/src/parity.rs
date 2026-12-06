@@ -122,7 +122,7 @@ impl Run<'_> {
             let matched: Vec<u8> = found.matches().flatten().copied().collect();
             out.extend_from_slice(found.before());
             out.extend_from_slice(&matched);
-            if matched.is_empty() {
+            if found.is_empty() {
                 if Instant::now() > deadline {
                     session.get_process_mut().kill(Signal::SIGKILL)?;
                     return Ok(Err(TimedOut));
