@@ -8,7 +8,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{OnceLock, PoisonError, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -186,19 +186,14 @@ impl Vms {
     /// Runs TEST with what ACCESS asks for: tests that only read run at the
     /// same time, the others alone.
     pub(crate) fn run_test(&self, access: Access, test: Test) -> Result<(), Failed> {
-        let scenario = match access {
-            Access::Reads | Access::Alone => None,
-            Access::ReadsScenario => Some(true),
-            Access::AloneWithoutScenario => Some(false),
-        };
         if matches!(access, Access::Alone | Access::AloneWithoutScenario) {
             let mut built = self
                 .scenario
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             self.unchanged()?;
-            if let Some(want) = scenario {
-                self.set_scenario(&mut built, want)?;
+            if access == Access::AloneWithoutScenario {
+                self.set_scenario(&mut built, false)?;
             }
             ALONE.set(true);
             // Processes left by this test or by any before it.
@@ -206,20 +201,21 @@ impl Vms {
                 .and_then(|()| self.unchanged())
                 .and_then(|()| self.no_processes_left());
         }
-        loop {
-            let built = self.scenario.read().unwrap_or_else(PoisonError::into_inner);
-            if scenario.is_none_or(|want| *built == want) {
-                self.unchanged()?;
-                ALONE.set(false);
-                return test(self);
-            }
+        let built = self.scenario.read().unwrap_or_else(PoisonError::into_inner);
+        let _reading = if access == Access::ReadsScenario && !*built {
             drop(built);
             let mut built = self
                 .scenario
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
-            self.set_scenario(&mut built, scenario.unwrap_or_default())?;
-        }
+            self.set_scenario(&mut built, true)?;
+            RwLockWriteGuard::downgrade(built)
+        } else {
+            built
+        };
+        self.unchanged()?;
+        ALONE.set(false);
+        test(self)
     }
 
     fn unchanged(&self) -> Result<(), Failed> {
