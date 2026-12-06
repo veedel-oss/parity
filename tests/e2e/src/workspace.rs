@@ -8,7 +8,7 @@ use std::process::Command;
 use libtest_mimic::Failed;
 use serde_json::Value;
 
-use crate::vms::{NAMES, TARGET, Vms, prebuilt, repository, run};
+use crate::vms::{NAMES, TARGET, Vms, message, prebuilt, repository, run};
 use crate::{Access, Test};
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[("as_root", Access::Alone, as_root)];
@@ -16,7 +16,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[("as_root", Access::Alone, a
 fn as_root(vms: &Vms) -> Result<(), Failed> {
     let tests = test_executables()?;
     for vm in NAMES {
-        vms.ssh(vm, "rm -rf /tmp/parity-tests && mkdir /tmp/parity-tests")?;
+        let _copied = vms.change(
+            vm,
+            "install -d -o tester /tmp/parity-tests",
+            "rm -rf /tmp/parity-tests /tmp/parity-tests.log",
+        )?;
         vms.copy(vm, &tests, "/tmp/parity-tests/")?;
         vms.root(
             vm,
@@ -28,7 +32,7 @@ fn as_root(vms: &Vms) -> Result<(), Failed> {
                 }
             done"#,
         )
-        .map_err(|e| format!("on {vm}: {}", e.message().unwrap_or_default()))?;
+        .map_err(|e| format!("on {vm}: {}", message(&e)))?;
     }
     Ok(())
 }
