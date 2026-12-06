@@ -44,11 +44,23 @@ jobs:
   check_rust:
     name: fmt, clippy, build, test
     runs-on: ubuntu-26.04
+    env:
+      # Keeps the cached target folder small; nothing is built twice in a job.
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
         # The version, components and targets from rust-toolchain.toml.
         run: rustup toolchain install
+      # Saved once per Cargo.lock and toolchain; the code of the repository is
+      # checked and built again each time.
+      - name: Cache crates and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: check-rust-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: cargo fmt
         # fuzz/ is a workspace of its own; e2e.yml checks tests/e2e.
         run: |
