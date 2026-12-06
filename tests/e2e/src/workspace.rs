@@ -8,19 +8,24 @@ use std::process::Command;
 use libtest_mimic::Failed;
 use serde_json::Value;
 
-use crate::vms::{NAMES, TARGET, Vms, message, prebuilt, repository, run};
+use crate::vms::{NAMES, TARGET, Vms, both, message, prebuilt, repository, run};
 use crate::{Access, Test};
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[("as_root", Access::Alone, as_root)];
 
 fn as_root(vms: &Vms) -> Result<(), Failed> {
     let tests = test_executables()?;
-    for vm in NAMES {
-        let _copied = vms.change(
-            vm,
-            "install -d -o tester /tmp/parity-tests",
-            "rm -rf /tmp/parity-tests /tmp/parity-tests.log",
-        )?;
+    let _copied = NAMES
+        .iter()
+        .map(|vm| {
+            vms.change(
+                vm,
+                "install -d -o tester /tmp/parity-tests",
+                "rm -rf /tmp/parity-tests /tmp/parity-tests.log",
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    both(|vm| {
         vms.copy(vm, &tests, "/tmp/parity-tests/")?;
         vms.root(
             vm,
@@ -32,8 +37,8 @@ fn as_root(vms: &Vms) -> Result<(), Failed> {
                 }
             done"#,
         )
-        .map_err(|e| format!("on {vm}: {}", message(&e)))?;
-    }
+        .map_err(|e| format!("on {vm}: {}", message(&e)).into())
+    })?;
     Ok(())
 }
 

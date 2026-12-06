@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{OnceLock, PoisonError, RwLock, RwLockWriteGuard};
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use libtest_mimic::Failed;
@@ -234,14 +234,18 @@ impl Vms {
         }
         // Half-built is cleaned up when it is removed.
         *built = true;
-        for (vm, side) in NAMES.into_iter().zip(["a", "b"]) {
-            let mode = if want { side } else { "remove" };
+        both(|vm| {
+            let mode = match (want, vm) {
+                (false, _) => "remove",
+                (true, "vm1") => "a",
+                (true, _) => "b",
+            };
             self.ssh_with_input(
                 &format!("root@{vm}"),
                 &format!("bash -s {mode}"),
                 include_str!("../scenario.sh"),
-            )?;
-        }
+            )
+        })?;
         *built = want;
         Ok(())
     }
@@ -249,8 +253,8 @@ impl Vms {
     /// No process of parity is left on either VM, after a few seconds for
     /// those that are ending.
     pub(crate) fn no_processes_left(&self) -> Result<(), Failed> {
-        for vm in NAMES {
-            let left = self.root(
+        let left = both(|vm| {
+            self.root(
                 vm,
                 r#"for _ in $(seq 10); do
                     left=$(ps -eo pid=,user=,args= | awk '$3 ~ /parity$/')
@@ -258,7 +262,9 @@ impl Vms {
                     sleep 0.5
                 done
                 printf '%s' "$left""#,
-            )?;
+            )
+        })?;
+        for (vm, left) in NAMES.iter().zip(left) {
             if !left.is_empty() {
                 return Err(format!("processes left on {vm}:\n{left}").into());
             }
@@ -450,6 +456,24 @@ fn download_image(url: &str, file: &Path) -> Result<(), Failed> {
 
 pub(crate) fn message(failed: &Failed) -> String {
     failed.message().unwrap_or("failed").to_owned()
+}
+
+/// WORK on both VMs at the same time; the first error of the two.
+pub(crate) fn both<T: Send>(
+    work: impl Fn(&'static str) -> Result<T, Failed> + Sync,
+) -> Result<Vec<T>, Failed> {
+    let work = &work;
+    thread::scope(|s| {
+        NAMES
+            .map(|vm| s.spawn(move || work(vm)))
+            .into_iter()
+            .map(|thread| {
+                thread
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e))
+            })
+            .collect()
+    })
 }
 
 pub(crate) fn run(command: &mut Command) -> Result<String, Failed> {
