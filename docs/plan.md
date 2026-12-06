@@ -11,6 +11,7 @@ Milestones 1 (end-to-end skeleton), 2 (comparison of packages), 3 (comparison of
 - Export of differences as Ansible or Terraform code.
 - Smarter hashing on very large file systems (hash only files whose size matches on both sides, or in a second pass).
 - aarch64: build it, run the e2e tests on an arm runner, then release it, as a binary and as an arm64 package.
+- The needed minor of the protocol per command, with the first minor after 1.0: the CLI sends in its hello, and checks against the holder's line, the highest minor of the requests its command sends, not its own, so that only a command that uses a new request needs a newer collector (`docs/protocol.md`, Session). The collector already serves a lower minor.
 - `--install-parity-collect`: the CLI installs its own `parity-collect` on a target, on request, as issue #15 describes.
 - An APT repository, so that targets get new versions with `apt upgrade`. It needs a key that signs the repository's `Release` file, which the project does not have (releases are checked with `SHA256SUMS` and the attestation), and a place to host it.
 
