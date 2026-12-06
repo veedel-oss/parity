@@ -8,7 +8,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -39,6 +39,8 @@ pub(crate) struct Vms {
     /// reading, one that runs alone for writing (README.md, How they are
     /// written).
     scenario: RwLock<bool>,
+    /// Why a change could not be undone: every test from then on fails.
+    left_changed: OnceLock<String>,
     containers: Vec<Container<GenericImage>>,
     _work: TempDir,
 }
@@ -113,6 +115,7 @@ impl Vms {
             root,
             bin,
             scenario: RwLock::new(false),
+            left_changed: OnceLock::new(),
             version,
             ssh_config: ssh_config_path,
             containers,
@@ -196,15 +199,17 @@ impl Vms {
                 .scenario
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
+            self.unchanged()?;
             if let Some(want) = scenario {
                 self.set_scenario(&mut built, want)?;
             }
             ALONE.set(true);
-            return test(self);
+            return test(self).and_then(|()| self.unchanged());
         }
         loop {
             let built = self.scenario.read().unwrap_or_else(PoisonError::into_inner);
             if scenario.is_none_or(|want| *built == want) {
+                self.unchanged()?;
                 ALONE.set(false);
                 return test(self);
             }
@@ -214,6 +219,13 @@ impl Vms {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             self.set_scenario(&mut built, scenario.unwrap_or_default())?;
+        }
+    }
+
+    fn unchanged(&self) -> Result<(), Failed> {
+        match self.left_changed.get() {
+            Some(e) => Err(e.clone().into()),
+            None => Ok(()),
         }
     }
 
@@ -332,7 +344,9 @@ pub(crate) struct Change<'a> {
 impl Drop for Change<'_> {
     fn drop(&mut self) {
         if let Err(e) = self.vms.root(self.vm, &self.undo) {
-            eprintln!("undoing a change on {} failed: {}", self.vm, message(&e));
+            let e = format!("undoing a change on {} failed: {}", self.vm, message(&e));
+            eprintln!("{e}");
+            let _ = self.vms.left_changed.set(e);
         }
     }
 }

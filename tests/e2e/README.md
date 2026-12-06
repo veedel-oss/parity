@@ -13,7 +13,7 @@ The static binary is built, installed in `/usr/local/bin` on both VMs and tested
 - One test is one function in a module of [src/](src/), listed in the module's `TESTS` with what it needs of the VMs (`Access` in [src/main.rs](src/main.rs)): `Reads` if it only reads them, `Alone` if it changes them or no other test may run meanwhile, as for comparing whole file systems or looking for processes.
 - `vms.parity("compare --check packages vm1 vm2")` runs parity with the arguments of a command line, split at whitespace. `.password(...)` and `.run()` run it on a terminal and type the passwords when asked, as a person would; `.piped()` runs it without one.
 - Parity's own lines of an output are compared with an expectation in the test, `.own_lines(str![...])`; a whole report with a file in [expected/](expected/), `.is(file![...])`. `SNAPSHOTS=overwrite` writes what parity printed into them instead; check the diff before committing it.
-- A change to a VM is made with `vms.change(vm, setup, undo)`, which undoes it when the test ends, also when it fails; only in a test that runs alone.
+- A change to a VM is made with `vms.change(vm, setup, undo)`, which undoes it when the test ends, also when it fails; only in a test that runs alone. If it cannot be undone, the test fails, and so does every test after it.
 - The scenario of the expected reports ([scenario.sh](scenario.sh)) is a state a test asks for with its access: `ReadsScenario` builds it on both VMs, `AloneWithoutScenario` removes it. So the tests pass in any order and with any filter.
 - No output of parity may contain `SECRET`, what the sensitive files of the scenario hold; every run checks it.
 
