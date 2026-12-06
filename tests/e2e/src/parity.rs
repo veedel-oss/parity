@@ -108,15 +108,15 @@ impl<'a> Run<'a> {
         let mut asked = 0;
         let mut interrupted = false;
         loop {
+            if Instant::now() > deadline {
+                session.get_process_mut().kill(Signal::SIGKILL)?;
+                return Ok(Err(TimedOut));
+            }
             let found = session.check(Any::boxed(vec![Box::new(Regex(PROMPT)), Box::new(Eof)]))?;
             let matched: Vec<u8> = found.matches().flatten().copied().collect();
             out.extend_from_slice(found.before());
             out.extend_from_slice(&matched);
             if found.is_empty() {
-                if Instant::now() > deadline {
-                    session.get_process_mut().kill(Signal::SIGKILL)?;
-                    return Ok(Err(TimedOut));
-                }
                 let all_typed = asked >= self.passwords.len();
                 if !interrupted
                     && all_typed
