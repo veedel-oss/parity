@@ -6,7 +6,6 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
 autobins = false
-autotests = false
 
 [workspace]
 
@@ -33,4 +32,3 @@ needless_raw_string_hashes = "allow"
 # panic still names its line.
 [profile.dev]
 debug = false
-strip = "debuginfo"
