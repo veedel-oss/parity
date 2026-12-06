@@ -66,9 +66,9 @@ fn changes_show_up(vms: &Vms) -> Result<(), Failed> {
             chmod 4755 /usr/bin/ls &&
             mkdir -p /opt/app/lib && touch /opt/app/lib/x &&
             chown 1000 /var/lib/dpkg/info/bash.list",
-        "mv /run/adduser.conf /etc/adduser.conf
-            chmod 0755 /usr/bin/ls
-            rm -rf /opt/app
+        "mv /run/adduser.conf /etc/adduser.conf &&
+            chmod 0755 /usr/bin/ls &&
+            rm -rf /opt/app &&
             chown 0 /var/lib/dpkg/info/bash.list",
     )?;
     compare(vms)
