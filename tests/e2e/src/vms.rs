@@ -37,7 +37,8 @@ pub(crate) struct Vms {
     /// reading, one that runs alone for writing (README.md, How they are
     /// written).
     scenario: RwLock<bool>,
-    /// Why a change could not be undone: every test from then on fails.
+    /// Why the VMs are no longer as the tests expect, after a change that
+    /// could not be undone or a failed scenario: every test from then on fails.
     left_changed: OnceLock<String>,
     containers: Vec<Container<GenericImage>>,
     _work: TempDir,
@@ -239,8 +240,6 @@ impl Vms {
         if *built == want {
             return Ok(());
         }
-        // Half-built is cleaned up when it is removed.
-        *built = true;
         both(|vm| {
             let mode = match (want, vm) {
                 (false, _) => "remove",
@@ -252,6 +251,12 @@ impl Vms {
                 &format!("bash -s {mode}"),
                 include_str!("../scenario.sh"),
             )
+        })
+        .map_err(|e| {
+            let action = if want { "building" } else { "removing" };
+            let e = format!("{action} the scenario failed: {}", message(&e));
+            let _ = self.left_changed.set(e.clone());
+            Failed::from(e)
         })?;
         *built = want;
         Ok(())

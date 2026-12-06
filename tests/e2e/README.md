@@ -15,7 +15,7 @@ The static binary is built, installed in `/usr/local/bin` on both VMs and tested
 - Parity's own lines of an output are compared with an expectation in the test, `.own_lines(str![...])`; a whole report with a file in [expected/](expected/), `.is(file![...])`. `SNAPSHOTS=overwrite` writes what parity printed into them instead; check the diff before committing it.
 - A change to a VM is made with `vms.change(vm, setup, undo)`, which undoes it when the test ends, also when it fails; only in a test that runs alone. If it cannot be undone, the test fails, and so does every test after it.
 - After a test that runs alone, also one that failed, no process of parity may be left on either VM, neither its own nor one of a test before it; the test fails otherwise.
-- The scenario of the expected reports ([scenario.sh](scenario.sh)) is a state a test asks for with its access: `ReadsScenario` builds it on both VMs, `AloneWithoutScenario` removes it. So the tests pass in any order and with any filter.
+- The scenario of the expected reports ([scenario.sh](scenario.sh)) is a state a test asks for with its access: `ReadsScenario` builds it on both VMs, `AloneWithoutScenario` removes it. So the tests pass in any order and with any filter. If it cannot be built or removed, the test fails, and so does every test after it.
 - No output of parity may contain `SECRET`, what the sensitive files of the scenario hold; every run checks it.
 
 ## What they cover
