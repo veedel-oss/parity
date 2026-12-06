@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
 #
-# Usage: scenario.sh a|b
+# Usage: scenario.sh a|b|remove
 #
 # Builds /scenario on a VM and adds sensitive files to /etc and /root/.ssh,
 # run as root: the same on both sides, apart from one of each kind of
 # difference a report shows. src/reports.rs compares the reports of
 # /scenario/main, /scenario/mtime, /scenario/hash and /scenario/patterns with
 # the files in expected/. Sensitive files hold SECRET, which no output of
-# parity may show.
+# parity may show. remove takes the scenario away again.
 
 set -euo pipefail
 
 side=$1
 top=/scenario
 dir=${top}/main
+
+if [[ ${side} == remove ]]; then
+    rm -rf "${top}" /etc/ssh/ssh_host_scenario_key /root/.ssh/id_scenario \
+        /etc/ssl/private/scenario.key
+    dpkg --purge parity-scenario parity-scenario-app parity-scenario-conf \
+        parity-scenario-rc parity-scenario-hold parity-scenario-half >/dev/null 2>&1
+    # dpkg keeps its database from before the purge, with the scenario's
+    # packages, in status-old.
+    cp /var/lib/dpkg/status /var/lib/dpkg/status-old
+    exit 0
+fi
 
 umask 022
 rm -rf "${top}"

@@ -232,27 +232,17 @@ impl Vms {
         if *built == want {
             return Ok(());
         }
-        if want {
-            // Half-built is cleaned up when it is removed.
-            *built = true;
-            let script = include_str!("../scenario.sh");
-            self.ssh_with_input("root@vm1", "bash -s a", script)?;
-            self.ssh_with_input("root@vm2", "bash -s b", script)?;
-        } else {
-            // dpkg keeps its database from before the purge, with the
-            // scenario's packages, in status-old.
-            for vm in NAMES {
-                self.root(
-                    vm,
-                    "rm -rf /scenario /etc/ssh/ssh_host_scenario_key /root/.ssh/id_scenario \
-                        /etc/ssl/private/scenario.key &&
-                    dpkg --purge parity-scenario parity-scenario-app parity-scenario-conf \
-                        parity-scenario-rc parity-scenario-hold parity-scenario-half >/dev/null 2>&1 &&
-                    cp /var/lib/dpkg/status /var/lib/dpkg/status-old",
-                )?;
-            }
-            *built = false;
+        // Half-built is cleaned up when it is removed.
+        *built = true;
+        for (vm, side) in NAMES.into_iter().zip(["a", "b"]) {
+            let mode = if want { side } else { "remove" };
+            self.ssh_with_input(
+                &format!("root@{vm}"),
+                &format!("bash -s {mode}"),
+                include_str!("../scenario.sh"),
+            )?;
         }
+        *built = want;
         Ok(())
     }
 
