@@ -79,18 +79,19 @@ jobs:
               exit 1
             fi
           done
-      - name: check the copyright file of the Debian package
+      - name: check the copyright files of the Debian packages
         # Crates of this workspace have a path in parentheses.
         run: |
-          linked=$(cargo tree --locked -p parity --target x86_64-unknown-linux-musl \
-              -e normal,no-proc-macro --prefix none --format '{p}' |
-            grep -v ' (/' | awk '{ print $1 }' | sort -u)
-          listed=$(sed -n 's|^Files: vendor/\([^/]*\)/\*$|\1|p' packaging/deb/copyright | sort -u)
-          if [ "$linked" != "$listed" ]; then
-            echo "::error::packaging/deb/copyright does not list the linked crates (< linked, > listed)"
-            diff <(echo "$linked") <(echo "$listed")
-            exit 1
-          fi
+          for package in parity parity-collect; do
+            linked=$(cargo tree --locked -p "$package" --target x86_64-unknown-linux-musl -e normal,no-proc-macro --prefix none --format '{p}' |
+              grep -v ' (/' | awk '{ print $1 }' | sort -u)
+            listed=$(sed -n 's|^Files: vendor/\([^/]*\)/\*$|\1|p' "packaging/deb/$package/copyright" | sort -u)
+            if [ "$linked" != "$listed" ]; then
+              echo "::error::packaging/deb/$package/copyright does not list the crates linked into $package (< linked, > listed)"
+              diff <(echo "$linked") <(echo "$listed")
+              exit 1
+            fi
+          done
       - name: Install cargo-deny
         uses: ./.github/actions/cargo-testing-tool
         with:

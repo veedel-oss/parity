@@ -323,18 +323,49 @@ impl Vms {
         .into())
     }
 
-    /// Owned by root: the holder refuses a binary that other users can change.
+    /// The package parity-collect, built on the VM by `packaging/deb/build.sh`
+    /// from the files it reads, since the host may have no dpkg-deb. The VM
+    /// has no git, so a fixed time stands in for the commit's.
     fn install_collector(&self, vm: &str) -> Result<(), Failed> {
-        self.copy(
-            vm,
-            std::slice::from_ref(&self.collect_bin),
-            "/tmp/parity-collect",
-        )?;
+        let root = repository();
+        let deb = "/tmp/parity-deb";
         self.ssh(
             vm,
-            r#"echo testerpw | sudo -S -p "" sh -c "
-                install -o root -g root -m 0755 /tmp/parity-collect /usr/local/bin/parity-collect &&
-                install -o root -g root -m 0600 ~tester/.ssh/authorized_keys /root/.ssh/authorized_keys""#,
+            &format!("mkdir -p {deb}/packaging/deb/parity-collect {deb}/crates/parity-collect"),
+        )?;
+        for (files, dir) in [
+            (
+                vec![self.collect_bin.clone()],
+                format!("{deb}/parity-collect"),
+            ),
+            (
+                vec![root.join("packaging/deb/build.sh")],
+                format!("{deb}/packaging/deb/"),
+            ),
+            (
+                vec![
+                    root.join("packaging/deb/parity-collect/control"),
+                    root.join("packaging/deb/parity-collect/copyright"),
+                ],
+                format!("{deb}/packaging/deb/parity-collect/"),
+            ),
+            (
+                vec![root.join("crates/parity-collect/CHANGELOG.md")],
+                format!("{deb}/crates/parity-collect/"),
+            ),
+        ] {
+            self.copy(vm, &files, &dir)?;
+        }
+        self.ssh(
+            vm,
+            &format!(
+                r#"chmod 755 {deb}/parity-collect {deb}/packaging/deb/build.sh &&
+                package=$(SOURCE_DATE_EPOCH=0 {deb}/packaging/deb/build.sh {deb}/parity-collect {deb}) &&
+                echo testerpw | sudo -S -p "" sh -c "
+                    dpkg -i $package >/dev/null &&
+                    install -o root -g root -m 0600 ~tester/.ssh/authorized_keys /root/.ssh/authorized_keys" &&
+                rm -r {deb}"#
+            ),
         )?;
         Ok(())
     }

@@ -2,8 +2,8 @@
 #
 # packaging/deb/build.sh BINARY OUTDIR
 #
-# Builds parity_<version>_amd64.deb in OUTDIR from the static BINARY and
-# prints its path: docs/maintaining.md, Debian package.
+# Builds <package>_<version>_amd64.deb in OUTDIR from the static BINARY, parity or parity-collect, and prints its path:
+# docs/maintaining.md, Debian packages.
 
 set -euo pipefail
 
@@ -15,10 +15,18 @@ bin=$1
 out=$2
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
-version=$("${bin}" --version)
-version=${version#parity }
+reported=$("${bin}" --version)
+read -r package version <<<"${reported}"
+case ${package} in
+    parity) changelog=CHANGELOG.md ;;
+    parity-collect) changelog=crates/parity-collect/CHANGELOG.md ;;
+    *)
+        echo "$0: ${bin} is neither parity nor parity-collect" >&2
+        exit 1
+        ;;
+esac
 if ! [[ ${version} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "$0: ${bin} reports no version 'parity X.Y.Z'" >&2
+    echo "$0: ${bin} reports no version '${package} X.Y.Z'" >&2
     exit 1
 fi
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
@@ -32,35 +40,20 @@ trap 'rm -rf "$tree"' EXIT
 umask 022
 chmod 0755 "${tree}"
 
-install -D -m 0755 "${bin}" "${tree}/usr/bin/parity"
-doc=${tree}/usr/share/doc/parity
+install -D -m 0755 "${bin}" "${tree}/usr/bin/${package}"
+doc=${tree}/usr/share/doc/${package}
 install -d "${doc}"
-gzip -9n <"${root}/CHANGELOG.md" >"${doc}/changelog.gz"
-install -m 0644 "${root}/packaging/deb/copyright" "${doc}/copyright"
+gzip -9n <"${root}/${changelog}" >"${doc}/changelog.gz"
+install -m 0644 "${root}/packaging/deb/${package}/copyright" "${doc}/copyright"
 
 install -d "${tree}/DEBIAN"
 (cd "${tree}" && find usr -type f -print0 | sort -z | xargs -0 md5sum) >"${tree}/DEBIAN/md5sums"
-# Why no Depends and no Debian revision: docs/maintaining.md, Debian package.
-cat >"${tree}/DEBIAN/control" <<EOF
-Package: parity
-Version: ${version}
-Architecture: amd64
-Maintainer: veedel-oss <veedel-oss@mailbox.org>
-Section: admin
-Priority: optional
-Homepage: https://github.com/veedel-oss/parity
-Description: Compare two Linux machines and show where they differ
- Parity compares two Linux machines over SSH and shows where they differ:
- installed Debian packages, and the whole file system, with a diff for every
- text file whose content differs, such as in /etc.
- .
- The same static binary is the CLI on the workstation and the collector on
- each target, which the CLI starts over SSH with sudo or su for one run. The
- collector only reads: Parity never changes the systems it inspects.
-EOF
+# Why no Debian revision: docs/maintaining.md, Debian packages.
+sed "s/@VERSION@/${version}/" "${root}/packaging/deb/${package}/control" >"${tree}/DEBIAN/control"
 find "${tree}" -exec touch --no-dereference --date="@${SOURCE_DATE_EPOCH}" {} +
 
 # xz, because dpkg before 1.21.18 (Debian 10 and 11) cannot unpack zstd.
 mkdir -p "${out}"
-dpkg-deb --root-owner-group -Zxz --build "${tree}" "${out}/parity_${version}_amd64.deb" >/dev/null
-echo "${out}/parity_${version}_amd64.deb"
+deb=${out}/${package}_${version}_amd64.deb
+dpkg-deb --root-owner-group -Zxz --build "${tree}" "${deb}" >/dev/null
+echo "${deb}"

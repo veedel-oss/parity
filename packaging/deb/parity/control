@@ -1,0 +1,16 @@
+Package: parity
+Version: @VERSION@
+Architecture: amd64
+Maintainer: veedel-oss <veedel-oss@mailbox.org>
+Depends: openssh-client
+Section: admin
+Priority: optional
+Homepage: https://github.com/veedel-oss/parity
+Description: Compare two Linux machines and show where they differ
+ Parity compares two Linux machines over SSH and shows where they differ:
+ installed Debian packages, and the whole file system, with a diff for every
+ text file whose content differs, such as in /etc.
+ .
+ This package holds the CLI for the workstation. It starts the collector of
+ the package parity-collect on each target over SSH, with sudo or su, for one
+ run. The collector only reads: Parity never changes the systems it inspects.

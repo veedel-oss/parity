@@ -105,7 +105,7 @@ Each failure gets its own message:
 | Failure | Detected by |
 | --- | --- |
 | ssh failed | exit code 255 |
-| `parity-collect` not found on the target | exit code 126 or 127; the message points to `--parity-path` |
+| `parity-collect` not found on the target | exit code 126 or 127; the message names the package `parity-collect` and `--parity-path` |
 | not root with `--become none` | collect mode refuses |
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |
@@ -207,6 +207,6 @@ There are no man pages: `parity <command> --help` is the reference.
 - [collect-mode.md](collect-mode.md): the exact behaviour of collect mode, for reviewers
 - [protocol.md](protocol.md): framing, encoding and the requests of the protocol
 - [security-review.md](security-review.md): the review of collect mode
-- [maintaining.md](maintaining.md): toolchain, builds, releases, the Debian package and the settings on GitHub
+- [maintaining.md](maintaining.md): toolchain, builds, releases, the Debian packages and the settings on GitHub
 - [tests/e2e/README.md](../tests/e2e/README.md): what the e2e tests cover
 - [compare-with-base-install.md](compare-with-base-install.md): comparing a system with a fresh install of the same release

@@ -114,7 +114,7 @@ parity: privilege escalation with su on vm1 failed (exit status 1): wrong passwo
 
 fn binary_not_found(vms: &Vms) -> Result<(), Failed> {
     vms.parity("ping --parity-path /opt/none/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
-parity: parity-collect not found or not executable on vm1 as '/opt/none/parity-collect'; install it there (for example in /usr/local/bin) or point to it with --parity-path
+parity: parity-collect not found or not executable on vm1 as '/opt/none/parity-collect'; install the parity-collect package there, or point to it with --parity-path
 
 "#]])?;
     Ok(())
@@ -161,7 +161,7 @@ parity: parity-collect 0.9.0 on vm1 speaks protocol 0.9, but parity VERSION need
 fn binary_writable_by_others(vms: &Vms) -> Result<(), Failed> {
     let _open = vms.change(
         "vm1",
-        "mkdir -m 777 /opt/open && cp /usr/local/bin/parity-collect /opt/open/",
+        "mkdir -m 777 /opt/open && cp /usr/bin/parity-collect /opt/open/",
         "rm -rf /opt/open",
     )?;
     vms.parity("ping --parity-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
@@ -175,7 +175,7 @@ parity: parity-collect on vm1 ended with exit status 3; see the messages above
 fn binary_owned_by_another_user(vms: &Vms) -> Result<(), Failed> {
     let _foreign = vms.change(
         "vm1",
-        "mkdir -m 755 /opt/open && cp /usr/local/bin/parity-collect /opt/open/ && chown 1001 /opt/open/parity-collect",
+        "mkdir -m 755 /opt/open && cp /usr/bin/parity-collect /opt/open/ && chown 1001 /opt/open/parity-collect",
         "rm -rf /opt/open",
     )?;
     vms.parity("ping --parity-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"

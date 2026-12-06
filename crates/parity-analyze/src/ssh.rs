@@ -593,7 +593,7 @@ pub fn classify_exit(
             "ssh to {hostname} failed (exit status 255); see ssh's message above"
         )),
         Some(126 | 127) => Error(format!(
-            "parity-collect not found or not executable on {hostname} as '{}'; install it there (for example in /usr/local/bin) or point to it with --parity-path",
+            "parity-collect not found or not executable on {hostname} as '{}'; install the parity-collect package there, or point to it with --parity-path",
             opts.parity_path
         )),
         Some(1) if text.contains("must run as root") => Error(format!(
@@ -838,10 +838,9 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         let o = SshOptions::default();
         let st = |c: i32| Some(ExitStatus::from_raw(c << 8));
-        assert!(
-            classify_exit("h", &o, st(127), &[])
-                .0
-                .contains("--parity-path")
+        assert_eq!(
+            classify_exit("h", &o, st(127), &[]).to_string(),
+            "parity-collect not found or not executable on h as 'parity-collect'; install the parity-collect package there, or point to it with --parity-path"
         );
         assert!(
             classify_exit("h", &o, st(255), &[])

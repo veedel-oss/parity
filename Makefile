@@ -58,7 +58,7 @@ lint-shell: ## Run shellcheck on every *.sh file
 lint-docker: ## Run hadolint on every Dockerfile
 	$(call each,$(DOCKERFILES)) hadolint
 
-lint-deps: ## Check the crate boundaries and packaging/deb/copyright
+lint-deps: ## Check the crate boundaries and the copyright files of the Debian packages
 	@for pair in 'parity-collect parity-analyze' 'parity-analyze parity-collect' 'parity parity-collect'; do \
 		read -r crate other <<<"$$pair"; \
 		deps=$$(cargo tree --locked -p "$$crate" -e normal,build,dev --prefix none); \
@@ -67,15 +67,16 @@ lint-deps: ## Check the crate boundaries and packaging/deb/copyright
 			exit 1; \
 		fi; \
 	done
-	@linked=$$(cargo tree --locked -p parity --target $(TARGET) \
-			-e normal,no-proc-macro --prefix none --format '{p}' | \
-		grep -v ' (/' | awk '{ print $$1 }' | sort -u); \
-	listed=$$(sed -n 's|^Files: vendor/\([^/]*\)/\*$$|\1|p' packaging/deb/copyright | sort -u); \
-	if [[ "$$linked" != "$$listed" ]]; then \
-		echo "error: packaging/deb/copyright does not list the linked crates (< linked, > listed)" >&2; \
-		diff <(echo "$$linked") <(echo "$$listed"); \
-		exit 1; \
-	fi
+	@for package in parity parity-collect; do \
+		linked=$$(cargo tree --locked -p "$$package" --target $(TARGET) -e normal,no-proc-macro --prefix none --format '{p}' | \
+			grep -v ' (/' | awk '{ print $$1 }' | sort -u); \
+		listed=$$(sed -n 's|^Files: vendor/\([^/]*\)/\*$$|\1|p' "packaging/deb/$$package/copyright" | sort -u); \
+		if [[ "$$linked" != "$$listed" ]]; then \
+			echo "error: packaging/deb/$$package/copyright does not list the crates linked into $$package (< linked, > listed)" >&2; \
+			diff <(echo "$$linked") <(echo "$$listed"); \
+			exit 1; \
+		fi; \
+	done
 
 build: ## Build all targets of the workspace (development build)
 	cargo build --workspace --all-targets --locked
@@ -103,12 +104,14 @@ static: ## Build the static release binaries and check them as CI does
 
 # Only build.sh runs in the container. It has no git, so the commit time is
 # passed in.
-build-deb: static ## Build the Debian package in target/, with dpkg-deb from docker
+build-deb: static ## Build the Debian packages in target/, with dpkg-deb from docker
 	docker build -q -t parity-deb packaging/deb >/dev/null
-	docker run --rm --network none --user "$$(id -u):$$(id -g)" \
-		-v "$(CURDIR):/src:ro" -v "$(CURDIR)/target:/src/target" -w /src \
-		-e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
-		parity-deb packaging/deb/build.sh $(RELEASE)/parity target
+	for bin in $(BINS); do \
+		docker run --rm --network none --user "$$(id -u):$$(id -g)" \
+			-v "$(CURDIR):/src:ro" -v "$(CURDIR)/target:/src/target" -w /src \
+			-e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+			parity-deb packaging/deb/build.sh "$$bin" target; \
+	done
 
 e2e: ## Run the e2e tests on VMs with OS (make e2e OS=debian-10)
 	PARITY_E2E_OS=$(OS) cargo test --locked --manifest-path tests/e2e/Cargo.toml

@@ -50,23 +50,23 @@ The draft release holds:
 
 The maintainer publishes the draft. The provenance can be checked with `gh attestation verify <file> --repo veedel-oss/parity`.
 
-## Debian package
+## Debian packages
 
-`packaging/deb/build.sh BINARY OUTDIR` packages a static binary as it is, with `dpkg-deb`. The release builds the package from the binary it built and checked, and checks that the binary in the package is byte-identical to it, so the package holds the tested bytes. The script works the same locally; `make build-deb` runs it in a container from `packaging/deb/Dockerfile`, for hosts without dpkg-deb. dpkg-deb comes with dpkg on every Debian and Ubuntu system, so the release installs no packaging tool.
+There are two packages, one for each binary: `parity` for the workstation and `parity-collect` for the targets. `packaging/deb/build.sh BINARY OUTDIR` packages a static binary as it is, with `dpkg-deb`: the package the binary names in `--version`, with the control file and the copyright file from `packaging/deb/<package>/` and the binary's changelog. The release builds the package from the binary it built and checked, and checks that the binary in the package is byte-identical to it, so the package holds the tested bytes. The script works the same locally; `make build-deb` runs it in a container from `packaging/deb/Dockerfile`, for hosts without dpkg-deb. dpkg-deb comes with dpkg on every Debian and Ubuntu system, so the release installs no packaging tool.
 
-| The package | Why |
+| Each package | Why |
 | --- | --- |
-| installs `/usr/bin/parity`, `changelog.gz`, `copyright` and an `md5sums` file for `dpkg --verify`, nothing else | a package must not install into `/usr/local`; `/usr/bin` passes the holder's ownership checks and is on the SSH user's `PATH` and in sudo's `secure_path`, so `--parity-path` keeps its default |
+| installs its binary in `/usr/bin`, `changelog.gz`, `copyright` and an `md5sums` file for `dpkg --verify`, nothing else | a package must not install into `/usr/local`; `/usr/bin` passes the holder's ownership checks and is on the SSH user's `PATH` and in sudo's `secure_path`, so `--parity-path` keeps its default |
 | has no completions and no man pages | `parity completion` prints the completions, `--help` is the reference |
 | has no maintainer scripts, conffiles or services | installing configures nothing, removing leaves nothing behind |
-| has no Depends or Recommends | the binary is static; the workstation needs an ssh client, a target an SSH server and sudo or su, which one package for both roles cannot express |
+| `parity` depends on `openssh-client`, `parity-collect` recommends `openssh-server` or another `ssh-server` | the CLI runs OpenSSH's `ssh`, with its connection multiplexing; a target needs an SSH server, and sudo or su, of which su comes with `util-linux`, which every Debian system has |
 | has the version the binary reports, without a Debian revision | releases are immutable |
 | is compressed with xz | dpkg before 1.21.18 (Debian 10 and 11) cannot unpack zstd |
 | has `SOURCE_DATE_EPOCH` as every file time, by default the time of the commit | the same commit gives the same package |
 
 ## License notices
 
-`packaging/deb/copyright`, in Debian's machine-readable format, names everything linked into the static binary with its copyright holders and license: Parity (AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have), every crate from crates.io, the Rust standard library, LLVM's libunwind and musl. CI checks that it lists exactly the crates of `cargo tree -p parity --target x86_64-unknown-linux-musl -e normal,no-proc-macro`.
+`packaging/deb/parity/copyright` and `packaging/deb/parity-collect/copyright`, in Debian's machine-readable format, name everything linked into their static binary with its copyright holders and license: Parity (AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have), every crate from crates.io, the Rust standard library, LLVM's libunwind and musl. CI checks that each lists exactly the crates of `cargo tree -p <package> --target x86_64-unknown-linux-musl -e normal,no-proc-macro`.
 
 ## Lints
 

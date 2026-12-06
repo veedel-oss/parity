@@ -82,18 +82,19 @@ Shell scripts must pass `shellcheck` without findings, with all optional checks 
 
 Dockerfiles must pass `hadolint` with the strict settings of `.hadolint.yaml`, which hadolint reads by itself: no findings down to style, base images only from Docker Hub, and no labels. Use the version that the hadolint action in `.github/workflows/ci.yml` pins. CI checks every file named `Dockerfile` in the repository, so give Dockerfiles that name. Disable a rule only where the code is intended, in a comment on the line before the instruction and with the reason, for example `# hadolint ignore=DL3008 # the archive keeps only the current versions`. Base images are pinned by digest, so a new one comes only with a reviewed change. Dependabot proposes new digests for every Dockerfile in the repository (`.github/dependabot.yml`).
 
-## Debian package
+## Debian packages
 
-The release builds the Debian package with `packaging/deb/build.sh` (`.github/workflows/release.yml`), from the binary that CI and the e2e tests test; nothing else builds it. The script packages a static binary as it is, with the changelog and the copyright file, and needs `dpkg-deb`, which comes with dpkg (on Debian and Ubuntu always installed, elsewhere usually as the package `dpkg`). To build it locally as the release does:
+The release builds the Debian packages `parity` and `parity-collect` with `packaging/deb/build.sh` (`.github/workflows/release.yml`), from the binaries that CI and the e2e tests test; nothing else builds them. The script packages a static binary as it is, with its changelog, control file and copyright file, and needs `dpkg-deb`, which comes with dpkg (on Debian and Ubuntu always installed, elsewhere usually as the package `dpkg`). To build them locally as the release does:
 
 ```bash
 cargo build --release --locked --target x86_64-unknown-linux-musl
 packaging/deb/build.sh target/x86_64-unknown-linux-musl/release/parity target/
+packaging/deb/build.sh target/x86_64-unknown-linux-musl/release/parity-collect target/
 ```
 
-`make build-deb` runs both steps without `dpkg-deb` on the host: it builds the binary on the host and runs only `build.sh` in a Debian container (`packaging/deb/Dockerfile`), so it needs docker.
+`make build-deb` runs these steps without `dpkg-deb` on the host: it builds the binaries on the host and runs only `build.sh` in a Debian container (`packaging/deb/Dockerfile`), so it needs docker.
 
-The script prints the path of the package, here `target/parity_<version>_amd64.deb`. The version is the one the binary reports, and all file times are the time of the commit (or `SOURCE_DATE_EPOCH`), so the same commit gives the same package. `packaging/deb/copyright` names the copyright holders and licenses of everything linked into the binary. CI checks that it lists exactly the crates linked into it, so a pull request that adds or removes a dependency of the binary updates the file too.
+The script prints the path of the package, here `target/parity_<version>_amd64.deb` and `target/parity-collect_<version>_amd64.deb`. The version is the one the binary reports, and all file times are the time of the commit (or `SOURCE_DATE_EPOCH`), so the same commit gives the same package. `packaging/deb/<package>/copyright` names the copyright holders and licenses of everything linked into the package's binary. CI checks that it lists exactly the crates linked into it, so a pull request that adds or removes a dependency of a binary updates its file too.
 
 ## Code guidelines
 
