@@ -83,6 +83,24 @@ jobs:
             target
             tests/e2e/target
           key: e2e-build-${{ hashFiles('Cargo.lock', 'tests/e2e/Cargo.lock', 'rust-toolchain.toml') }}
+      # As .github/actions/cargo-testing-tool does, which cannot pass the feature cli that cargo-about needs for its binary.
+      - name: Cache cargo-about
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tools/cargo-about-*
+          key: cargo-about-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
+      - name: Install cargo-about
+        run: |
+          version=$(sed -n 's/^cargo-about = "=\([0-9.]*\)"$/\1/p' tests/tools/Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::tests/tools/Cargo.toml must pin cargo-about to an exact version"
+            exit 1
+          fi
+          root="target/tools/cargo-about-$version"
+          if [ ! -x "$root/bin/cargo-about" ]; then
+            cargo install --locked --quiet --features cli --root "$root" "cargo-about@$version"
+          fi
+          echo "$PWD/$root/bin" >> "$GITHUB_PATH"
       - name: cargo build
         run: |
           # Each binary on its own, as the release builds it (docs/maintaining.md, Static release builds).
@@ -90,6 +108,8 @@ jobs:
           cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-collect
           mkdir -p e2e-build/tests
           cp target/x86_64-unknown-linux-musl/release/{parity,parity-collect} e2e-build/
+          # The copyright file of the collector's package, next to its binary (tests/e2e/src/vms.rs).
+          packaging/deb/copyright.sh parity-collect e2e-build/parity-collect.copyright
           cargo test --workspace --locked --target x86_64-unknown-linux-musl --no-run \
               --message-format=json |
             jq -r 'select(.profile.test == true) | .executable // empty' |

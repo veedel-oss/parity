@@ -41,7 +41,7 @@ Each target only needs `parity-collect`, a running SSH server and sudo or su. No
 
 ## Installation
 
-Install `parity` on your workstation and `parity-collect` on every machine you want to compare. Each has [releases](https://github.com/veedel-oss/parity/releases) of its own, with two files:
+Install `parity` on your workstation and `parity-collect` on every machine you want to compare. Each has [releases](https://github.com/veedel-oss/parity/releases) of its own, with two files to install from:
 
 - `parity_<version>_amd64.deb` and `parity-collect_<version>_amd64.deb`, the Debian packages for Debian and its derivatives. They install `/usr/bin/parity` and `/usr/bin/parity-collect`:
 
@@ -56,6 +56,8 @@ Install `parity` on your workstation and `parity-collect` on every machine you w
   sudo install -o root -g root -m 0755 parity-<version>-x86_64-unknown-linux-musl /usr/local/bin/parity
   sudo install -o root -g root -m 0755 parity-collect-<version>-x86_64-unknown-linux-musl /usr/local/bin/parity-collect
   ```
+
+  Keep the release's `LICENSES` with the binary: it holds the license notices of Parity and of everything linked into the binary, which the package installs as `/usr/share/doc/<package>/copyright`.
 
 Use the latest release of each, and the same version of `parity-collect` on the machines you compare, so that its own files compare as identical. `parity` checks the collector on each machine before it asks for that machine's password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root if its binary or a directory above it does not belong to root, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them ([details](docs/collect-mode.md#the-binary-run-as-root)). So install it as above, owned by root with mode 0755, in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
 

@@ -13,3 +13,4 @@ First release.
 - Refuses to run as root if its binary or a directory above it does not belong to root, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them.
 - A static binary for x86_64 Linux, built against musl. Supported and tested on Debian 10, 11, 12 and 13 (Linux 4.19 to 6.12).
 - A Debian package installs it as `/usr/bin/parity-collect`.
+- The package's copyright file holds the license notices of everything linked into the binary; each release has the same file next to the binary as `LICENSES`.

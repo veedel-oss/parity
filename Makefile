@@ -19,12 +19,13 @@ each = git ls-files -z --cached --others --exclude-standard '$(1)' | xargs -0 -r
 DOCKERFILES := :(glob)**/Dockerfile
 
 # Cargo tools in the version pinned in tests/tools/Cargo.toml, installed into
-# target/tools: $(call install,NAME) as a recipe line, then $(call tool,NAME).
+# target/tools: $(call install,NAME[,OPTIONS of cargo install]) as a recipe
+# line, then $(call tool,NAME).
 tool_version = $(shell sed -n 's/^$(1) = "=\([0-9.]*\)"$$/\1/p' tests/tools/Cargo.toml)
 tool = target/tools/$(1)-$(call tool_version,$(1))/bin/$(1)
 install = @[[ -n "$(call tool_version,$(1))" ]] || \
 		{ echo "error: tests/tools/Cargo.toml must pin $(1) to an exact version" >&2; exit 1; }; \
-	[[ -x $(call tool,$(1)) ]] || cargo install --locked --quiet \
+	[[ -x $(call tool,$(1)) ]] || cargo install --locked --quiet $(2) \
 		--root target/tools/$(1)-$(call tool_version,$(1)) $(1)@$(call tool_version,$(1))
 JOBS ?= 4
 FUZZ_TIME ?= 60
@@ -32,7 +33,7 @@ FUZZ_TIME ?= 60
 nightly = rustup toolchain install nightly --profile minimal || rustup run nightly rustc --version
 
 .PHONY: help fmt lint lint-rust lint-shell lint-docker lint-deps deny \
-	build test static build-deb e2e mutants fuzz check clean
+	build test static copyright build-deb e2e mutants fuzz check clean
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z0-9-]+:.*## / { printf "  %-12s %s\n", $$1, $$2 }' \
@@ -58,7 +59,7 @@ lint-shell: ## Run shellcheck on every *.sh file
 lint-docker: ## Run hadolint on every Dockerfile
 	$(call each,$(DOCKERFILES)) hadolint
 
-lint-deps: ## Check the crate boundaries
+lint-deps: copyright ## Check the crate boundaries and the copyright files of the Debian packages
 	@for pair in 'parity-collect parity-analyze' 'parity-analyze parity-collect' 'parity parity-collect'; do \
 		read -r crate other <<<"$$pair"; \
 		deps=$$(cargo tree --locked -p "$$crate" -e normal,build,dev --target all --prefix none); \
@@ -94,15 +95,24 @@ static: ## Build the static release binaries and check them as CI does
 		"$$bin" --version; \
 	done
 
+# Next to each binary, as <binary>.copyright: docs/maintaining.md, License
+# notices. cargo-about has a binary only with the feature cli.
+copyright: ## Generate the copyright files of the Debian packages, checked against cargo tree
+	$(call install,cargo-about,--features cli)
+	mkdir -p $(RELEASE)
+	for package in parity parity-collect; do \
+		CARGO_ABOUT=$(call tool,cargo-about) packaging/deb/copyright.sh "$$package" "$(RELEASE)/$$package.copyright"; \
+	done
+
 # Only build.sh runs in the container. It has no git, so the commit time is
 # passed in.
-build-deb: static ## Build the Debian packages in target/, with dpkg-deb from docker
+build-deb: static copyright ## Build the Debian packages in target/, with dpkg-deb from docker
 	docker build -q -t parity-deb packaging/deb >/dev/null
 	for bin in $(BINS); do \
 		docker run --rm --network none --user "$$(id -u):$$(id -g)" \
 			-v "$(CURDIR):/src:ro" -v "$(CURDIR)/target:/src/target" -w /src \
 			-e "SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH)" \
-			parity-deb packaging/deb/build.sh "$$bin" target; \
+			parity-deb packaging/deb/build.sh "$$bin" "$$bin.copyright" target; \
 	done
 
 e2e: ## Run the e2e tests on VMs with OS (make e2e OS=debian-10)

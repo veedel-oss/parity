@@ -85,6 +85,30 @@ jobs:
               exit 1
             fi
           done
+      # As .github/actions/cargo-testing-tool does, which cannot pass the feature cli that cargo-about needs for its binary.
+      - name: Cache cargo-about
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tools/cargo-about-*
+          key: cargo-about-${{ hashFiles('tests/tools/Cargo.toml', 'rust-toolchain.toml') }}
+      - name: Install cargo-about
+        run: |
+          version=$(sed -n 's/^cargo-about = "=\([0-9.]*\)"$/\1/p' tests/tools/Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::tests/tools/Cargo.toml must pin cargo-about to an exact version"
+            exit 1
+          fi
+          root="target/tools/cargo-about-$version"
+          if [ ! -x "$root/bin/cargo-about" ]; then
+            cargo install --locked --quiet --features cli --root "$root" "cargo-about@$version"
+          fi
+          echo "$PWD/$root/bin" >> "$GITHUB_PATH"
+      - name: check the copyright files of the Debian packages
+        # Generated as the release generates them; the script checks the crates against cargo tree.
+        run: |
+          for package in parity parity-collect; do
+            packaging/deb/copyright.sh "$package" "$RUNNER_TEMP/$package.copyright"
+          done
       - name: Install cargo-deny
         uses: ./.github/actions/cargo-testing-tool
         with:

@@ -68,8 +68,21 @@ jobs:
             echo "::error::$CHANGELOG has no heading '$heading' (a section marked unreleased does not count)"
             exit 1
           fi
+      - name: Install cargo-about
+        # The version of tests/tools/Cargo.toml, without a cache as everything here; its binary needs the feature cli.
+        run: |
+          version=$(sed -n 's/^cargo-about = "=\([0-9.]*\)"$/\1/p' tests/tools/Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::tests/tools/Cargo.toml must pin cargo-about to an exact version"
+            exit 1
+          fi
+          cargo install --locked --quiet --features cli --root "target/tools/cargo-about-$version" "cargo-about@$version"
+          echo "$PWD/target/tools/cargo-about-$version/bin" >> "$GITHUB_PATH"
+      - name: generate the license notices
+        # The package's copyright file, also released on its own; the script checks the crates against cargo tree.
+        run: packaging/deb/copyright.sh "$PACKAGE" dist/LICENSES
       - name: build the Debian package
-        run: packaging/deb/build.sh "dist/$PACKAGE-$VERSION-$TARGET" dist
+        run: packaging/deb/build.sh "dist/$PACKAGE-$VERSION-$TARGET" dist/LICENSES dist
       - name: check the package against the tag and the binary
         run: |
           deb=dist/${PACKAGE}_${VERSION}_amd64.deb
@@ -81,8 +94,9 @@ jobs:
           fi
           # xz for old dpkg (packaging/deb/build.sh).
           ar t "$deb" | grep -qx data.tar.xz
-          # The package holds exactly the binary that is released on its own.
+          # The package holds exactly the binary that is released on its own, and LICENSES as its copyright file.
           dpkg-deb --fsys-tarfile "$deb" | tar -xO "./usr/bin/$PACKAGE" | cmp - "dist/$PACKAGE-$VERSION-$TARGET"
+          dpkg-deb --fsys-tarfile "$deb" | tar -xO "./usr/share/doc/$PACKAGE/copyright" | cmp - dist/LICENSES
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
@@ -135,7 +149,7 @@ jobs:
           path: dist
       - name: checksums and release notes
         run: |
-          (cd dist && sha256sum "$PACKAGE-$VERSION-$TARGET" "${PACKAGE}_${VERSION}_amd64.deb" > SHA256SUMS)
+          (cd dist && sha256sum "$PACKAGE-$VERSION-$TARGET" "${PACKAGE}_${VERSION}_amd64.deb" LICENSES > SHA256SUMS)
           # The section below the heading "## <version>", up to the next heading.
           awk -v h="## $VERSION" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$CHANGELOG" > notes.md
           if ! grep -q '[^[:space:]]' notes.md; then
@@ -147,10 +161,11 @@ jobs:
           subject-path: |
             dist/${{ steps.tag.outputs.package }}-${{ steps.tag.outputs.version }}-${{ env.TARGET }}
             dist/${{ steps.tag.outputs.package }}_${{ steps.tag.outputs.version }}_amd64.deb
+            dist/LICENSES
       - name: create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "$PACKAGE $VERSION" \
-            --notes-file notes.md "dist/$PACKAGE-$VERSION-$TARGET" "dist/${PACKAGE}_${VERSION}_amd64.deb" dist/SHA256SUMS
+            --notes-file notes.md "dist/$PACKAGE-$VERSION-$TARGET" "dist/${PACKAGE}_${VERSION}_amd64.deb" dist/LICENSES dist/SHA256SUMS

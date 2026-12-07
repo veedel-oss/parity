@@ -340,8 +340,9 @@ impl Vms {
         version_in(&self.ssh(vm, "parity-collect --version")?, "parity-collect")
     }
 
-    /// Builds the package of BIN in DEB, made by `install_collector`, on VM, with `packaging/deb/build.sh` and the files it reads, since
-    /// the host may have no dpkg-deb, and returns its path. The VM has no git, so a fixed time stands in for the commit's.
+    /// Builds the package of BIN in DEB, made by `install_collector`, on VM, with `packaging/deb/build.sh`, the files it reads and the
+    /// copyright file next to BIN, since the host may have no dpkg-deb, and returns its path. The VM has no git, so a fixed time stands
+    /// in for the commit's.
     fn package_collector(&self, vm: &str, bin: &Path, deb: &str) -> Result<String, Failed> {
         let root = repository();
         self.ssh(
@@ -350,11 +351,9 @@ impl Vms {
         )?;
         for (files, dir) in [
             (vec![bin.to_owned()], format!("{deb}/parity-collect")),
+            (vec![copyright_of(bin)], format!("{deb}/copyright")),
             (
-                vec![
-                    root.join("packaging/deb/build.sh"),
-                    root.join("packaging/deb/copyright"),
-                ],
+                vec![root.join("packaging/deb/build.sh")],
                 format!("{deb}/packaging/deb/"),
             ),
             (
@@ -372,7 +371,7 @@ impl Vms {
             vm,
             &format!(
                 "chmod 755 {deb}/parity-collect {deb}/packaging/deb/build.sh &&
-                SOURCE_DATE_EPOCH=0 {deb}/packaging/deb/build.sh {deb}/parity-collect {deb}"
+                SOURCE_DATE_EPOCH=0 {deb}/packaging/deb/build.sh {deb}/parity-collect {deb}/copyright {deb}"
             ),
         )?;
         Ok(package.trim().to_owned())
@@ -493,7 +492,18 @@ fn binaries(root: &Path) -> Result<(PathBuf, Collector), Failed> {
         (bin, deb) => bin.map(Collector::Binary).or(deb.map(Collector::Package)),
     };
     match (prebuilt("PARITY_E2E_BIN"), collector) {
-        (Some(bin), Some(collector)) => Ok((bin, collector)),
+        (Some(bin), Some(collector)) => {
+            if let Collector::Binary(collect) = &collector
+                && !copyright_of(collect).is_file()
+            {
+                return Err(format!(
+                    "{} is missing: the copyright file of the collector's package, next to its binary as `make copyright` writes it",
+                    copyright_of(collect).display()
+                )
+                .into());
+            }
+            Ok((bin, collector))
+        }
         (None, collector @ (None | Some(Collector::Package(_)))) => {
             let packages: &[&str] = match collector {
                 None => &["parity", "parity-collect"],
@@ -513,6 +523,10 @@ fn binaries(root: &Path) -> Result<(PathBuf, Collector), Failed> {
                     ])
                     .current_dir(root))?;
             }
+            if collector.is_none() {
+                // The copyright file of the collector's package, next to its binary.
+                run(Command::new("make").arg("copyright").current_dir(root))?;
+            }
             let collector = collector.unwrap_or_else(|| Collector::Binary(built("parity-collect")));
             Ok((built("parity"), collector))
         }
@@ -522,6 +536,13 @@ fn binaries(root: &Path) -> Result<(PathBuf, Collector), Failed> {
                 .into(),
         ),
     }
+}
+
+/// The copyright file of the package of the binary BIN: `<BIN>.copyright` (docs/maintaining.md, License notices).
+fn copyright_of(bin: &Path) -> PathBuf {
+    let mut copyright = bin.as_os_str().to_owned();
+    copyright.push(".copyright");
+    PathBuf::from(copyright)
 }
 
 /// The version in OUT, as `NAME --version` prints it: `NAME <version>`.

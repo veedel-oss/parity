@@ -37,8 +37,8 @@ Tag only a commit on `main` on which `ci.yml` and `e2e.yml` passed: the release 
 
 | Job | What it does | Access |
 | --- | --- | --- |
-| build | builds the package's binary, checks that it is static, that its `--version` matches the tag and the changelog heading, and builds the Debian package | read only, no OIDC token, no stored credentials, as it runs the build scripts of the dependencies |
-| release | after the maintainer's approval in the environment `release`: attests the build provenance of the binary and the package, and creates a draft release | write, but runs no code of the project |
+| build | builds the package's binary, checks that it is static, that its `--version` matches the tag and the changelog heading, generates its copyright file and builds the Debian package | read only, no OIDC token, no stored credentials, as it runs the build scripts of the dependencies |
+| release | after the maintainer's approval in the environment `release`: attests the build provenance of the binary, the package and `LICENSES`, and creates a draft release | write, but runs no code of the project |
 
 The draft release, titled `<package> <version>`, holds:
 
@@ -46,14 +46,15 @@ The draft release, titled `<package> <version>`, holds:
 | --- | --- |
 | `<package>-<version>-x86_64-unknown-linux-musl` | the static binary |
 | `<package>_<version>_amd64.deb` | the Debian package |
-| `SHA256SUMS` | the checksums of both |
+| `LICENSES` | the license notices of the binary: the package's copyright file, byte for byte, which the build job checks |
+| `SHA256SUMS` | the checksums of these three |
 | release notes | the section of the package's changelog for the version |
 
 The maintainer publishes the draft. GitHub marks one release of the repository as the latest, and that is always one of `parity`, which users install first: publish a draft of `parity-collect` with `gh release edit parity-collect-v<version> --draft=false --latest=false`, or with "Set as the latest release" unticked. The checksums and the provenance can be checked as [SECURITY.md](../SECURITY.md#verifying-a-release) describes.
 
 ## Debian packages
 
-There are two packages, one for each binary: `parity` for the workstation and `parity-collect` for the targets. `packaging/deb/build.sh BINARY OUTDIR` packages a static binary as it is, with `dpkg-deb`: the package the binary names in `--version`, with the control file from `packaging/deb/<package>/`, the copyright file `packaging/deb/copyright`, the same for both, and the binary's changelog. The release builds the package from the binary it built and checked, and checks that the binary in the package is byte-identical to it, so the package holds the tested bytes. The script works the same locally; `make build-deb` runs it in a container from `packaging/deb/Dockerfile`, for hosts without dpkg-deb. dpkg-deb comes with dpkg on every Debian and Ubuntu system, so the release installs no packaging tool.
+There are two packages, one for each binary: `parity` for the workstation and `parity-collect` for the targets. `packaging/deb/build.sh BINARY COPYRIGHT OUTDIR` packages a static binary as it is, with `dpkg-deb`: the package the binary names in `--version`, with the control file from `packaging/deb/<package>/`, the copyright file COPYRIGHT that `packaging/deb/copyright.sh` generated for that package ([License notices](#license-notices)), and the binary's changelog. It needs no cargo, so the copyright file is generated before. The release builds the package from the binary it built and checked, and checks that the binary in the package is byte-identical to it, so the package holds the tested bytes, and that its copyright file is byte-identical to the release's `LICENSES`. The script works the same locally; `make build-deb` generates the copyright files on the host and runs the script in a container from `packaging/deb/Dockerfile`, for hosts without dpkg-deb. dpkg-deb comes with dpkg on every Debian and Ubuntu system, so the release installs no packaging tool.
 
 | Each package | Why |
 | --- | --- |
@@ -67,7 +68,13 @@ There are two packages, one for each binary: `parity` for the workstation and `p
 
 ## License notices
 
-`packaging/deb/copyright`, the copyright file of both packages in Debian's machine-readable format, holds Parity's own copyright and license, AGPL-3.0-or-later with the full text, which `/usr/share/common-licenses` does not have. A comment points to `Cargo.lock` for the crates linked statically into the binary and names the Rust standard library, LLVM's libunwind and musl, also linked in, each under its own license ([decisions.md](decisions.md#output-name-and-distribution)). `cargo deny` checks that every crate has a license that `deny.toml` allows.
+The copyright file of each package lists everything linked statically into its binary, with its copyright holders and license, and each release has the same file next to the binary as `LICENSES` ([decisions.md](decisions.md#output-name-and-distribution)). `packaging/deb/copyright.sh PACKAGE OUT` generates it in Debian's machine-readable format, from the template `packaging/deb/copyright.hbs`, rendered with [cargo-about](https://embarkstudios.github.io/cargo-about/) and `packaging/deb/about.toml`:
+
+- Parity's own copyright and license, AGPL-3.0-or-later with the full text from `LICENSE`, which `/usr/share/common-licenses` does not have.
+- A paragraph for each crate from crates.io that `cargo tree -p <package> --target x86_64-unknown-linux-musl -e normal,no-proc-macro` names, with the text of the crate's own license file and its version. The `Copyright` field holds the copyright lines of that file, or else the authors from the crate's `Cargo.toml`, or else "The authors of <crate>". Where a crate offers a choice of licenses, the first that `about.toml` lists applies: MIT, a short text that asks only to keep its notice, and the file that holds a crate's copyright line if the crate has one.
+- Fixed paragraphs from the template for what is linked in without being a crate: the Rust standard library, the Unicode tables of `core`, compiler-builtins, LLVM's libunwind and musl, and the full texts of their licenses.
+
+cargo-about runs offline after `cargo fetch`, so it reads only the files of the crates, never their repositories. Its graph also holds the proc macros and the crates only they use, which are not linked; the script keeps only the crates of cargo tree. It fails if a crate has no license file of its own for the license that applies, or if Apache-2.0 applies to a crate with a NOTICE file, whose content that license asks to pass on and cargo-about leaves out, and it checks that the file lists exactly the crates of cargo tree. CI checks both files on every push and pull request, and so does `make lint-deps`. `make copyright` writes them next to the binaries, as `target/x86_64-unknown-linux-musl/release/<package>.copyright`, where `make build-deb` and the e2e tests take them from. `cargo deny` checks that every crate has a license that `deny.toml` allows; `about.toml` accepts the same licenses.
 
 ## Lints
 
@@ -86,7 +93,7 @@ A cast that can lose information is a conversion with `try_from` instead. Clippy
 
 ## Tools
 
-The cargo tools that `make` runs, cargo-deny, cargo-fuzz and cargo-mutants, are pinned to exact versions in `tests/tools/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make` installs each into `target/tools` on first use with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. CI installs them the same way with `.github/actions/cargo-testing-tool` and caches `target/tools`.
+The cargo tools that `make` runs, cargo-about, cargo-deny, cargo-fuzz and cargo-mutants, are pinned to exact versions in `tests/tools/Cargo.toml`, a manifest that is never built, so that Dependabot proposes updates. `make` installs each into `target/tools` on first use with `cargo install --locked`, which builds it with the `Cargo.lock` published with that version. CI installs them the same way with `.github/actions/cargo-testing-tool` and caches `target/tools`. cargo-about has a binary only with the feature `cli`, which the action cannot pass, so the workflows install it with the action's steps written out, and the release without a cache.
 
 ## Dependencies
 

@@ -75,7 +75,7 @@ make e2e OS=debian-12     # or debian-10, debian-11, debian-13
 PARITY_E2E_OS=debian-12 cargo test --locked --manifest-path tests/e2e/Cargo.toml -- reports
 ```
 
-They need docker with access to `/dev/kvm`, plus `ssh`, `ssh-keygen`, `curl` and `sha512sum`. The images are downloaded once, checked against the SHA512 in `tests/e2e/images.txt` and cached in `~/.cache/parity-vm`. CI runs them for all four releases on every pull request. If you cannot run them locally, say so in the pull request.
+They need docker with access to `/dev/kvm`, plus `ssh`, `ssh-keygen`, `curl` and `sha512sum`, and `make` for the copyright file of the collector's package (`make copyright`), unless `PARITY_E2E_COLLECT_BIN` or `PARITY_E2E_COLLECT_DEB` names the collector. The images are downloaded once, checked against the SHA512 in `tests/e2e/images.txt` and cached in `~/.cache/parity-vm`. CI runs them for all four releases on every pull request. If you cannot run them locally, say so in the pull request.
 
 A change to the output also changes the expected reports in `tests/e2e/expected/` or the expectations in the tests. Run them with `SNAPSHOTS=overwrite` to write what parity printed into them; check the diff before you commit it.
 
@@ -90,13 +90,17 @@ The release builds the Debian packages `parity` and `parity-collect` with `packa
 ```bash
 cargo build --release --locked --target x86_64-unknown-linux-musl -p parity
 cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-collect
-packaging/deb/build.sh target/x86_64-unknown-linux-musl/release/parity target/
-packaging/deb/build.sh target/x86_64-unknown-linux-musl/release/parity-collect target/
+make copyright
+for bin in target/x86_64-unknown-linux-musl/release/{parity,parity-collect}; do
+  packaging/deb/build.sh "$bin" "$bin.copyright" target/
+done
 ```
 
-`make build-deb` runs these steps without `dpkg-deb` on the host: it builds the binaries on the host and runs only `build.sh` in a Debian container (`packaging/deb/Dockerfile`), so it needs docker.
+`make copyright` installs cargo-about and generates the copyright file of each package next to its binary, with `packaging/deb/copyright.sh`. The file lists the license notices of everything linked into the binary, and the script fails unless it lists exactly the crates linked into it ([docs/maintaining.md](docs/maintaining.md#license-notices)); CI checks it on every pull request, so one that adds or removes a dependency of a binary needs no other change for it.
 
-The script prints the path of the package, here `target/parity_<version>_amd64.deb` and `target/parity-collect_<version>_amd64.deb`. The version is the one the binary reports, and all file times are the time of the commit (or `SOURCE_DATE_EPOCH`), so the same commit gives the same package. `packaging/deb/copyright`, the copyright file of both packages, holds Parity's own license ([docs/maintaining.md](docs/maintaining.md#license-notices)).
+`make build-deb` runs these steps without `dpkg-deb` on the host: it builds the binaries and the copyright files on the host and runs only `build.sh` in a Debian container (`packaging/deb/Dockerfile`), so it needs docker.
+
+The script prints the path of the package, here `target/parity_<version>_amd64.deb` and `target/parity-collect_<version>_amd64.deb`. The version is the one the binary reports, and all file times are the time of the commit (or `SOURCE_DATE_EPOCH`), so the same commit gives the same package.
 
 ## Code guidelines
 

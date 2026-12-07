@@ -56,6 +56,7 @@ updates:
     schedule:
       interval: daily
     allow:
+      - dependency-name: cargo-about
       - dependency-name: cargo-deny
       - dependency-name: cargo-fuzz
       - dependency-name: cargo-mutants

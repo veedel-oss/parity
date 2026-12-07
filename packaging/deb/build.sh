@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 #
-# packaging/deb/build.sh BINARY OUTDIR
+# packaging/deb/build.sh BINARY COPYRIGHT OUTDIR
 #
-# Builds <package>_<version>_amd64.deb in OUTDIR from the static BINARY, parity or parity-collect, and prints its path:
-# docs/maintaining.md, Debian packages.
+# Builds <package>_<version>_amd64.deb in OUTDIR from the static BINARY, parity or parity-collect, with the copyright file COPYRIGHT
+# that packaging/deb/copyright.sh made for it, and prints its path: docs/maintaining.md, Debian packages.
 
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-    echo "usage: $0 BINARY OUTDIR" >&2
+if [[ $# -ne 3 ]]; then
+    echo "usage: $0 BINARY COPYRIGHT OUTDIR" >&2
     exit 2
 fi
 bin=$1
-out=$2
+copyright=$2
+out=$3
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 reported=$("${bin}" --version)
@@ -27,6 +28,10 @@ case ${package} in
 esac
 if ! [[ ${version} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "$0: ${bin} reports no version '${package} X.Y.Z'" >&2
+    exit 1
+fi
+if ! grep -q "^Comment: /usr/bin/${package} is linked statically\." "${copyright}"; then
+    echo "$0: ${copyright} is not the copyright file of ${package}" >&2
     exit 1
 fi
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
@@ -44,7 +49,7 @@ install -D -m 0755 "${bin}" "${tree}/usr/bin/${package}"
 doc=${tree}/usr/share/doc/${package}
 install -d "${doc}"
 gzip -9n <"${root}/${changelog}" >"${doc}/changelog.gz"
-install -m 0644 "${root}/packaging/deb/copyright" "${doc}/copyright"
+install -m 0644 "${copyright}" "${doc}/copyright"
 
 install -d "${tree}/DEBIAN"
 (cd "${tree}" && find usr -type f -print0 | sort -z | xargs -0 md5sum) >"${tree}/DEBIAN/md5sums"

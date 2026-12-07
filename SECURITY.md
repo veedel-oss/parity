@@ -35,7 +35,7 @@ Not vulnerabilities: what the user who can become root on the target can see by 
 
 ## Verifying a release
 
-`parity` and `parity-collect` have releases of their own. Every release has a `SHA256SUMS` file, and its binary and its Debian package each have a build provenance attestation, which shows that the file was built from the tagged commit by the release workflow of this repository. The package contains exactly the binary released on its own. Check each file you downloaded with the commands for it. For the binary of a release of `parity`:
+`parity` and `parity-collect` have releases of their own. Every release has a `SHA256SUMS` file, and its binary, its Debian package and its license notices `LICENSES` each have a build provenance attestation, which shows that the file was built from the tagged commit by the release workflow of this repository. The package contains exactly the binary released on its own, and `LICENSES` as its copyright file. Check each file you downloaded with the commands for it. For the binary of a release of `parity`:
 
 ```bash
 grep -- '  parity-<version>-x86_64-unknown-linux-musl$' SHA256SUMS | sha256sum -c -
@@ -51,4 +51,12 @@ gh attestation verify parity_<version>_amd64.deb --repo veedel-oss/parity \
   --signer-workflow veedel-oss/parity/.github/workflows/release.yml --source-ref refs/tags/parity-v<version>
 ```
 
-For `parity-collect`, the same with `parity-collect-<version>-x86_64-unknown-linux-musl`, `parity-collect_<version>_amd64.deb` and `refs/tags/parity-collect-v<version>`.
+For its license notices:
+
+```bash
+grep -- '  LICENSES$' SHA256SUMS | sha256sum -c -
+gh attestation verify LICENSES --repo veedel-oss/parity \
+  --signer-workflow veedel-oss/parity/.github/workflows/release.yml --source-ref refs/tags/parity-v<version>
+```
+
+For `parity-collect`, the same with `parity-collect-<version>-x86_64-unknown-linux-musl`, `parity-collect_<version>_amd64.deb` and `refs/tags/parity-collect-v<version>`; its `LICENSES` has the same name.
