@@ -22,6 +22,7 @@ The static binaries are built: the package `parity-collect` is built from its bi
 
 - the workspace tests, run as root on each VM
 - the package `parity-collect`: it installs, and its binary is found in the SSH user's `PATH` and passes the checks of the binary run as root
+- `parity-collect` run by hand with an argument it does not know, with the exact message and exit code
 - `ping`, `packages` and `compare` with sudo, with su and as root
 - the whole package list of `packages`, against `dpkg-query`
 - escalation and connection errors, and the checks of the installed `parity-collect`, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))

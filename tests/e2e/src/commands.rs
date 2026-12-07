@@ -1,4 +1,4 @@
-//! `packages` and `compare` with sudo.
+//! `packages` and `compare` with sudo, and `parity-collect` run by hand.
 
 use libtest_mimic::Failed;
 
@@ -8,6 +8,11 @@ use crate::{Access, Test};
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("packages", Access::Reads, packages),
     ("compare_with_itself", Access::Alone, compare_with_itself),
+    (
+        "collector_unknown_argument",
+        Access::Reads,
+        collector_unknown_argument,
+    ),
 ];
 
 fn packages(vms: &Vms) -> Result<(), Failed> {
@@ -34,5 +39,19 @@ fn compare_with_itself(vms: &Vms) -> Result<(), Failed> {
         .exit(0)?
         .line("Result: identical")?
         .line_starting("  /opt/kmsg: on a pseudo file system")?;
+    Ok(())
+}
+
+/// As the SSH user, without sudo. The script prints the exit code, as `vms.ssh` fails on any other than 0.
+fn collector_unknown_argument(vms: &Vms) -> Result<(), Failed> {
+    let out = vms.ssh(
+        "vm1",
+        r#"parity-collect --help 2>&1 >/dev/null; echo "exit $?""#,
+    )?;
+    let want =
+        "parity-collect: started by the parity CLI over SSH, not meant to be run by hand\nexit 2\n";
+    if out != want {
+        return Err(format!("parity-collect --help: {out:?}, want {want:?}").into());
+    }
     Ok(())
 }

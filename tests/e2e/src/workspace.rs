@@ -18,9 +18,10 @@ fn as_root(vms: &Vms) -> Result<(), Failed> {
     let _copied = NAMES
         .iter()
         .map(|vm| {
+            // Not install -d: root runs every file in it, so it must not be one that another user of the VM made first.
             vms.change(
                 vm,
-                "install -d -o tester /tmp/parity-tests",
+                "mkdir /tmp/parity-tests && chown tester /tmp/parity-tests",
                 "rm -rf /tmp/parity-tests /tmp/parity-tests.log",
             )
         })

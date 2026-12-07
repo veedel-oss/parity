@@ -318,9 +318,10 @@ impl Vms {
     /// installed collector reports.
     fn install_collector(&self, vm: &str) -> Result<String, Failed> {
         let deb = "/tmp/parity-deb";
+        // Not -p: root installs what it holds, so it must not be one that another user of the VM made first.
+        self.ssh(vm, &format!("mkdir {deb}"))?;
         let package = match &self.collector {
             Collector::Package(package) => {
-                self.ssh(vm, &format!("mkdir {deb}"))?;
                 let to = format!("{deb}/parity-collect.deb");
                 self.copy(vm, std::slice::from_ref(package), &to)?;
                 to
@@ -339,10 +340,8 @@ impl Vms {
         version_in(&self.ssh(vm, "parity-collect --version")?, "parity-collect")
     }
 
-    /// Builds the package of BIN in DEB on VM, with `packaging/deb/build.sh`
-    /// and the files it reads, since the host may have no dpkg-deb, and
-    /// returns its path. The VM has no git, so a fixed time stands in for the
-    /// commit's.
+    /// Builds the package of BIN in DEB, made by `install_collector`, on VM, with `packaging/deb/build.sh` and the files it reads, since
+    /// the host may have no dpkg-deb, and returns its path. The VM has no git, so a fixed time stands in for the commit's.
     fn package_collector(&self, vm: &str, bin: &Path, deb: &str) -> Result<String, Failed> {
         let root = repository();
         self.ssh(
@@ -519,7 +518,7 @@ fn binaries(root: &Path) -> Result<(PathBuf, Collector), Failed> {
         }
         _ => Err(
             "set PARITY_E2E_BIN together with PARITY_E2E_COLLECT_BIN or \
-                  PARITY_E2E_COLLECT_DEB, or none of them"
+                  PARITY_E2E_COLLECT_DEB, PARITY_E2E_COLLECT_DEB alone, or none of them"
                 .into(),
         ),
     }
