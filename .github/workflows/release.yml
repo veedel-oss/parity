@@ -24,16 +24,12 @@ jobs:
   build:
     name: build the release binary and the Debian package
     runs-on: ubuntu-26.04
-    outputs:
-      package: ${{ steps.tag.outputs.package }}
-      version: ${{ steps.tag.outputs.version }}
-      changelog: ${{ steps.tag.outputs.changelog }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: the package and version of the tag
-        id: tag
+        # The same in the release job; change both.
         run: |
           case $GITHUB_REF_NAME in
             parity-collect-v*) package=parity-collect changelog=crates/parity-collect/CHANGELOG.md ;;
@@ -44,7 +40,10 @@ jobs:
               ;;
           esac
           version=${GITHUB_REF_NAME#"$package"-v}
-          printf 'package=%s\nversion=%s\nchangelog=%s\n' "$package" "$version" "$changelog" >> "$GITHUB_OUTPUT"
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag $GITHUB_REF_NAME has no version <major>.<minor>.<patch>"
+            exit 1
+          fi
           printf 'PACKAGE=%s\nVERSION=%s\nCHANGELOG=%s\n' "$package" "$version" "$changelog" >> "$GITHUB_ENV"
       - name: Install Rust
         # The toolchain of rust-toolchain.toml.
@@ -105,15 +104,30 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    env:
-      PACKAGE: ${{ needs.build.outputs.package }}
-      VERSION: ${{ needs.build.outputs.version }}
-      CHANGELOG: ${{ needs.build.outputs.changelog }}
     steps:
+      - name: the package and version of the tag
+        # Again from the tag, not from the outputs of the build job, which runs code of the dependencies; the same as there.
+        id: tag
+        run: |
+          case $GITHUB_REF_NAME in
+            parity-collect-v*) package=parity-collect changelog=crates/parity-collect/CHANGELOG.md ;;
+            parity-v*) package=parity changelog=CHANGELOG.md ;;
+            *)
+              echo "::error::tag $GITHUB_REF_NAME names neither parity nor parity-collect"
+              exit 1
+              ;;
+          esac
+          version=${GITHUB_REF_NAME#"$package"-v}
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag $GITHUB_REF_NAME has no version <major>.<minor>.<patch>"
+            exit 1
+          fi
+          printf 'PACKAGE=%s\nVERSION=%s\nCHANGELOG=%s\n' "$package" "$version" "$changelog" >> "$GITHUB_ENV"
+          printf 'package=%s\nversion=%s\nchangelog=%s\n' "$package" "$version" "$changelog" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: /${{ env.CHANGELOG }}
+          sparse-checkout: /${{ steps.tag.outputs.changelog }}
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -131,8 +145,8 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            dist/${{ env.PACKAGE }}-${{ env.VERSION }}-${{ env.TARGET }}
-            dist/${{ env.PACKAGE }}_${{ env.VERSION }}_amd64.deb
+            dist/${{ steps.tag.outputs.package }}-${{ steps.tag.outputs.version }}-${{ env.TARGET }}
+            dist/${{ steps.tag.outputs.package }}_${{ steps.tag.outputs.version }}_amd64.deb
       - name: create the draft release
         env:
           GH_TOKEN: ${{ github.token }}

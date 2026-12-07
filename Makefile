@@ -61,7 +61,7 @@ lint-docker: ## Run hadolint on every Dockerfile
 lint-deps: ## Check the crate boundaries
 	@for pair in 'parity-collect parity-analyze' 'parity-analyze parity-collect' 'parity parity-collect'; do \
 		read -r crate other <<<"$$pair"; \
-		deps=$$(cargo tree --locked -p "$$crate" -e normal,build,dev --prefix none); \
+		deps=$$(cargo tree --locked -p "$$crate" -e normal,build,dev --target all --prefix none); \
 		if grep -q "^$$other " <<<"$$deps"; then \
 			echo "error: $$crate must not depend on $$other" >&2; \
 			exit 1; \
@@ -101,7 +101,7 @@ build-deb: static ## Build the Debian packages in target/, with dpkg-deb from do
 	for bin in $(BINS); do \
 		docker run --rm --network none --user "$$(id -u):$$(id -g)" \
 			-v "$(CURDIR):/src:ro" -v "$(CURDIR)/target:/src/target" -w /src \
-			-e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+			-e "SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH)" \
 			parity-deb packaging/deb/build.sh "$$bin" target; \
 	done
 

@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust
         # The toolchain of rust-toolchain.toml for cargo-mutants itself, and
         # the current nightly for the builds and tests it runs.
@@ -56,6 +58,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust
         # The toolchain of rust-toolchain.toml for cargo-fuzz itself, and the
         # current nightly for the fuzz targets, which libFuzzer needs.

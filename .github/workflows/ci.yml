@@ -24,6 +24,8 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: shellcheck
         run: |
           shellcheck --version
@@ -34,6 +36,8 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: hadolint
         uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
         with:
@@ -49,6 +53,8 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust
         # The version, components and targets from rust-toolchain.toml.
         run: rustup toolchain install
@@ -73,7 +79,7 @@ jobs:
           # The CLI's binary holds no collect mode, the collector no CLI code.
           for pair in "parity-collect parity-analyze" "parity-analyze parity-collect" "parity parity-collect"; do
             set -- $pair
-            deps=$(cargo tree --locked -p "$1" -e normal,build,dev --prefix none)
+            deps=$(cargo tree --locked -p "$1" -e normal,build,dev --target all --prefix none)
             if grep -q "^$2 " <<< "$deps"; then
               echo "::error::$1 must not depend on $2"
               exit 1
@@ -99,8 +105,12 @@ jobs:
         # Only the released architecture. The matrix keeps the job name, which
         # is a required status check.
         target: [x86_64-unknown-linux-musl]
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust
         # The version and targets from rust-toolchain.toml.
         run: rustup toolchain install
@@ -116,11 +126,11 @@ jobs:
       - name: cargo build
         # Each binary on its own: docs/maintaining.md, Static release builds.
         run: |
-          cargo build --release --locked --target ${{ matrix.target }} -p parity
-          cargo build --release --locked --target ${{ matrix.target }} -p parity-collect
+          cargo build --release --locked --target "$TARGET" -p parity
+          cargo build --release --locked --target "$TARGET" -p parity-collect
       - name: check static linking and size
         run: |
-          for bin in target/${{ matrix.target }}/release/{parity,parity-collect}; do
+          for bin in "target/$TARGET/release/"{parity,parity-collect}; do
             file "$bin"
             file "$bin" | grep -q 'statically linked\|static-pie linked'
             size=$(stat -c %s "$bin")
@@ -129,5 +139,5 @@ jobs:
           done
       - name: run on this runner
         run: |
-          target/${{ matrix.target }}/release/parity --version
-          target/${{ matrix.target }}/release/parity-collect --version
+          "target/$TARGET/release/parity" --version
+          "target/$TARGET/release/parity-collect" --version
