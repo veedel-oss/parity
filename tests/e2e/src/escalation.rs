@@ -41,6 +41,16 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         Access::Alone,
         binary_owned_by_another_user,
     ),
+    (
+        "write_acl_above_binary",
+        Access::Alone,
+        write_acl_above_binary,
+    ),
+    (
+        "read_acl_above_binary",
+        Access::Alone,
+        read_acl_above_binary,
+    ),
 ];
 
 fn ping_sudo(vms: &Vms) -> Result<(), Failed> {
@@ -181,6 +191,44 @@ fn binary_owned_by_another_user(vms: &Vms) -> Result<(), Failed> {
     vms.parity("ping --parity-collect-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
 [vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open/parity-collect can be changed by other users: it does not belong to root
 parity: parity-collect on vm1 ended with exit status 3; see the messages above
+
+"#]])?;
+    Ok(())
+}
+
+/// Makes /opt/acl with a copy of the binary and an access ACL that gives nosudo PERM, an octal digit. The VMs have no setfacl, so
+/// python3 writes the ACL in the kernel's xattr format (`linux/posix_acl_xattr.h`), which the kernel checks; it sets the group bits of
+/// the mode to the ACL's mask.
+fn acl_above_binary(perm: u8) -> String {
+    let entries =
+        format!("[(1, 7, n), (2, {perm}, u), (4, 5, n), (16, {perm} | 5, n), (32, 5, n)]");
+    format!(
+        "mkdir -m 755 /opt/acl && cp /usr/bin/parity-collect /opt/acl/ && python3 -c 'import os, pwd, struct; \
+         u = pwd.getpwnam(\"nosudo\").pw_uid; n = 0xffffffff; os.setxattr(\"/opt/acl\", \"system.posix_acl_access\", \
+         struct.pack(\"<I\", 2) + b\"\".join(struct.pack(\"<HHI\", *e) for e in {entries}))'"
+    )
+}
+
+/// A real ACL, which the unit tests of the holder only imitate. Its mask makes the mode 0775, and a directory may be writable by its
+/// group, so only the ACL refuses.
+fn write_acl_above_binary(vms: &Vms) -> Result<(), Failed> {
+    let _acl = vms.change("vm1", &acl_above_binary(7), "rm -rf /opt/acl")?;
+    vms.parity("ping --parity-collect-path /opt/acl/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
+[vm1] parity-collect hold: refusing to run /opt/acl/parity-collect as root: /opt/acl can be changed by other users: its ACL gives a named user or group write access
+parity: parity-collect on vm1 ended with exit status 3; see the messages above
+
+"#]])?;
+    Ok(())
+}
+
+fn read_acl_above_binary(vms: &Vms) -> Result<(), Failed> {
+    let _acl = vms.change("vm1", &acl_above_binary(5), "rm -rf /opt/acl")?;
+    vms.parity("ping --parity-collect-path /opt/acl/parity-collect vm1")
+        .password("testerpw")
+        .run()?
+        .exit(0)?
+        .own_lines(str![[r#"
+vm1: collect mode running, parity-collect VERSION (protocol 1.0)
 
 "#]])?;
     Ok(())
