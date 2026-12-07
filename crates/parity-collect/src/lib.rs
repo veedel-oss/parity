@@ -62,7 +62,7 @@ fn version_line() -> String {
 // Not unit tested: the exit code of a real process, e2e tests; commands::collector_unknown_argument checks exit 2.
 #[cfg_attr(test, mutants::skip)]
 pub fn main(args: &[OsString]) -> u8 {
-    let result = match command(args) {
+    let attach = match command(args) {
         Command::Hold(rest) => return hold::main(rest),
         Command::Version => {
             let mut out = std::io::stdout().lock();
@@ -80,20 +80,29 @@ pub fn main(args: &[OsString]) -> u8 {
             );
             return 2;
         }
-        Command::Collect => collect(None, sys::euid()),
-        Command::Attach(rest) => collect(Some(rest), sys::euid()),
+        Command::Collect => None,
+        Command::Attach(rest) => Some(rest),
     };
-    match result {
+    match guard(sys::euid(), hold::check_own_binary)
+        .and_then(|()| collect(attach).map_err(|e| (1, e)))
+    {
         Ok(()) => 0,
-        Err(e) => {
+        Err((code, e)) => {
             eprintln!("parity-collect: {e}");
-            1
+            code
         }
     }
 }
 
-fn collect(attach: Option<&[OsString]>, euid: u32) -> Result<(), String> {
-    require_root(euid)?;
+// What runs before collect mode or attach, with the exit code of a refusal: 3 for the binary, as in the holder.
+fn guard(euid: u32, check_binary: impl FnOnce() -> Result<(), String>) -> Result<(), (u8, String)> {
+    require_root(euid).map_err(|e| (1, e))?;
+    check_binary().map_err(|e| (3, e))
+}
+
+// Not unit tested: serves the real stdin and stdout, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+fn collect(attach: Option<&[OsString]>) -> Result<(), String> {
     if let Some(args) = attach {
         attach::attach(args)?;
     }
@@ -121,18 +130,16 @@ mod tests {
     }
 
     #[test]
-    fn refuses_without_root() {
-        assert!(
-            collect(None, 1000)
-                .unwrap_err()
-                .contains("must run as root")
-        );
-        let args = [OsString::from("1"), OsString::from("x")];
-        assert!(
-            collect(Some(&args), 1000)
-                .unwrap_err()
-                .contains("must run as root")
-        );
+    fn refuses_without_root_before_the_binary() {
+        let (code, e) = guard(1000, || panic!("checked the binary without root")).unwrap_err();
+        assert_eq!(code, 1);
+        assert!(e.contains("must run as root"), "{e}");
+    }
+
+    #[test]
+    fn refuses_an_unsafe_binary() {
+        assert_eq!(guard(0, || Err("unsafe".into())), Err((3, "unsafe".into())));
+        assert_eq!(guard(0, || Ok(())), Ok(()));
     }
 
     #[test]

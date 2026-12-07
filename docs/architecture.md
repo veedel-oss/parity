@@ -113,6 +113,7 @@ Each failure gets its own message:
 | ssh failed | exit code 255 |
 | `parity-collect` not found on the target | exit code 126 or 127; the message names the package `parity-collect` and `--parity-collect-path` |
 | not root with `--become none` | collect mode refuses |
+| a binary run as root that others could change | exit code 3; the holder, collect mode or `attach` names the path and why ([collect-mode.md](collect-mode.md#the-binary-run-as-root)) |
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |
 | output that is not the protocol | for example from shell startup files |

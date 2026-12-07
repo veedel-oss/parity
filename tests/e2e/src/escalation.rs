@@ -51,6 +51,16 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         Access::Alone,
         read_acl_above_binary,
     ),
+    (
+        "collect_mode_refuses_unsafe_binary",
+        Access::Alone,
+        collect_mode_refuses_unsafe_binary,
+    ),
+    (
+        "attach_refuses_unsafe_binary",
+        Access::Alone,
+        attach_refuses_unsafe_binary,
+    ),
 ];
 
 fn ping_sudo(vms: &Vms) -> Result<(), Failed> {
@@ -231,5 +241,40 @@ fn read_acl_above_binary(vms: &Vms) -> Result<(), Failed> {
 vm1: collect mode running, parity-collect VERSION (protocol 1.0)
 
 "#]])?;
+    Ok(())
+}
+
+// A directory above the binary that everyone can write to, for collect mode and attach, which run as root without the holder.
+const OPEN_DIR: (&str, &str) = (
+    "mkdir -m 777 /opt/open && cp /usr/bin/parity-collect /opt/open/",
+    "rm -rf /opt/open",
+);
+
+/// With --become none no holder runs: collect mode checks its binary itself.
+fn collect_mode_refuses_unsafe_binary(vms: &Vms) -> Result<(), Failed> {
+    let _open = vms.change("vm1", OPEN_DIR.0, OPEN_DIR.1)?;
+    vms.parity("ping --become none --parity-collect-path /opt/open/parity-collect root@vm1")
+        .run()?
+        .exit(2)?
+        .own_lines(str![[r#"
+[vm1] parity-collect: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
+parity: parity-collect on vm1 ended with exit status 3; see the messages above
+
+"#]])?;
+    Ok(())
+}
+
+/// attach checks its binary before it reads its arguments, also when started as root without the CLI.
+fn attach_refuses_unsafe_binary(vms: &Vms) -> Result<(), Failed> {
+    let _open = vms.change("vm1", OPEN_DIR.0, OPEN_DIR.1)?;
+    let out = vms.root(
+        "vm1",
+        r#"/opt/open/parity-collect attach 2 0123456789abcdef 2>&1; echo "exit $?""#,
+    )?;
+    let want = "parity-collect: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: \
+                it is writable by others (mode 0777)\nexit 3\n";
+    if out != want {
+        return Err(format!("parity-collect attach: {out:?}, want {want:?}").into());
+    }
     Ok(())
 }

@@ -70,8 +70,18 @@ struct PathInfo {
     acl: std::io::Result<Vec<u8>>,
 }
 
-// The CLI runs this very binary as root next: refuse if check_chain refuses it or a directory above it.
-// Not unit tested: reads the real path of the binary; check_chain has the rules and is tested.
+// Collect mode and attach run as root, and the CLI runs this very binary as root after the holder: refuse if check_chain refuses it or
+// a directory above it.
+// Not unit tested: the real path of the binary, e2e tests; escalation::collect_mode_refuses_unsafe_binary and
+// escalation::attach_refuses_unsafe_binary for collect mode and attach.
+#[cfg_attr(test, mutants::skip)]
+pub(crate) fn check_own_binary() -> Result<(), String> {
+    let exe =
+        std::fs::read_link("/proc/self/exe").map_err(|e| format!("cannot find own binary: {e}"))?;
+    check_safe_path(&exe)
+}
+
+// Not unit tested: reads the real paths; check_chain has the rules and is tested.
 #[cfg_attr(test, mutants::skip)]
 fn check_safe_path(exe: &std::path::Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;

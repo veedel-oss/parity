@@ -384,19 +384,7 @@ impl Connection {
             .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
         if !status.success() {
             c.kill();
-            let code = status.code().map_or("killed by a signal".to_string(), |c| {
-                format!("exit status {c}")
-            });
-            if status.code() == Some(255) {
-                bail!(
-                    "ssh to {hostname} failed during privilege escalation ({code}); see ssh's message above"
-                );
-            }
-            bail!(
-                "privilege escalation with {} on {hostname} failed ({code}): wrong password, not allowed, or {} not available; see the message above",
-                b.name(),
-                b.name()
-            );
+            return Err(escalation_failure(b, hostname, status.code()));
         }
         c.handshake()?;
         Ok(c)
@@ -531,6 +519,27 @@ impl Drop for Connection {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+// The error for an escalation session that ended with CODE, None if a signal killed it.
+pub fn escalation_failure(b: Become, hostname: &str, code: Option<i32>) -> Error {
+    let status = code.map_or("killed by a signal".to_string(), |c| {
+        format!("exit status {c}")
+    });
+    match code {
+        Some(255) => Error(format!(
+            "ssh to {hostname} failed during privilege escalation ({status}); see ssh's message above"
+        )),
+        // parity-collect refused the binary run as root: docs/collect-mode.md, The binary run as root.
+        Some(3) => Error(format!(
+            "parity-collect on {hostname} ended with {status}; see the messages above"
+        )),
+        _ => Error(format!(
+            "privilege escalation with {} on {hostname} failed ({status}): wrong password, not allowed, or {} not available; see the message above",
+            b.name(),
+            b.name()
+        )),
     }
 }
 
@@ -768,6 +777,26 @@ mod tests {
     // Same rule as collect mode (16 to 64 alphanumeric characters).
     fn parity_collect_nonce_rules(n: &str) -> bool {
         (16..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+
+    #[test]
+    fn escalation_failures() {
+        assert_eq!(
+            escalation_failure(Become::Sudo, "h", Some(1)).to_string(),
+            "privilege escalation with sudo on h failed (exit status 1): wrong password, not allowed, or sudo not available; see the message above"
+        );
+        assert_eq!(
+            escalation_failure(Become::Su, "h", None).to_string(),
+            "privilege escalation with su on h failed (killed by a signal): wrong password, not allowed, or su not available; see the message above"
+        );
+        assert_eq!(
+            escalation_failure(Become::Sudo, "h", Some(3)).to_string(),
+            "parity-collect on h ended with exit status 3; see the messages above"
+        );
+        assert_eq!(
+            escalation_failure(Become::Sudo, "h", Some(255)).to_string(),
+            "ssh to h failed during privilege escalation (exit status 255); see ssh's message above"
+        );
     }
 
     #[test]

@@ -72,6 +72,8 @@ The binary must not be writable by its group either. Directories may be: Debian 
 
 The holder also reads the POSIX access ACL of each (`system.posix_acl_access`) and refuses if it has an entry for a named user or group with write permission, whatever the ACL's mask allows. No ACL, or a file system without POSIX ACLs, adds nothing; an ACL that cannot be read or parsed refuses. Write access granted in other ways, such as by an NFSv4 ACL, is not seen.
 
+Collect mode and `attach` run the same check on their own binary before anything else and exit with code 3 if it refuses, as the holder does. So it also holds with `--become none`, where no holder runs, and for a sudoers rule that allows only `attach`. A binary that someone has already replaced need not check itself: the check makes an unsafe install fail before that can happen.
+
 ## End of a session
 
 Collect mode exits on the end of its input and on a failed write. During a walk it also polls stdout for a hangup after every entry and every 16 MiB while hashing, and ends the walk.
