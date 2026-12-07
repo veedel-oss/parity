@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use parity_proto::SensitivePolicy;
+use parity_proto::{Hello, SensitivePolicy};
 
 pub mod client;
 pub mod color;
@@ -223,6 +223,14 @@ fn error_line(e: &Error, c: Colors) -> String {
     format!("{} {e}", c.paint(Style::BoldRed, "parity:"))
 }
 
+fn ping_line(hostname: &str, remote: &Hello) -> String {
+    format!(
+        "{hostname}: collect mode running, parity-collect {} (protocol {})",
+        files::show(remote.version.as_bytes()),
+        remote.protocol
+    )
+}
+
 // See docs/architecture.md, Command line.
 fn completion(shell: Shell) -> Vec<u8> {
     let generator = match shell {
@@ -264,10 +272,7 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Ping { conn, target } => {
             let mut c = Connection::open(&target, &conn.options())?;
             c.ping()?;
-            println!(
-                "{}: collect mode running, parity-collect {} (protocol {})",
-                c.hostname, c.remote.version, c.remote.protocol
-            );
+            println!("{}", ping_line(&c.hostname, &c.remote));
             c.close()?;
             Ok(0)
         }
@@ -554,6 +559,22 @@ mod tests {
         assert_eq!(
             error_line(&e, Colors(true)),
             "\x1b[1;31mparity:\x1b[0m no route"
+        );
+    }
+
+    #[test]
+    fn ping_lines() {
+        let hello = |version: &str| Hello {
+            protocol: parity_proto::Protocol { major: 1, minor: 2 },
+            version: version.into(),
+        };
+        assert_eq!(
+            ping_line("h", &hello("0.1.0")),
+            "h: collect mode running, parity-collect 0.1.0 (protocol 1.2)"
+        );
+        assert_eq!(
+            ping_line("h", &hello("0.1.0\nparity: \x1b[31mfake")),
+            r#"h: collect mode running, parity-collect "0.1.0\nparity: \033[31mfake" (protocol 1.2)"#
         );
     }
 

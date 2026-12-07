@@ -17,6 +17,7 @@ use rand::{RngExt, SeedableRng};
 
 use crate::client::Transport;
 use crate::error::{Error, Result, bail};
+use crate::files::show;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Become {
@@ -88,11 +89,11 @@ fn validate_parity_collect_path(p: &str) -> Result<()> {
     Ok(())
 }
 
-// Quotes a word for a POSIX shell, the remote login shell runs the command.
+// Quotes a word for a POSIX shell, the remote login shell runs the command. Without `=`, so a first word is never an assignment.
 pub fn sh_quote(s: &str) -> String {
     if !s.is_empty()
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"/._-+=:,@".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+:,@".contains(&b))
     {
         return s.to_string();
     }
@@ -229,8 +230,7 @@ pub struct Connection {
     opts: SshOptions,
 }
 
-// The holder's first line: docs/collect-mode.md, Attaching. Its fields up to
-// the version never change, so a collector of any protocol is recognised.
+// The holder's first line: docs/collect-mode.md, Attaching. Its fields up to the version never change, so a collector of any protocol is recognised.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HoldLine {
     pub protocol: Protocol,
@@ -267,6 +267,9 @@ pub fn parse_hold_line(line: &str) -> Option<HoldLine> {
             .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
             .collect();
         let exe = String::from_utf8(bytes?).ok()?;
+        if !exe.starts_with('/') || exe.chars().any(char::is_control) {
+            return None;
+        }
         Some(Holder { pid, exe })
     })();
     Some(HoldLine {
@@ -276,14 +279,13 @@ pub fn parse_hold_line(line: &str) -> Option<HoldLine> {
     })
 }
 
-// A line of the protocol session before the holder's: the holder, or None for
-// a line that is not the holder's, which is shown and skipped (for example
-// from shell startup files).
+// A line of the protocol session before the holder's: the holder, or None for a line that is not the holder's, which is shown and skipped (for
+// example from shell startup files).
 pub fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
     let unrecognised = || {
         Error(format!(
             "unrecognised answer from parity-collect on {hostname}: {}",
-            line.trim_end()
+            show(line.trim_end().as_bytes())
         ))
     };
     let Some(hold) = parse_hold_line(line) else {
@@ -306,8 +308,7 @@ pub fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String
     }
 }
 
-// Whether the collector on HOSTNAME, of PROTOCOL and VERSION, serves a CLI
-// that needs NEEDED, this one's [`PROTOCOL`]: docs/protocol.md, Session.
+// Whether the collector on HOSTNAME, of PROTOCOL and VERSION, serves a CLI that needs NEEDED, this one's [`PROTOCOL`]: docs/protocol.md, Session.
 pub fn check_protocol(
     hostname: &str,
     needed: Protocol,
@@ -323,7 +324,8 @@ pub fn check_protocol(
         format!("install or upgrade the parity-collect package on {hostname}")
     };
     bail!(
-        "parity-collect {version} on {hostname} speaks protocol {protocol}, but parity {} needs protocol {needed} or a later {}.x; {fix}",
+        "parity-collect {} on {hostname} speaks protocol {protocol}, but parity {} needs protocol {needed} or a later {}.x; {fix}",
+        show(version.as_bytes()),
         env!("CARGO_PKG_VERSION"),
         needed.major,
     )
@@ -672,6 +674,7 @@ mod tests {
         assert_eq!(sh_quote("it's"), r"'it'\''s'");
         assert_eq!(sh_quote(""), "''");
         assert_eq!(sh_quote("$(x)"), "'$(x)'");
+        assert_eq!(sh_quote("X=/opt/pc"), "'X=/opt/pc'");
     }
 
     #[test]
@@ -709,6 +712,9 @@ mod tests {
             "PARITY-HOLD 1 2 0.1.0 1 zz",
             "PARITY-HOLD 1 2 0.1.0 1 ff",
             "PARITY-HOLD 1 2 0.1.0 1 2f x",
+            // sh, and /x with ESC
+            "PARITY-HOLD 1 2 0.1.0 1 7368",
+            "PARITY-HOLD 1 2 0.1.0 1 2f781b",
         ] {
             let h = parse_hold_line(l).unwrap();
             assert_eq!(h.protocol, Protocol { major: 1, minor: 2 }, "{l}");
@@ -741,6 +747,7 @@ mod tests {
             })
         );
         assert_eq!(hold_line("h", "Welcome\n").unwrap(), None);
+        assert!(hold_line("h", &ours("7 7368")).is_err());
         assert_eq!(
             hold_line("h", &ours("7")).unwrap_err().to_string(),
             format!(
@@ -752,11 +759,23 @@ mod tests {
             hold_line("h", "PARITY-HOLD 1\n").unwrap_err().to_string(),
             "unrecognised answer from parity-collect on h: PARITY-HOLD 1"
         );
+        assert_eq!(
+            hold_line("h", "PARITY-HOLD 1\r\x1b[2Jparity: fake\n")
+                .unwrap_err()
+                .to_string(),
+            r#"unrecognised answer from parity-collect on h: "PARITY-HOLD 1\r\033[2Jparity: fake""#
+        );
         // Another protocol is reported, whatever follows its version.
         let other = format!("PARITY-HOLD {} 0 9.9.9 other fields\n", PROTOCOL.major + 1);
         let e = hold_line("h", &other).unwrap_err().to_string();
         assert!(
             e.starts_with("parity-collect 9.9.9 on h speaks protocol"),
+            "{e}"
+        );
+        let other = format!("PARITY-HOLD {} 0 9\x1b[2J\n", PROTOCOL.major + 1);
+        let e = hold_line("h", &other).unwrap_err().to_string();
+        assert!(
+            e.starts_with(r#"parity-collect "9\033[2J" on h speaks protocol"#),
             "{e}"
         );
     }
@@ -786,6 +805,13 @@ mod tests {
                 error(protocol, fix)
             );
         }
+        let e = check_protocol("h", needed, p(1, 0), "9\nparity: \x1b[31mfake").unwrap_err();
+        assert!(
+            e.0.starts_with(
+                r#"parity-collect "9\nparity: \033[31mfake" on h speaks protocol 1.0,"#
+            ),
+            "{e}"
+        );
     }
 
     #[test]

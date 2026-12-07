@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use crate::color::{Colors, Style};
-use crate::files::{Content, FileReport, Presence};
+use crate::files::{Content, FileReport, Presence, show};
 use crate::packages::{Package, PackageDiff};
 
 #[derive(Debug, Serialize)]
@@ -259,7 +259,11 @@ fn text_files(out: &mut String, colors: Colors, below: &str, f: &FileReport, a: 
                 let _ = writeln!(out, "    content differs, sensitive path: no diff");
             }
             Some(Content::Unavailable { reason }) => {
-                let _ = writeln!(out, "    content differs, no diff: {reason}");
+                let _ = writeln!(
+                    out,
+                    "    content differs, no diff: {}",
+                    show(reason.as_bytes())
+                );
             }
             None => {}
         }
@@ -283,7 +287,13 @@ fn text_files(out: &mut String, colors: Colors, below: &str, f: &FileReport, a: 
         let heading = format!("Errors ({}):", f.errors.len());
         let _ = writeln!(out, "\n{}", colors.paint(Style::BoldRed, &heading));
         for e in &f.errors {
-            let _ = writeln!(out, "  [{}] {}: {}", e.target, e.path, e.message);
+            let _ = writeln!(
+                out,
+                "  [{}] {}: {}",
+                e.target,
+                e.path,
+                show(e.message.as_bytes())
+            );
         }
     }
 }
@@ -311,7 +321,7 @@ pub fn packages_text(list: &[Package], colors: Colors) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::{Change, FileDiff, FileError, Skipped, show};
+    use crate::files::{Change, FileDiff, FileError, Skipped};
 
     fn files(differences: Vec<FileDiff>, errors: Vec<FileError>) -> FileReport {
         FileReport {
@@ -511,6 +521,36 @@ Result: differences found
         let s =
             Report::new(t(), None, Some(fs(files(vec![d], vec![]))), vec![]).text(Colors(false));
         assert!(s.contains("\n~ \"/etc/new\\nline/ lead\" (file)\n"), "{s}");
+    }
+
+    #[test]
+    fn text_quotes_the_collectors_messages() {
+        let forged = "x\n\nResult: \x1b[32midentical";
+        let mut changed = diff("/etc/a");
+        changed.content = Some(Content::Unavailable {
+            reason: forged.into(),
+        });
+        let err = FileError {
+            target: "host-a".into(),
+            path: "/etc/x".into(),
+            message: forged.into(),
+        };
+        let report = Report::new(t(), None, Some(fs(files(vec![changed], vec![err]))), vec![]);
+        let text = report.text(Colors(false));
+        let quoted = r#""x\n\nResult: \033[32midentical""#;
+        assert!(
+            text.contains(&format!("    content differs, no diff: {quoted}\n")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("  [host-a] /etc/x: {quoted}\n")),
+            "{text}"
+        );
+        // JSON escapes them by itself.
+        let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
+        let files = &json["filesystem"];
+        assert_eq!(files["errors"][0]["message"], forged);
+        assert_eq!(files["differences"][0]["content"]["reason"], forged);
     }
 
     #[test]

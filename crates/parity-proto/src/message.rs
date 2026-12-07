@@ -5,8 +5,7 @@ use crate::{Error, MAGIC, PROTOCOL, Protocol};
 
 // First message in each direction of a session.
 //
-// The encoding is fixed for all protocol versions: magic, u32 major and u32
-// minor of the protocol, then the program version as a string.
+// The encoding is fixed for all protocol versions: magic, u32 major and u32 minor of the protocol, then the program version as a string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hello {
     pub protocol: Protocol,

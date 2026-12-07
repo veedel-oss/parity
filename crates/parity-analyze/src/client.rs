@@ -67,7 +67,11 @@ pub trait Client: Transport {
         let status = match self.chunks(u64::MAX)? {
             Ok(d) => d,
             Err((ErrorKind::NotFound, _)) => return Ok(None),
-            Err((_, m)) => bail!("cannot read the dpkg database on {}: {m}", self.hostname()),
+            Err((_, m)) => bail!(
+                "cannot read the dpkg database on {}: {}",
+                self.hostname(),
+                files::show(m.as_bytes())
+            ),
         };
 
         let mut names = Vec::new();
@@ -90,7 +94,11 @@ pub trait Client: Transport {
                     .then(|| e.path.clone())
             })),
             WalkItem::Error { path, message } => {
-                error.get_or_insert(format!("{}: {message}", files::show(&path)));
+                error.get_or_insert(format!(
+                    "{}: {}",
+                    files::show(&path),
+                    files::show(message.as_bytes())
+                ));
             }
         })?;
         if let Some(e) = error {
@@ -110,9 +118,10 @@ pub trait Client: Transport {
                 // dpkg folded it into the status database meanwhile.
                 Err((ErrorKind::NotFound, _)) => {}
                 Err((_, m)) => bail!(
-                    "cannot read the dpkg journal entry {} on {}: {m}",
+                    "cannot read the dpkg journal entry {} on {}: {}",
                     files::show(&path),
-                    self.hostname()
+                    self.hostname(),
+                    files::show(m.as_bytes())
                 ),
             }
         }
@@ -134,7 +143,11 @@ pub trait Client: Transport {
                 Response::WalkError { path, message } => sink(WalkItem::Error { path, message }),
                 Response::WalkEnd => return Ok(()),
                 Response::Error { message, .. } => {
-                    bail!("{} refused the request: {message}", self.hostname())
+                    bail!(
+                        "{} refused the request: {}",
+                        self.hostname(),
+                        files::show(message.as_bytes())
+                    )
                 }
                 other => bail!("unexpected answer from {}: {other:?}", self.hostname()),
             }
@@ -301,6 +314,50 @@ mod tests {
         let mut c = FakeConnection::new("a", |_| vec![not_found()]);
         let e = c.walk(WalkRequest::default(), |_| {}).unwrap_err();
         assert_eq!(e.0, "a refused the request: gone");
+    }
+
+    #[test]
+    fn errors_quote_the_collectors_message() {
+        let forged = || Response::Error {
+            kind: ErrorKind::Io,
+            message: "x\nparity: \x1b[31mfake".into(),
+        };
+        let quoted = r#""x\nparity: \033[31mfake""#;
+        let mut c = FakeConnection::new("a", move |_| vec![forged()]);
+        let e = c.walk(WalkRequest::default(), |_| {}).unwrap_err();
+        assert_eq!(e.0, format!("a refused the request: {quoted}"));
+        let e = c.dpkg_packages().unwrap_err();
+        assert_eq!(e.0, format!("cannot read the dpkg database on a: {quoted}"));
+
+        let entry_path = [packages::UPDATES_DIR, b"/0001"].concat();
+        let journal = move |walk_error: bool| {
+            let entry_path = entry_path.clone();
+            FakeConnection::new("a", move |r| match r {
+                Request::DpkgStatus => vec![Response::ChunkEnd],
+                Request::Walk(_) if walk_error => vec![
+                    Response::WalkError {
+                        path: packages::UPDATES_DIR.to_vec(),
+                        message: "x\nparity: \x1b[31mfake".into(),
+                    },
+                    Response::WalkEnd,
+                ],
+                Request::Walk(_) => vec![
+                    Response::Entries(vec![entry(&entry_path, FileKind::Regular)]),
+                    Response::WalkEnd,
+                ],
+                _ => vec![forged()],
+            })
+        };
+        let e = journal(true).dpkg_packages().unwrap_err();
+        assert_eq!(
+            e.0,
+            format!("cannot read the dpkg journal on a: /var/lib/dpkg/updates: {quoted}")
+        );
+        let e = journal(false).dpkg_packages().unwrap_err();
+        assert_eq!(
+            e.0,
+            format!("cannot read the dpkg journal entry /var/lib/dpkg/updates/0001 on a: {quoted}")
+        );
     }
 
     #[test]

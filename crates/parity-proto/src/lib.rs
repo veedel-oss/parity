@@ -12,8 +12,7 @@ pub use message::*;
 // The protocol this build speaks: docs/protocol.md, Session.
 pub const PROTOCOL: Protocol = Protocol { major: 1, minor: 0 };
 
-// A protocol version. The major rises with every incompatible change of a
-// message, the minor with every addition.
+// A protocol version. The major rises with every incompatible change of a message, the minor with every addition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Protocol {
     pub major: u32,
@@ -21,8 +20,7 @@ pub struct Protocol {
 }
 
 impl Protocol {
-    // Whether a collector of this protocol serves a CLI that needs `needed`:
-    // the same major, and at least its minor.
+    // Whether a collector of this protocol serves a CLI that needs `needed`: the same major, and at least its minor.
     pub fn serves(self, needed: Protocol) -> bool {
         self.major == needed.major && self.minor >= needed.minor
     }
