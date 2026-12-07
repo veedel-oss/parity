@@ -82,8 +82,7 @@ struct PathInfo {
     acl: std::io::Result<Vec<u8>>,
 }
 
-// The CLI runs this very binary as root next. Refuse if a third user could
-// replace it.
+// The CLI runs this very binary as root next: refuse if check_chain refuses it or a directory above it.
 // Not unit tested: reads the real path of the binary; check_chain has the rules and is tested.
 #[cfg_attr(test, mutants::skip)]
 fn check_safe_path(exe: &std::path::Path) -> Result<(), String> {
@@ -103,8 +102,7 @@ fn check_safe_path(exe: &std::path::Path) -> Result<(), String> {
             acl,
         });
     }
-    // SAFETY: getuid has no preconditions.
-    check_chain(exe, &chain, unsafe { libc::getuid() })
+    check_chain(exe, &chain)
 }
 
 // Whether an access ACL, as lgetxattr returned it, lets a named user or group write, whatever its mask says.
@@ -130,13 +128,13 @@ fn acl_lets_others_write(acl: &std::io::Result<Vec<u8>>) -> Result<bool, String>
 }
 
 // The rules: docs/collect-mode.md, The binary run as root.
-fn check_chain(exe: &std::path::Path, chain: &[PathInfo], uid: u32) -> Result<(), String> {
+fn check_chain(exe: &std::path::Path, chain: &[PathInfo]) -> Result<(), String> {
     for p in chain {
         let writable = p.mode & 0o002 != 0;
         let sticky_dir = p.is_dir && p.mode & 0o1000 != 0;
         // The reason names no UID (see require_root); `ls -l` shows the owner.
-        let reason = if p.uid != 0 && p.uid != uid {
-            "it belongs to neither root nor you".to_string()
+        let reason = if p.uid != 0 {
+            "it does not belong to root".to_string()
         } else if writable && !sticky_dir {
             format!("it is writable by others (mode {:04o})", p.mode)
         } else if !p.is_dir && p.mode & 0o020 != 0 {
@@ -241,7 +239,6 @@ mod tests {
         check_chain(
             Path::new("/usr/local/bin/parity-collect"),
             &chain(file, dir),
-            USER,
         )
     }
 
@@ -261,16 +258,23 @@ mod tests {
     #[test]
     fn owners() {
         assert!(check((0, 0o755), (0, 0o755)).is_ok());
-        assert!(check((USER, 0o755), (USER, 0o755)).is_ok());
-        let e = check((1001, 0o755), (0, 0o755)).unwrap_err();
+        // Not even the SSH user's: the owner of the binary can change it, and the owner of a directory above it can put another binary in its place.
+        let e = check((USER, 0o755), (0, 0o755)).unwrap_err();
         assert!(
             e.contains(
-                "/usr/local/bin/parity-collect can be changed by other users: it belongs to neither root nor you"
+                "/usr/local/bin/parity-collect can be changed by other users: it does not belong to root"
             ),
             "{e}"
         );
+        assert!(!e.contains("1000"), "names no UID: {e}");
+        let e = check((0, 0o755), (USER, 0o755)).unwrap_err();
+        assert!(
+            e.ends_with("/usr/local/bin can be changed by other users: it does not belong to root"),
+            "{e}"
+        );
+        let e = check((1001, 0o755), (0, 0o755)).unwrap_err();
+        assert!(e.ends_with("it does not belong to root"), "{e}");
         assert!(!e.contains("1001"), "names no UID: {e}");
-        assert!(check((0, 0o755), (1001, 0o755)).is_err());
     }
 
     #[test]
@@ -303,7 +307,7 @@ mod tests {
     fn whole_chain_is_checked() {
         let mut c = chain((0, 0o755), (0, 0o755));
         c[4].mode = 0o777;
-        let e = check_chain(Path::new("/usr/local/bin/parity-collect"), &c, USER).unwrap_err();
+        let e = check_chain(Path::new("/usr/local/bin/parity-collect"), &c).unwrap_err();
         assert!(e.contains(": / can be changed"), "{e}");
     }
 
@@ -358,7 +362,7 @@ mod tests {
         // A named group with write access to the directory, while group write on it passes.
         let mut c = chain((0, 0o755), (0, 0o2775));
         c[1].acl = Ok(acl(&[(0x08, 7)]));
-        let e = check_chain(path, &c, USER).unwrap_err();
+        let e = check_chain(path, &c).unwrap_err();
         assert!(
             e.ends_with(
                 "/usr/local/bin can be changed by other users: its ACL gives a named user or group write access"
@@ -369,13 +373,13 @@ mod tests {
         // A named user who may only read passes.
         c[1].acl = Ok(acl(&[]));
         c[0].acl = Ok(acl(&[(0x02, 4)]));
-        assert!(check_chain(path, &c, USER).is_ok());
+        assert!(check_chain(path, &c).is_ok());
         // An ACL that cannot be read refuses.
         c[3].acl = Err(io::Error::from_raw_os_error(libc::EACCES));
-        let e = check_chain(path, &c, USER).unwrap_err();
+        let e = check_chain(path, &c).unwrap_err();
         assert!(e.starts_with("cannot check the ACL of /usr: "), "{e}");
         c[3].acl = Ok(vec![2, 0, 0, 0, 1]);
-        let e = check_chain(path, &c, USER).unwrap_err();
+        let e = check_chain(path, &c).unwrap_err();
         assert_eq!(e, "cannot check the ACL of /usr: unknown format");
     }
 }

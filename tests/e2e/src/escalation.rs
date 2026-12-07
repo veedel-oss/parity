@@ -179,7 +179,7 @@ fn binary_owned_by_another_user(vms: &Vms) -> Result<(), Failed> {
         "rm -rf /opt/open",
     )?;
     vms.parity("ping --parity-collect-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
-[vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open/parity-collect can be changed by other users: it belongs to neither root nor you
+[vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open/parity-collect can be changed by other users: it does not belong to root
 parity: parity-collect on vm1 ended with exit status 3; see the messages above
 
 "#]])?;

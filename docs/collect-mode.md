@@ -42,7 +42,7 @@ The built-in list of sensitive paths is in `crates/parity-collect/src/sensitive.
 
 Collect mode makes these system calls itself, all present in Linux 3.2:
 
-`openat`, `open`, `newfstatat`, `fstat`, `fstatfs`, `readlinkat`, `lgetxattr`, `getdents64`, `poll`, `fcntl`, `ioctl` (from `isatty`), `getrlimit`/`setrlimit`, `getuid`/`geteuid`, `setresgid`/`setresuid`, `rt_sigaction` (from `signal`), `fork`, `setsid`, `dup2`, `close`, `exit_group` (from `_exit`).
+`openat`, `open`, `newfstatat`, `fstat`, `fstatfs`, `readlinkat`, `lgetxattr`, `getdents64`, `poll`, `fcntl`, `ioctl` (from `isatty`), `getrlimit`/`setrlimit`, `geteuid`, `setresgid`/`setresuid`, `rt_sigaction` (from `signal`), `fork`, `setsid`, `dup2`, `close`, `exit_group` (from `_exit`).
 
 ## Minimum kernel
 
@@ -66,7 +66,7 @@ If switching back to root fails, collect mode exits. Otherwise it ignores SIGHUP
 
 ## The binary run as root
 
-The holder refuses to start if the binary that is about to run as root or a directory above it belongs to neither root nor the SSH user, or is writable by others, except a directory with the sticky bit (`crates/parity-collect/src/hold.rs`).
+The holder refuses to start if the binary that is about to run as root or a directory above it does not belong to root, or is writable by others, except a directory with the sticky bit (`crates/parity-collect/src/hold.rs`). Not even the SSH user may own one: the owner of the binary can change it, and the owner of a directory above it can put another binary in its place.
 
 The binary must not be writable by its group either. Directories may be: Debian ships `/usr/local/bin` as `root:staff` 2775, and sudo's `secure_path` trusts it the same way.
 
