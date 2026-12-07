@@ -57,7 +57,7 @@ Install `parity` on your workstation and `parity-collect` on every machine you w
   sudo install -o root -g root -m 0755 parity-collect-<version>-x86_64-unknown-linux-musl /usr/local/bin/parity-collect
   ```
 
-Use the latest release of each, and the same version of `parity-collect` on the machines you compare, so that its own files compare as identical. `parity` checks the collector on each machine before it asks for a password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root from a binary that users other than root and the SSH user could change, so keep it in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
+Use the latest release of each, and the same version of `parity-collect` on the machines you compare, so that its own files compare as identical. `parity` checks the collector on each machine before it asks for that machine's password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root if its binary or a directory above it belongs to neither root nor the SSH user, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them ([details](docs/collect-mode.md#the-binary-run-as-root)). So install it as above, owned by root with mode 0755, in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
 
 ## Usage
 

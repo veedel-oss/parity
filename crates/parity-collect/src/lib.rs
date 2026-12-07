@@ -23,8 +23,6 @@ pub mod session;
 mod sys;
 mod walk;
 
-pub use attach::valid_nonce;
-
 // Takes the effective UID, so tests can check both outcomes. Messages name
 // no UID: output gets passed on, and CodeQL counts UIDs as account data.
 pub fn require_root(euid: u32) -> Result<(), String> {
@@ -61,7 +59,7 @@ fn version_line() -> String {
     format!("parity-collect {}\n", env!("CARGO_PKG_VERSION"))
 }
 
-// Not unit tested: the exit code of a real process, e2e tests.
+// Not unit tested: the exit code of a real process, e2e tests; commands::collector_unknown_argument checks exit 2.
 #[cfg_attr(test, mutants::skip)]
 pub fn main(args: &[OsString]) -> u8 {
     let result = match command(args) {

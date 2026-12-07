@@ -8,8 +8,8 @@ First release.
 
 - Collect mode of Parity: the parity CLI starts it over SSH on a target, with sudo, su or as root, for one run. It reads the CLI's requests from stdin, answers on stdout and exits when the run is over. The password goes to sudo or su directly, never through Parity.
 - Sends the raw data the CLI compares: the dpkg database with its pending journal entries, and the metadata and XXH3-128 content hash of every file, and the content of files whose hashes differ.
-- Read-only: no files written, access times unchanged, symlinks never followed, pseudo file systems never read.
+- Read-only: Parity writes no files on the target; ssh, sudo and su leave their usual records there, such as login records, sudo's timestamp and their logs. Access times stay unchanged, symlinks are never followed and pseudo file systems never read.
 - Sensitive paths such as `/etc/shadow` and SSH host keys are sent with type, mode, owner and group only; their content and hash are never sent.
-- Refuses to run as root from a binary or directory that users other than root and the SSH user could change.
+- Refuses to run as root if its binary or a directory above it belongs to neither root nor the SSH user, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them.
 - A static binary for x86_64 Linux, built against musl. Supported and tested on Debian 10, 11, 12 and 13 (Linux 4.19 to 6.12).
 - A Debian package installs it as `/usr/bin/parity-collect`.

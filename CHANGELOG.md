@@ -9,12 +9,12 @@ First release.
 - `parity compare <a> <b>` compares two Linux machines over SSH: the installed Debian packages and the whole file system, with unified diffs of changed text files. `--check` limits it to one of them, `--exclude` leaves out paths, and a list of default excludes leaves out `/proc`, caches, logs and the like.
 - Reports list each difference with its full path and the changes below it, or come as JSON with `--format json`. Exit codes: 0 identical, 1 different, 2 error.
 - Packages are read from the dpkg database including pending journal entries (`/var/lib/dpkg/updates`), as `dpkg-query` sees them; version, architecture and the full status (for example a package on hold) are compared.
-- Before asking for a password, the CLI checks that `parity-collect` on a target speaks a protocol it can use, and says what to install or upgrade otherwise.
+- Before asking for a target's password, the CLI checks that `parity-collect` on that target speaks a protocol it can use, and says what to install or upgrade otherwise.
 - `parity packages <target>` lists installed Debian packages with their status as `dpkg -l` abbreviates it, `parity ping <target>` checks that collect mode starts.
 - Colours on a terminal, as in `git diff`, for the report, the package list and error messages. `--color always|never` overrides the detection, and `NO_COLOR` turns them off.
 - `parity completion bash|fish|zsh` prints the shell completion script, for example for `source <(parity completion bash)` in `~/.bashrc`.
 - Privilege escalation on the targets with sudo (default), su or none (`--become`). The password is typed on your terminal and goes to sudo or su directly; Parity never sees it.
-- Read-only on the targets: no files written, access times unchanged, symlinks never followed, pseudo file systems never read.
+- Read-only on the targets: Parity writes no files there; ssh, sudo and su leave their usual records, such as login records, sudo's timestamp and their logs. Access times stay unchanged, symlinks are never followed and pseudo file systems never read.
 - Sensitive paths such as `/etc/shadow` and SSH host keys are compared by type, mode, owner and group only; their content is never sent. Add paths with `--sensitive`.
 - `--exclude` and `--sensitive` take path patterns: `*` matches within one name, as in `/var/lib/*/tmp`, and a pattern covers everything below the paths it matches.
 - Two static binaries for x86_64 Linux, built against musl: `parity`, the CLI, and `parity-collect`, the collector it starts on the targets. Supported and tested targets: Debian 10, 11, 12 and 13 (Linux 4.19 to 6.12).

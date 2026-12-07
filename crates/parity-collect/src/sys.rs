@@ -111,6 +111,29 @@ pub(crate) fn readlinkat(dir: RawFd, name: &CStr) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+// XATTR_SIZE_MAX of linux/limits.h, the largest value of an extended attribute; libc lacks it.
+const XATTR_SIZE_MAX: usize = 65536;
+
+// The value of the extended attribute `name` of `path`, without following a symlink at its end.
+// Not unit tested: the result depends on the file system of the path; hold::check_chain has the rules and is tested.
+#[cfg_attr(test, mutants::skip)]
+pub(crate) fn lgetxattr(path: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; XATTR_SIZE_MAX];
+    // SAFETY: path and name are valid C strings; buf is writable for buf.len() bytes.
+    let n = retry(|| unsafe {
+        libc::lgetxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    })?
+    // retry returns no negative result.
+    .cast_unsigned();
+    buf.truncate(n);
+    Ok(buf)
+}
+
 // Names in a directory, without `.` and `..`, sorted bytewise.
 pub(crate) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
     // SAFETY: dup of a valid fd; fdopendir takes ownership of the duplicate.

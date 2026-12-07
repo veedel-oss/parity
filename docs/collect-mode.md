@@ -42,7 +42,7 @@ The built-in list of sensitive paths is in `crates/parity-collect/src/sensitive.
 
 Collect mode makes these system calls itself, all present in Linux 3.2:
 
-`openat`, `open`, `newfstatat`, `fstat`, `fstatfs`, `readlinkat`, `getdents64`, `poll`, `fcntl`, `ioctl` (from `isatty`), `getrlimit`/`setrlimit`, `getuid`/`geteuid`, `setresgid`/`setresuid`, `rt_sigaction` (from `signal`), `fork`, `setsid`, `dup2`, `close`, `exit_group` (from `_exit`).
+`openat`, `open`, `newfstatat`, `fstat`, `fstatfs`, `readlinkat`, `lgetxattr`, `getdents64`, `poll`, `fcntl`, `ioctl` (from `isatty`), `getrlimit`/`setrlimit`, `getuid`/`geteuid`, `setresgid`/`setresuid`, `rt_sigaction` (from `signal`), `fork`, `setsid`, `dup2`, `close`, `exit_group` (from `_exit`).
 
 ## Minimum kernel
 
@@ -66,7 +66,11 @@ If switching back to root fails, collect mode exits. Otherwise it ignores SIGHUP
 
 ## The binary run as root
 
-The holder refuses to start if a third user could replace the binary that is about to run as root (`crates/parity-collect/src/hold.rs`). The binary and every directory above it must belong to root or the SSH user, and must not be writable by others, except directories with the sticky bit. Group write is accepted: Debian ships `/usr/local/bin` as `root:staff` 2775, and sudo's `secure_path` trusts it the same way.
+The holder refuses to start if the binary that is about to run as root or a directory above it belongs to neither root nor the SSH user, or is writable by others, except a directory with the sticky bit (`crates/parity-collect/src/hold.rs`).
+
+The binary must not be writable by its group either. Directories may be: Debian ships `/usr/local/bin` as `root:staff` 2775, and sudo's `secure_path` trusts it the same way.
+
+The holder also reads the POSIX access ACL of each (`system.posix_acl_access`) and refuses if it has an entry for a named user or group with write permission, whatever the ACL's mask allows. No ACL, or a file system without POSIX ACLs, adds nothing; an ACL that cannot be read or parsed refuses. Write access granted in other ways, such as by an NFSv4 ACL, is not seen.
 
 ## End of a session
 
