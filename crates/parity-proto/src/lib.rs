@@ -4,9 +4,11 @@
 
 pub mod codec;
 mod frame;
+mod hold;
 mod message;
 
 pub use frame::{read_frame, write_frame};
+pub use hold::{HOLD_PREFIX, HoldLine, Holder, format_hold_line, parse_hold_line};
 pub use message::*;
 
 // The protocol this build speaks: docs/protocol.md, Session.

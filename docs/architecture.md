@@ -43,7 +43,7 @@ The binaries are built from separate crates:
 | `parity` | the binary `parity`, which hands its arguments to `parity-analyze` | on the workstation |
 | `parity-collect` | collect mode and the binary `parity-collect`: reads requests from stdin, answers on stdout, logs to stderr and exits; read-only, no network, no SSH, no analysis | on a target, as root |
 | `parity-analyze` | the CLI: starts SSH, handles escalation, speaks the protocol, compares and reports | on the workstation |
-| `parity-proto` | the protocol of both sides: messages, version, framing, errors | on both sides |
+| `parity-proto` | the protocol of both sides: messages, version, framing, errors, the holder's line | on both sides |
 
 `parity-collect` and `parity-analyze` never depend on each other; both depend only on `parity-proto` for what they share. `parity` does not depend on `parity-collect`, so neither binary contains the other's code; CI checks both. `parity-collect` keeps its dependency list short, because it runs as root: every dependency there needs a reason.
 

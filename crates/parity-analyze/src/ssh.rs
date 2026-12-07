@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use parity_proto::{
-    Hello, MAX_FRAME, PROTOCOL, Protocol, Request, Response, read_frame, write_frame,
+    HOLD_PREFIX, Hello, Holder, MAX_FRAME, PROTOCOL, Protocol, Request, Response, parse_hold_line,
+    read_frame, write_frame,
 };
 use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
@@ -230,55 +231,6 @@ pub struct Connection {
     opts: SshOptions,
 }
 
-// The holder's first line: docs/collect-mode.md, Attaching. Its fields up to the version never change, so a collector of any protocol is recognised.
-#[derive(Debug, PartialEq, Eq)]
-pub struct HoldLine {
-    pub protocol: Protocol,
-    pub version: String,
-    // None if the fields after the version do not parse.
-    pub holder: Option<Holder>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Holder {
-    pub pid: u32,
-    // Absolute path of the holder's binary, which the escalated command runs.
-    pub exe: String,
-}
-
-pub fn parse_hold_line(line: &str) -> Option<HoldLine> {
-    let mut it = line.trim_end().split(' ');
-    if it.next()? != "PARITY-HOLD" {
-        return None;
-    }
-    let protocol = Protocol {
-        major: it.next()?.parse().ok()?,
-        minor: it.next()?.parse().ok()?,
-    };
-    let version = it.next()?.to_string();
-    let holder = (|| {
-        let pid = it.next()?.parse().ok()?;
-        let hex = it.next()?;
-        if it.next().is_some() || hex.len() % 2 != 0 {
-            return None;
-        }
-        let bytes: Option<Vec<u8>> = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-            .collect();
-        let exe = String::from_utf8(bytes?).ok()?;
-        if !exe.starts_with('/') || exe.chars().any(char::is_control) {
-            return None;
-        }
-        Some(Holder { pid, exe })
-    })();
-    Some(HoldLine {
-        protocol,
-        version,
-        holder,
-    })
-}
-
 // A line of the protocol session before the holder's: the holder, or None for a line that is not the holder's, which is shown and skipped (for
 // example from shell startup files).
 pub fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
@@ -289,7 +241,7 @@ pub fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
         ))
     };
     let Some(hold) = parse_hold_line(line) else {
-        if line.starts_with("PARITY-HOLD") {
+        if line.starts_with(HOLD_PREFIX) {
             return Err(unrecognised());
         }
         return Ok(None);
@@ -689,47 +641,6 @@ mod tests {
             escalation_command(Become::Su, "/opt/my parity", 42, &nonce),
             format!(r"su -c ''\''/opt/my parity'\'' attach 42 {nonce}' root")
         );
-    }
-
-    #[test]
-    fn hold_lines() {
-        let l = "PARITY-HOLD 1 2 0.1.0 1234 2f7573722f62696e2f706172697479\n";
-        assert_eq!(
-            parse_hold_line(l),
-            Some(HoldLine {
-                protocol: Protocol { major: 1, minor: 2 },
-                version: "0.1.0".into(),
-                holder: Some(Holder {
-                    pid: 1234,
-                    exe: "/usr/bin/parity".into()
-                }),
-            })
-        );
-        for l in [
-            "PARITY-HOLD 1 2 0.1.0",
-            "PARITY-HOLD 1 2 0.1.0 x 2f",
-            "PARITY-HOLD 1 2 0.1.0 1 2",
-            "PARITY-HOLD 1 2 0.1.0 1 zz",
-            "PARITY-HOLD 1 2 0.1.0 1 ff",
-            "PARITY-HOLD 1 2 0.1.0 1 2f x",
-            // sh, and /x with ESC
-            "PARITY-HOLD 1 2 0.1.0 1 7368",
-            "PARITY-HOLD 1 2 0.1.0 1 2f781b",
-        ] {
-            let h = parse_hold_line(l).unwrap();
-            assert_eq!(h.protocol, Protocol { major: 1, minor: 2 }, "{l}");
-            assert_eq!(h.holder, None, "{l}");
-        }
-        for l in [
-            "hello",
-            "PARITY-HOLD",
-            "PARITY-HOLD 1 2",
-            "PARITY-HOLD x 2 0.1.0 1 2f",
-            "PARITY-HOLD 1 x 0.1.0 1 2f",
-            "PARITY-HOLDER 1 2 0.1.0 1 2f",
-        ] {
-            assert_eq!(parse_hold_line(l), None, "{l}");
-        }
     }
 
     #[test]

@@ -2,15 +2,12 @@
 //! `docs/architecture.md`, Connection model.
 
 use std::ffi::{CStr, OsString};
-use std::fmt::Write as _;
 use std::io::Write;
 
-use parity_proto::PROTOCOL;
+use parity_proto::{PROTOCOL, format_hold_line};
 
 use crate::attach::valid_nonce;
 use crate::sys;
-
-pub(crate) const PREFIX: &str = "PARITY-HOLD";
 
 // The access ACL as Linux stores it: linux/posix_acl_xattr.h and linux/posix_acl.h, which libc lacks.
 const ACL_XATTR: &CStr = c"system.posix_acl_access";
@@ -60,16 +57,7 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
 
 // The line the CLI reads first: docs/collect-mode.md, Attaching.
 fn hold_line(pid: u32, exe: &[u8]) -> String {
-    let hex: String = exe.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    });
-    format!(
-        "{PREFIX} {} {} {} {pid} {hex}\n",
-        PROTOCOL.major,
-        PROTOCOL.minor,
-        env!("CARGO_PKG_VERSION"),
-    )
+    format_hold_line(PROTOCOL, env!("CARGO_PKG_VERSION"), pid, exe)
 }
 
 // Owner, mode and access ACL of one path on the way from the binary up to `/`.
