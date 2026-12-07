@@ -85,7 +85,7 @@ Dockerfiles must pass `hadolint` with the strict settings of `.hadolint.yaml`, w
 
 ## Debian packages
 
-The release builds the Debian packages `parity` and `parity-collect` with `packaging/deb/build.sh` (`.github/workflows/release.yml`), from the binaries that CI and the e2e tests test; nothing else builds them. The script packages a static binary as it is, with its changelog, control file and copyright file, and needs `dpkg-deb`, which comes with dpkg (on Debian and Ubuntu always installed, elsewhere usually as the package `dpkg`). To build them locally as the release does:
+The release builds the Debian packages `parity` and `parity-collect` with `packaging/deb/build.sh` (`.github/workflows/release.yml`), from the binaries that CI and the e2e tests test; the e2e tests build `parity-collect` with the same script, to install it on the VMs ([tests/e2e/README.md](tests/e2e/README.md#how-they-run)). The script packages a static binary as it is, with its changelog, control file and copyright file, and needs `dpkg-deb`, which comes with dpkg (on Debian and Ubuntu always installed, elsewhere usually as the package `dpkg`). To build them locally as the release does:
 
 ```bash
 cargo build --release --locked --target x86_64-unknown-linux-musl -p parity

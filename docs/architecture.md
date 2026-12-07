@@ -49,7 +49,7 @@ The binaries are built from separate crates:
 
 ## Connection model
 
-The CLI runs the system's `ssh`, so the user's keys, agent, ssh config and jump hosts apply, and SSH provides authentication, encryption and host verification. Collect mode serves one session over the stdin and stdout of ssh and exits when it ends. No port forwarding is needed. It does not work for an SSH user restricted to fixed commands (ForceCommand).
+The CLI runs the system's `ssh`, so the user's keys, agent, ssh config and jump hosts apply, and SSH provides authentication, encryption and host verification. Collect mode serves one session over the stdin and stdout of ssh and exits when it ends. No port forwarding is needed.
 
 ### Escalation
 
@@ -62,6 +62,12 @@ The CLI runs the system's `ssh`, so the user's keys, agent, ssh config and jump 
 | `none` | an SSH user who is root |
 
 The password never passes through Parity. There is no password option, and the prompt of sudo or su appears on the user's terminal, where the user types the password. With two targets the prompts come one after the other, then both are collected in parallel.
+
+A key with a forced command can limit a root login to collect mode. With `--become none` the CLI runs `parity-collect` without arguments over `ssh -T`, so `restrict,command="/usr/bin/parity-collect"` before the key in root's `authorized_keys` (sshd(8)) can take its place: it runs collect mode whatever command the client sends, so `--parity-collect-path` has no effect. `restrict` is needed, as without it the key could still forward ports and sockets as root; it also forbids a terminal and `~/.ssh/rc`, which this session does not use. Such a key needs `--become none`: with sudo or su the CLI waits for the holder's line, which collect mode never sends, and hangs.
+
+With sudo, a sudoers rule can limit what an SSH user may do as root to collect mode. With sudo or su the CLI runs two commands with a new nonce each time, `parity-collect hold <nonce>` as the SSH user, then `sudo -- <path> attach <pid> <nonce>` or `su -c '<path> attach <pid> <nonce>' root`, so a fixed forced command cannot stand in for them. `<path>` is the absolute path the holder reports (see Version and path), the binary's path with symlinks resolved, `/usr/bin/parity-collect` from the package. A rule with that path, such as `<user> ALL = /usr/bin/parity-collect attach *`, allows the user nothing else as root, unless another rule allows more, such as Debian's for the group `sudo`. The `*` matches any arguments, also across spaces (sudoers(5)); collect mode accepts only a PID and a nonce after `attach` and checks the holder ([collect-mode.md](collect-mode.md#attaching)).
+
+Either way such a login can read as root what collect mode sends: the content of every regular file up to 64 MiB that is neither sensitive nor on a pseudo file system, such as `/etc/sudoers` or `/root/.bash_history`. For it the built-in sensitive list is the only boundary, while for a user who can become root it only keeps secrets out of reports ([decisions.md](decisions.md#reading-the-target)).
 
 ### Two sessions over one connection
 
@@ -94,7 +100,7 @@ The CLI runs `parity-collect` from the SSH user's `PATH`, or the path given with
 
 ### End of a session
 
-When the session ends or the CLI is interrupted, ssh closes the pipes. Collect mode sees the end of its input or a failed write and exits, also in the middle of a walk, and the holder sees the hangup and exits. Nothing stays behind on the target.
+When the session ends or the CLI is interrupted, ssh closes the pipes. Collect mode sees the end of its input or a failed write and exits, also in the middle of a walk, and the holder sees the hangup and exits. No process stays behind, and Parity writes nothing on the target; ssh, sudo and su leave their usual records, such as login records, sudo's timestamp and their logs ([decisions.md](decisions.md#reading-the-target)).
 
 ### Targets and errors
 
@@ -162,7 +168,7 @@ Reports and messages name a target without its user name (see [decisions.md](dec
 
 The report for people explains its markers first, as in `diff`: `-` only on the first target, `+` only on the second, `~` changed. Then each entry follows in the order of the walk, with a blank line between entries: the marker, the full path and its type, and the changes indented below, without columns, so a long path or type never moves other lines. `--format json` is for scripts, with the entries in the same order, in the section `filesystem` (with `filesystem_root`).
 
-Paths from a target, and the names, versions, architectures and status words of its packages, are quoted as git quotes paths, in the report for people, in JSON and in messages. A path stays as it is unless it contains a control character, `"`, `\`, bytes that are not UTF-8, or a mark that changes the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), or a name in it starts or ends with a space. Then it is put in double quotes, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"` and `\\`, and octal `\NNN` for each byte of any other such character. Other UTF-8 is shown as it is, as with git's `core.quotePath=false`. Lines of content diffs and the stderr lines of collect mode are shown as they are, as `diff` shows content.
+Paths from a target, and the names, versions, architectures and status words of its packages, are quoted as git quotes paths, in the report for people, in JSON and in messages. So is other text from `parity-collect`, in the report for people and in messages: its version, in the output of `ping` and in the message about a protocol the CLI cannot use, a holder's line the CLI does not recognise, and the error messages of collect mode, in the CLI's errors and in the report, under Errors and as the reason a content diff is missing. JSON keeps those error messages as they are, as a JSON string escapes line breaks and the other control characters below U+0020. A path stays as it is unless it contains a control character, `"`, `\`, bytes that are not UTF-8, or a mark that changes the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), or a name in it starts or ends with a space. Then it is put in double quotes, with `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"` and `\\`, and octal `\NNN` for each byte of any other such character. Other UTF-8 is shown as it is, as with git's `core.quotePath=false`. Lines of content diffs, the stderr lines of collect mode and the lines of the protocol session before the holder's line, for example from shell startup files, are shown as they are, as `diff` shows content.
 
 ### Colours
 
@@ -196,10 +202,10 @@ There are no man pages: `parity <command> --help` is the reference.
 
 ## Open points
 
-- How `parity-collect` gets onto a target: it is installed beforehand. An option of the CLI that installs it on request is planned ([plan.md](plan.md)).
+- An option of the CLI that installs its own `parity-collect` on a target on request ([plan.md](plan.md#later)).
 - Further architectures (see [decisions.md](decisions.md#where-it-runs)), and how the right binary for a target is chosen once there is more than one.
 - Package state collection beyond Debian.
-- Hashing on large file systems: hashing only where the sizes match, or in a second pass. It needs no protocol change beyond a flag.
+- Hashing on large file systems: hashing only where the sizes match, or in a second pass. A new request for it raises only the minor of the protocol, a new field in `Walk` its major ([protocol.md](protocol.md#session)).
 
 ## Other documents
 
