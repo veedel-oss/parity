@@ -8,8 +8,12 @@ use crate::color::{Colors, Style};
 use crate::files::{Content, FileReport, Presence, show};
 use crate::packages::{Package, PackageDiff};
 
+// Version of both JSON outputs, see docs/decisions.md, Versions and releases.
+pub const JSON_VERSION: u32 = 1;
+
 #[derive(Debug, Serialize)]
 pub struct Report {
+    pub version: u32,
     pub targets: [String; 2],
     // `identical`, `different` or `error` (see the exit codes).
     pub result: &'static str,
@@ -41,6 +45,7 @@ impl Report {
         notes: Vec<String>,
     ) -> Self {
         let mut r = Report {
+            version: JSON_VERSION,
             targets,
             result: "identical",
             packages,
@@ -298,6 +303,22 @@ fn text_files(out: &mut String, colors: Colors, below: &str, f: &FileReport, a: 
     }
 }
 
+// Package list of one target as JSON, named as in reports.
+pub fn packages_json(target: &str, list: &[Package]) -> String {
+    #[derive(Serialize)]
+    struct PackageList<'a> {
+        version: u32,
+        target: &'a str,
+        packages: &'a [Package],
+    }
+    let out = PackageList {
+        version: JSON_VERSION,
+        target,
+        packages: list,
+    };
+    serde_json::to_string_pretty(&out).expect("package list serialises") + "\n"
+}
+
 // Package list of one target, with the status abbreviated as `dpkg -l`
 // shows it.
 pub fn packages_text(list: &[Package], colors: Colors) -> String {
@@ -434,6 +455,12 @@ mod tests {
             Some(fs(files(vec![diff("/etc/a")], vec![]))),
             vec![],
         );
+        assert!(
+            r.json()
+                .starts_with("{\n  \"version\": 1,\n  \"targets\": ["),
+            "{}",
+            r.json()
+        );
         let v: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
         assert_eq!(v["result"], "different");
         let f = &v["filesystem"];
@@ -460,6 +487,31 @@ mod tests {
                 state: w.next().unwrap(),
             },
         }
+    }
+
+    #[test]
+    fn packages_json_is_an_object() {
+        let list = [pkg("bash", "5.2", "install ok installed")];
+        let s = packages_json("host-a", &list);
+        let expected = r#"{
+  "version": 1,
+  "target": "host-a",
+  "packages": [
+    {
+      "name": "bash",
+      "arch": "amd64",
+      "version": "5.2",
+      "status": {
+        "want": "install",
+        "flag": "ok",
+        "state": "installed"
+      }
+    }
+  ]
+}
+"#;
+        assert_eq!(s, expected);
+        assert!(packages_json("host-a", &[]).contains("\"packages\": []"));
     }
 
     #[test]

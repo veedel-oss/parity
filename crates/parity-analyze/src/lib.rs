@@ -307,10 +307,7 @@ fn run(cli: Cli) -> Result<i32> {
                     "{}",
                     report::packages_text(&list, color::of(color, &std::io::stdout()))
                 ),
-                Format::Json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&list).expect("serialises")
-                ),
+                Format::Json => print!("{}", report::packages_json(&hostname, &list)),
             }
             Ok(0)
         }
@@ -576,7 +573,7 @@ mod tests {
         }
         // --become, --parity-collect-path, --ssh-config and --ssh-option on three
         // commands, --format and --color on two and 8 options of compare
-        // only, for each of the three shells.
+        // targets only, for each of the three shells.
         assert_eq!(checked, 3 * (4 * 3 + 2 * 2 + 8));
     }
 

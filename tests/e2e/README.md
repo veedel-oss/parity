@@ -25,6 +25,7 @@ The static binaries are built, and `make copyright` generates the copyright file
 - `parity-collect` run by hand with an argument it does not know, with the exact message and exit code
 - `ping`, `packages` and `compare targets` with sudo, with su and as root
 - the whole package list of `packages`, against `dpkg-query`
+- the JSON of `packages`: an object with `version` and the target
 - escalation and connection errors, and the checks of the installed `parity-collect`, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))
 - colours on a terminal, none with `NO_COLOR`, a dumb `TERM` or `--color never`, and into a pipe with `--color always`
 - a machine compared with itself is identical, and `/proc/kmsg`, bound to another path, is never read

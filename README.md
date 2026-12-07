@@ -96,7 +96,7 @@ parity compare targets --become su host-a host-b
 | `--max-diff-size SIZE` | Larger files get no content diff. Default: `1M` |
 | `--no-diff` | No content diffs |
 | `--with-mtime` | Also report differing modification times |
-| `--format json` | JSON for scripts instead of the report |
+| `--format json` | JSON for scripts instead of the report, an object that starts with `version` |
 | `--color WHEN` | Colours: `auto` (default) colours the report and error messages on a terminal, unless `NO_COLOR` is set; `always` also into a pipe, for example for `less -R`; `never` |
 | `--become METHOD` | How to become root on the targets: `sudo` (default), `su`, or `none` if you log in as root |
 | `--parity-collect-path PATH` | Path of `parity-collect` on the targets. Default: `parity-collect` from the SSH user's `PATH` |

@@ -7,6 +7,7 @@ use crate::{Access, Test};
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("packages", Access::Reads, packages),
+    ("packages_json", Access::Reads, packages_json),
     ("compare_with_itself", Access::Alone, compare_with_itself),
     (
         "collector_unknown_argument",
@@ -21,6 +22,16 @@ fn packages(vms: &Vms) -> Result<(), Failed> {
         .run()?
         .exit(0)?
         .line_matching(r"^ *ii +bash +amd64")?;
+    Ok(())
+}
+
+fn packages_json(vms: &Vms) -> Result<(), Failed> {
+    vms.parity("packages --format json vm1")
+        .password("testerpw")
+        .run()?
+        .exit(0)?
+        .line("  \"version\": 1,")?
+        .line("  \"target\": \"vm1\",")?;
     Ok(())
 }
 
