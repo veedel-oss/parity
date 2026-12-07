@@ -106,6 +106,8 @@ Exit codes of `parity compare targets`, as with `diff`: 0 identical, 1 differenc
 
 `parity ping <target>` checks that `parity-collect` starts on a target and answers. `parity packages <target>` lists the installed packages of one target, and takes `--format` and `--color` too. Both take the `--become`, `--parity-collect-path` and ssh options. `parity <command> --help` shows all options.
 
+The [rules of the command line](docs/architecture.md#command-line) say what stays the same in every command.
+
 `parity completion bash|fish|zsh` prints the completion script for your shell. Load it in your shell's startup file:
 
 ```bash
