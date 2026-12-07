@@ -10,6 +10,7 @@ First release.
 - Reports list each difference with its full path and the changes below it, or come as JSON with `--format json`. Exit codes: 0 identical, 1 different, 2 error.
 - Packages are read from the dpkg database including pending journal entries (`/var/lib/dpkg/updates`), as `dpkg-query` sees them; version, architecture and the full status (for example a package on hold) are compared.
 - Before asking for a target's password, the CLI checks that `parity-collect` on that target speaks a protocol it can use, and says what to install or upgrade otherwise.
+- Before it starts `parity-collect` on a target, the CLI checks in the target's shell that only root can change the binary and the directories above it, and refuses any ACL there.
 - `parity packages <target>` lists installed Debian packages with their status as `dpkg -l` abbreviates it, `parity ping <target>` checks that collect mode starts.
 - Colours on a terminal, as in `git diff`, for the report, the package list and error messages. `--color always|never` overrides the detection, and `NO_COLOR` turns them off.
 - `parity completion bash|fish|zsh` prints the shell completion script, for example for `source <(parity completion bash)` in `~/.bashrc`.

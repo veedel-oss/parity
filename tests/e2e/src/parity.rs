@@ -25,7 +25,7 @@ static PROMPT_BYTES: LazyLock<regex::bytes::Regex> =
 /// differ between OSes.
 static OWN_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"^(parity: |\[[^]]+\] parity-collect( [a-z]+)?: |[^ ]+: collect mode running)",
+        r"^(parity: |\[[^]]+\] parity(-collect)?( [a-z]+)?: |[^ ]+: collect mode running)",
     )
     .expect("valid")
 });

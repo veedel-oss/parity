@@ -101,6 +101,32 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+// The CLI's own check of parity-collect in the target's shell, before the binary runs: docs/collect-mode.md, The binary run as root.
+const CHECK_BINARY: &str = include_str!("check_binary.sh");
+
+// Checks parity-collect at PATH on the target, then runs it there with ARGS.
+pub fn run_command(path: &str, args: &[&str]) -> String {
+    let mut c = format!(
+        "sh -c {} parity run {}",
+        sh_quote(CHECK_BINARY),
+        sh_quote(path)
+    );
+    for a in args {
+        c.push(' ');
+        c.push_str(&sh_quote(a));
+    }
+    c
+}
+
+// Only checks the binary at EXE, the one the holder reports, before the escalation session runs it as root.
+pub fn check_command(exe: &str) -> String {
+    format!(
+        "sh -c {} parity check {}",
+        sh_quote(CHECK_BINARY),
+        sh_quote(exe)
+    )
+}
+
 // Builds the ssh command line. Options always come before `--`, the target
 // right after it, so the target can never be read as an option.
 pub fn ssh_args(opts: &SshOptions, extra: &[&OsStr], target: &str, remote: &str) -> Vec<OsString> {
@@ -335,7 +361,7 @@ impl Connection {
     }
 
     fn open_direct(target: &str, hostname: &str, opts: &SshOptions) -> Result<Connection> {
-        let remote = sh_quote(&opts.parity_collect_path);
+        let remote = run_command(&opts.parity_collect_path, &[]);
         let args = ssh_args(opts, &[OsStr::new("-T")], target, &remote);
         let child = Self::spawn(hostname, opts, args)?;
         let mut c = Self::from_child(hostname, opts, child, None);
@@ -353,7 +379,7 @@ impl Connection {
     ) -> Result<Connection> {
         let control = ControlPath::new()?;
         let nonce = random_token(32)?;
-        let remote = format!("{} hold {nonce}", sh_quote(&opts.parity_collect_path));
+        let remote = run_command(&opts.parity_collect_path, &["hold", &nonce]);
         let ctl = control.path.clone().into_os_string();
         let extra: [&OsStr; 6] = [
             OsStr::new("-T"),
@@ -373,6 +399,11 @@ impl Connection {
             }
         };
 
+        if let Err(e) = Self::check_holder_binary(target, hostname, opts, &ctl, &holder.exe) {
+            c.kill();
+            return Err(e);
+        }
+
         let cmd = escalation_command(b, &holder.exe, holder.pid, &nonce);
         let extra: [&OsStr; 3] = [OsStr::new("-tt"), OsStr::new("-S"), &ctl];
         let status = Command::new(&opts.ssh_program)
@@ -388,6 +419,36 @@ impl Connection {
         }
         c.handshake()?;
         Ok(c)
+    }
+
+    // Runs check_command on the binary the holder reported, over the master connection of CTL, before it runs as root. A holder that
+    // someone has replaced could report a binary its own check would refuse.
+    // Not unit tested: talks to a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    fn check_holder_binary(
+        target: &str,
+        hostname: &str,
+        opts: &SshOptions,
+        ctl: &OsStr,
+        exe: &str,
+    ) -> Result<()> {
+        let extra: [&OsStr; 3] = [OsStr::new("-T"), OsStr::new("-S"), ctl];
+        let mut child = Command::new(&opts.ssh_program)
+            .args(ssh_args(opts, &extra, target, &check_command(exe)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
+        let mut stderr = StderrForward::start(hostname, child.stderr.take().expect("piped"));
+        let status = child
+            .wait()
+            .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
+        let lines = stderr.finish();
+        if status.success() {
+            return Ok(());
+        }
+        Err(classify_exit(hostname, opts, Some(status), &lines))
     }
 
     // Reads lines until the holder's line. Other lines (for example from
@@ -531,16 +592,20 @@ pub fn escalation_failure(b: Become, hostname: &str, code: Option<i32>) -> Error
         Some(255) => Error(format!(
             "ssh to {hostname} failed during privilege escalation ({status}); see ssh's message above"
         )),
-        // parity-collect refused the binary run as root: docs/collect-mode.md, The binary run as root.
-        Some(3) => Error(format!(
-            "parity-collect on {hostname} ended with {status}; see the messages above"
-        )),
+        Some(3) => unsafe_binary(hostname),
         _ => Error(format!(
             "privilege escalation with {} on {hostname} failed ({status}): wrong password, not allowed, or {} not available; see the message above",
             b.name(),
             b.name()
         )),
     }
+}
+
+// Exit code 3: the CLI's check or parity-collect refused the binary run as root, docs/collect-mode.md, The binary run as root.
+fn unsafe_binary(hostname: &str) -> Error {
+    Error(format!(
+        "parity-collect on {hostname} is not safe to run as root; see the messages above"
+    ))
 }
 
 // The error, with a hint, for an ssh session that ended too early.
@@ -559,6 +624,7 @@ pub fn classify_exit(
             "parity-collect not found or not executable on {hostname} as '{}'; install the parity-collect package there, or point to it with --parity-collect-path",
             opts.parity_collect_path
         )),
+        Some(3) => unsafe_binary(hostname),
         Some(1) if text.contains("must run as root") => Error(format!(
             "collect mode on {hostname} is not running as root; use --become sudo or --become su, or log in as root"
         )),
@@ -780,6 +846,24 @@ mod tests {
     }
 
     #[test]
+    fn commands_check_the_binary_first() {
+        let check = sh_quote(CHECK_BINARY);
+        assert!(check.starts_with("'# shellcheck shell=sh"), "{check}");
+        assert_eq!(
+            run_command("parity-collect", &[]),
+            format!("sh -c {check} parity run parity-collect")
+        );
+        assert_eq!(
+            run_command("/opt/my parity", &["hold", "abc"]),
+            format!("sh -c {check} parity run '/opt/my parity' hold abc")
+        );
+        assert_eq!(
+            check_command("/usr/bin/parity-collect"),
+            format!("sh -c {check} parity check /usr/bin/parity-collect")
+        );
+    }
+
+    #[test]
     fn escalation_failures() {
         assert_eq!(
             escalation_failure(Become::Sudo, "h", Some(1)).to_string(),
@@ -791,7 +875,7 @@ mod tests {
         );
         assert_eq!(
             escalation_failure(Become::Sudo, "h", Some(3)).to_string(),
-            "parity-collect on h ended with exit status 3; see the messages above"
+            "parity-collect on h is not safe to run as root; see the messages above"
         );
         assert_eq!(
             escalation_failure(Become::Sudo, "h", Some(255)).to_string(),
@@ -815,6 +899,10 @@ mod tests {
         );
         let root = vec!["parity-collect: must run as root".to_string()];
         assert!(classify_exit("h", &o, st(1), &root).0.contains("--become"));
+        assert_eq!(
+            classify_exit("h", &o, st(3), &[]).to_string(),
+            "parity-collect on h is not safe to run as root; see the messages above"
+        );
         let other = vec!["parity-collect: something else".to_string()];
         assert_eq!(
             classify_exit("h", &o, st(1), &other).to_string(),

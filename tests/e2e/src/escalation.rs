@@ -41,15 +41,21 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         Access::Alone,
         binary_owned_by_another_user,
     ),
+    ("acl_above_binary", Access::Alone, acl_above_binary),
     (
-        "write_acl_above_binary",
+        "become_none_checks_the_binary",
         Access::Alone,
-        write_acl_above_binary,
+        become_none_checks_the_binary,
     ),
     (
-        "read_acl_above_binary",
+        "holder_refuses_write_acl",
         Access::Alone,
-        read_acl_above_binary,
+        holder_refuses_write_acl,
+    ),
+    (
+        "holder_accepts_read_acl",
+        Access::Alone,
+        holder_accepts_read_acl,
     ),
     (
         "collect_mode_refuses_unsafe_binary",
@@ -178,15 +184,23 @@ parity: parity-collect 0.9.0 on vm1 speaks protocol 0.9, but parity VERSION need
     Ok(())
 }
 
+// Through the CLI, its own check in the target's shell refuses first: docs/collect-mode.md, The binary run as root. The tests that start
+// parity-collect without the CLI cover the collector's own check.
+
+// A directory above the binary that everyone can write to.
+const OPEN_DIR: (&str, &str) = (
+    "mkdir -m 777 /opt/open && cp /usr/bin/parity-collect /opt/open/",
+    "rm -rf /opt/open",
+);
+
 fn binary_writable_by_others(vms: &Vms) -> Result<(), Failed> {
-    let _open = vms.change(
-        "vm1",
-        "mkdir -m 777 /opt/open && cp /usr/bin/parity-collect /opt/open/",
-        "rm -rf /opt/open",
-    )?;
-    vms.parity("ping --parity-collect-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
-[vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
-parity: parity-collect on vm1 ended with exit status 3; see the messages above
+    let _open = vms.change("vm1", OPEN_DIR.0, OPEN_DIR.1)?;
+    vms.parity("ping --parity-collect-path /opt/open/parity-collect vm1")
+        .run()?
+        .exit(2)?
+        .own_lines(str![[r#"
+[vm1] parity: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
+parity: parity-collect on vm1 is not safe to run as root; see the messages above
 
 "#]])?;
     Ok(())
@@ -198,9 +212,40 @@ fn binary_owned_by_another_user(vms: &Vms) -> Result<(), Failed> {
         "mkdir -m 755 /opt/open && cp /usr/bin/parity-collect /opt/open/ && chown 1001 /opt/open/parity-collect",
         "rm -rf /opt/open",
     )?;
-    vms.parity("ping --parity-collect-path /opt/open/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
-[vm1] parity-collect hold: refusing to run /opt/open/parity-collect as root: /opt/open/parity-collect can be changed by other users: it does not belong to root
-parity: parity-collect on vm1 ended with exit status 3; see the messages above
+    vms.parity("ping --parity-collect-path /opt/open/parity-collect vm1")
+        .run()?
+        .exit(2)?
+        .own_lines(str![[r#"
+[vm1] parity: refusing to run /opt/open/parity-collect as root: /opt/open/parity-collect can be changed by other users: it does not belong to root
+parity: parity-collect on vm1 is not safe to run as root; see the messages above
+
+"#]])?;
+    Ok(())
+}
+
+/// The target's shell shows only that an ACL exists, so the CLI refuses any, also one that only lets read.
+fn acl_above_binary(vms: &Vms) -> Result<(), Failed> {
+    let _acl = vms.change("vm1", &acl_dir(5), "rm -rf /opt/acl")?;
+    vms.parity("ping --parity-collect-path /opt/acl/parity-collect vm1")
+        .run()?
+        .exit(2)?
+        .own_lines(str![[r#"
+[vm1] parity: refusing to run /opt/acl/parity-collect as root: /opt/acl has an ACL, which parity cannot check on the target
+parity: parity-collect on vm1 is not safe to run as root; see the messages above
+
+"#]])?;
+    Ok(())
+}
+
+/// With --become none no holder runs, and the CLI checks the binary all the same.
+fn become_none_checks_the_binary(vms: &Vms) -> Result<(), Failed> {
+    let _open = vms.change("vm1", OPEN_DIR.0, OPEN_DIR.1)?;
+    vms.parity("ping --become none --parity-collect-path /opt/open/parity-collect root@vm1")
+        .run()?
+        .exit(2)?
+        .own_lines(str![[r#"
+[vm1] parity: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
+parity: parity-collect on vm1 is not safe to run as root; see the messages above
 
 "#]])?;
     Ok(())
@@ -209,7 +254,7 @@ parity: parity-collect on vm1 ended with exit status 3; see the messages above
 /// Makes /opt/acl with a copy of the binary and an access ACL that gives nosudo PERM, an octal digit. The VMs have no setfacl, so
 /// python3 writes the ACL in the kernel's xattr format (`linux/posix_acl_xattr.h`), which the kernel checks; it sets the group bits of
 /// the mode to the ACL's mask.
-fn acl_above_binary(perm: u8) -> String {
+fn acl_dir(perm: u8) -> String {
     let entries =
         format!("[(1, 7, n), (2, {perm}, u), (4, 5, n), (16, {perm} | 5, n), (32, 5, n)]");
     format!(
@@ -219,62 +264,61 @@ fn acl_above_binary(perm: u8) -> String {
     )
 }
 
+// The holder as the CLI starts it, without the CLI; it ends when its input does.
+const HOLD: &str = r#": | /opt/acl/parity-collect hold 0123456789abcdef 2>&1; echo "exit $?""#;
+
 /// A real ACL, which the unit tests of the holder only imitate. Its mask makes the mode 0775, and a directory may be writable by its
 /// group, so only the ACL refuses.
-fn write_acl_above_binary(vms: &Vms) -> Result<(), Failed> {
-    let _acl = vms.change("vm1", &acl_above_binary(7), "rm -rf /opt/acl")?;
-    vms.parity("ping --parity-collect-path /opt/acl/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
-[vm1] parity-collect hold: refusing to run /opt/acl/parity-collect as root: /opt/acl can be changed by other users: its ACL gives a named user or group write access
-parity: parity-collect on vm1 ended with exit status 3; see the messages above
+fn holder_refuses_write_acl(vms: &Vms) -> Result<(), Failed> {
+    let _acl = vms.change("vm1", &acl_dir(7), "rm -rf /opt/acl")?;
+    let out = vms.ssh("vm1", HOLD)?;
+    same(
+        "parity-collect hold",
+        &out,
+        "parity-collect hold: refusing to run /opt/acl/parity-collect as root: /opt/acl can be changed by other users: \
+         its ACL gives a named user or group write access\nexit 3\n",
+    )
+}
 
-"#]])?;
+fn holder_accepts_read_acl(vms: &Vms) -> Result<(), Failed> {
+    let _acl = vms.change("vm1", &acl_dir(5), "rm -rf /opt/acl")?;
+    let out = vms.ssh("vm1", HOLD)?;
+    if !(out.starts_with("PARITY-HOLD ") && out.ends_with("\nexit 0\n")) {
+        return Err(format!("parity-collect hold: {out:?}, want its hold line and exit 0").into());
+    }
     Ok(())
 }
 
-fn read_acl_above_binary(vms: &Vms) -> Result<(), Failed> {
-    let _acl = vms.change("vm1", &acl_above_binary(5), "rm -rf /opt/acl")?;
-    vms.parity("ping --parity-collect-path /opt/acl/parity-collect vm1")
-        .password("testerpw")
-        .run()?
-        .exit(0)?
-        .own_lines(str![[r#"
-vm1: collect mode running, parity-collect VERSION (protocol 1.0)
-
-"#]])?;
-    Ok(())
-}
-
-// A directory above the binary that everyone can write to, for collect mode and attach, which run as root without the holder.
-const OPEN_DIR: (&str, &str) = (
-    "mkdir -m 777 /opt/open && cp /usr/bin/parity-collect /opt/open/",
-    "rm -rf /opt/open",
-);
-
-/// With --become none no holder runs: collect mode checks its binary itself.
+/// With --become none, a key with a forced command or a sudoers rule for attach no holder runs: collect mode and attach check their
+/// binary themselves, before they read anything.
 fn collect_mode_refuses_unsafe_binary(vms: &Vms) -> Result<(), Failed> {
     let _open = vms.change("vm1", OPEN_DIR.0, OPEN_DIR.1)?;
-    vms.parity("ping --become none --parity-collect-path /opt/open/parity-collect root@vm1")
-        .run()?
-        .exit(2)?
-        .own_lines(str![[r#"
-[vm1] parity-collect: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: it is writable by others (mode 0777)
-parity: parity-collect on vm1 ended with exit status 3; see the messages above
-
-"#]])?;
-    Ok(())
+    let out = vms.root(
+        "vm1",
+        r#"/opt/open/parity-collect </dev/null 2>&1; echo "exit $?""#,
+    )?;
+    same("parity-collect", &out, &format!("{OPEN_REFUSED}\nexit 3\n"))
 }
 
-/// attach checks its binary before it reads its arguments, also when started as root without the CLI.
 fn attach_refuses_unsafe_binary(vms: &Vms) -> Result<(), Failed> {
     let _open = vms.change("vm1", OPEN_DIR.0, OPEN_DIR.1)?;
     let out = vms.root(
         "vm1",
         r#"/opt/open/parity-collect attach 2 0123456789abcdef 2>&1; echo "exit $?""#,
     )?;
-    let want = "parity-collect: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: \
-                it is writable by others (mode 0777)\nexit 3\n";
-    if out != want {
-        return Err(format!("parity-collect attach: {out:?}, want {want:?}").into());
+    same(
+        "parity-collect attach",
+        &out,
+        &format!("{OPEN_REFUSED}\nexit 3\n"),
+    )
+}
+
+const OPEN_REFUSED: &str = "parity-collect: refusing to run /opt/open/parity-collect as root: /opt/open can be changed by other users: \
+                            it is writable by others (mode 0777)";
+
+fn same(what: &str, out: &str, want: &str) -> Result<(), Failed> {
+    if out == want {
+        return Ok(());
     }
-    Ok(())
+    Err(format!("{what}: {out:?}, want {want:?}").into())
 }

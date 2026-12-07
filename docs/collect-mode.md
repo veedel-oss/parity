@@ -72,7 +72,9 @@ The binary must not be writable by its group either. Directories may be: Debian 
 
 The holder also reads the POSIX access ACL of each (`system.posix_acl_access`) and refuses if it has an entry for a named user or group with write permission, whatever the ACL's mask allows. No ACL, or a file system without POSIX ACLs, adds nothing; an ACL that cannot be read or parsed refuses. Write access granted in other ways, such as by an NFSv4 ACL, is not seen.
 
-Collect mode and `attach` run the same check on their own binary before anything else and exit with code 3 if it refuses, as the holder does. So it also holds with `--become none`, where no holder runs, and for a sudoers rule that allows only `attach`. A binary that someone has already replaced need not check itself: the check makes an unsafe install fail before that can happen.
+Collect mode and `attach` run the same check on their own binary before anything else and exit with code 3 if it refuses, as the holder does. So it also holds with `--become none`, where no holder runs, and for a sudoers rule that allows only `attach`. A binary that someone has already replaced need not check itself: the check makes an unsafe install fail before that can happen, and the CLI's check covers the rest.
+
+The CLI checks the binary itself, in the target's shell, before every session runs it ([check_binary.sh](../crates/parity-analyze/src/check_binary.sh)). It finds the binary as the shell would, resolves symlinks, checks the binary and every directory above it by the same rules with `stat`, and runs that real path. The shell shows an ACL only as the `+` of `ls -l`, so this check refuses any ACL, also one that only lets read. As it does not depend on the binary, one that someone has replaced cannot hide an unsafe install from it. It runs before the protocol session starts the holder, again on the path the holder reports before the escalation session, and before collect mode with `--become none`; a key with a forced command skips it, as the command the CLI sends never runs. It needs a POSIX login shell and `stat`, `ls` and `readlink -f` of GNU coreutils on the target.
 
 ## End of a session
 
