@@ -22,7 +22,7 @@ const EXCLUDES: &str = "--exclude /etc/machine-id --exclude /etc/ssh --exclude /
     --exclude /var/lib/dhcp --exclude /var/lib/sudo";
 
 fn compare(vms: &Vms) -> Run<'_> {
-    vms.parity(&format!("compare {EXCLUDES} vm1 vm2"))
+    vms.parity(&format!("compare targets {EXCLUDES} vm1 vm2"))
         .password("testerpw")
 }
 
@@ -50,7 +50,7 @@ fn journal(vms: &Vms) -> Result<(), Failed> {
         .run()?
         .exit(0)?
         .line_matching(r"^ *hi +bash +amd64")?;
-    vms.parity("compare --check packages vm1 vm2")
+    vms.parity("compare targets --check packages vm1 vm2")
         .password("testerpw")
         .run()?
         .exit(1)?

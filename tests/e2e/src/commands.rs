@@ -1,4 +1,4 @@
-//! `packages` and `compare` with sudo, and `parity-collect` run by hand.
+//! `packages` and `compare targets` with sudo, and `parity-collect` run by hand.
 
 use libtest_mimic::Failed;
 
@@ -33,7 +33,7 @@ fn compare_with_itself(vms: &Vms) -> Result<(), Failed> {
         "touch /opt/kmsg && mount --bind /proc/kmsg /opt/kmsg",
         "umount /opt/kmsg; rm -f /opt/kmsg",
     )?;
-    vms.parity("compare vm1 vm1")
+    vms.parity("compare targets vm1 vm1")
         .password("testerpw")
         .run()?
         .exit(0)?

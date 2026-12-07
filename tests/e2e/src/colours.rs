@@ -31,7 +31,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
 const NOT_FOUND: &str = "ping --parity-collect-path /opt/none/parity-collect vm1";
 
 fn report_on_a_terminal(vms: &Vms) -> Result<(), Failed> {
-    vms.parity("compare --check packages vm1 vm1")
+    vms.parity("compare targets --check packages vm1 vm1")
         .env("NO_COLOR", "")
         .env("TERM", "xterm")
         .password("testerpw")
@@ -70,7 +70,7 @@ fn none_on_a_dumb_terminal(vms: &Vms) -> Result<(), Failed> {
 }
 
 fn none_with_color_never(vms: &Vms) -> Result<(), Failed> {
-    vms.parity("compare --color never --check packages vm1 vm1")
+    vms.parity("compare targets --color never --check packages vm1 vm1")
         .env("NO_COLOR", "")
         .env("TERM", "xterm")
         .password("testerpw")
@@ -81,7 +81,7 @@ fn none_with_color_never(vms: &Vms) -> Result<(), Failed> {
 }
 
 fn into_a_pipe_with_color_always(vms: &Vms) -> Result<(), Failed> {
-    vms.parity("compare --color always --become none --check packages root@vm1 root@vm1")
+    vms.parity("compare targets --color always --become none --check packages root@vm1 root@vm1")
         .piped()?
         .exit(0)?
         .line("\x1b[1;32mResult: identical\x1b[0m")?;

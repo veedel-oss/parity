@@ -33,7 +33,7 @@ pub use default::DEFAULT_FS_EXCLUDES;
     name = "parity",
     version,
     about = "Compare two Linux machines and show where they differ",
-    after_help = "Exit codes of compare: 0 identical, 1 differences found, 2 error."
+    after_help = "Exit codes of compare targets: 0 identical, 1 differences found, 2 error."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -41,9 +41,18 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-enum Cmd {
+enum CompareCmd {
     /// Compare two targets
-    Compare(CompareArgs),
+    Targets(CompareArgs),
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Compare targets
+    Compare {
+        #[command(subcommand)]
+        cmd: CompareCmd,
+    },
     /// List the installed Debian packages of one target
     Packages {
         #[command(flatten)]
@@ -208,11 +217,13 @@ impl ConnArgs {
 }
 
 impl Cmd {
-    // Only compare and packages have --color; the errors of the others are
+    // Only compare targets and packages have --color; the errors of the others are
     // coloured as with --color auto.
     fn color(&self) -> When {
         match self {
-            Cmd::Compare(a) => a.color,
+            Cmd::Compare {
+                cmd: CompareCmd::Targets(a),
+            } => a.color,
             Cmd::Packages { color, .. } => *color,
             Cmd::Ping { .. } | Cmd::Completion { .. } => When::Auto,
         }
@@ -303,7 +314,9 @@ fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Compare(a) => compare(&a),
+        Cmd::Compare {
+            cmd: CompareCmd::Targets(a),
+        } => compare_targets(&a),
         Cmd::Completion { shell } => {
             let mut stdout = std::io::stdout().lock();
             stdout
@@ -345,7 +358,7 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
     }))
 }
 
-fn compare(a: &CompareArgs) -> Result<i32> {
+fn compare_targets(a: &CompareArgs) -> Result<i32> {
     let file_opts = file_options(a)?;
     let opts = a.conn.options();
     for t in [&a.target_a, &a.target_b] {
@@ -421,16 +434,18 @@ mod tests {
     #[test]
     fn option_like_targets_are_rejected() {
         // clap treats it as an unknown option ...
-        assert!(parse(&["compare", "-oProxyCommand=x", "b"]).is_err());
+        assert!(parse(&["compare", "targets", "-oProxyCommand=x", "b"]).is_err());
         // ... and after `--` the target check rejects it.
-        let Cmd::Compare(a) = parse(&["compare", "--", "-oProxyCommand=x", "b"])
+        let Cmd::Compare {
+            cmd: CompareCmd::Targets(a),
+        } = parse(&["compare", "targets", "--", "-oProxyCommand=x", "b"])
             .unwrap()
             .cmd
         else {
             panic!()
         };
         assert!(
-            compare(&a)
+            compare_targets(&a)
                 .unwrap_err()
                 .0
                 .contains("must not start with '-'")
@@ -439,10 +454,14 @@ mod tests {
 
     fn options(args: &[&str]) -> Option<FileOptions> {
         let args: Vec<&str> = std::iter::once("compare")
+            .chain(["targets"])
             .chain(args.iter().copied())
             .chain(["a", "b"])
             .collect();
-        let Cmd::Compare(a) = parse(&args).unwrap().cmd else {
+        let Cmd::Compare {
+            cmd: CompareCmd::Targets(a),
+        } = parse(&args).unwrap().cmd
+        else {
             panic!()
         };
         file_options(&a).unwrap()
@@ -468,7 +487,10 @@ mod tests {
 
     #[test]
     fn checks_by_default() {
-        let Cmd::Compare(a) = parse(&["compare", "a", "b"]).unwrap().cmd else {
+        let Cmd::Compare {
+            cmd: CompareCmd::Targets(a),
+        } = parse(&["compare", "targets", "a", "b"]).unwrap().cmd
+        else {
             panic!()
         };
         assert!(a.check == [Check::Packages, Check::Filesystem]);
@@ -479,6 +501,12 @@ mod tests {
         let cmd = Cli::command();
         let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
         assert_eq!(names, ["compare", "packages", "ping", "completion"]);
+        let compare = cmd.find_subcommand("compare").unwrap();
+        let names: Vec<&str> = compare
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .collect();
+        assert_eq!(names, ["targets"]);
     }
 
     #[test]
@@ -503,12 +531,28 @@ mod tests {
     }
 
     #[test]
+    fn compare_needs_a_subcommand() {
+        assert!(parse(&["compare", "a", "b"]).is_err());
+        assert!(parse(&["compare"]).is_err());
+        assert!(parse(&["compare", "--check", "packages", "a", "b"]).is_err());
+    }
+
+    fn all_subcommands(cmd: &clap::Command) -> Vec<&clap::Command> {
+        let mut all = Vec::new();
+        for sub in cmd.get_subcommands() {
+            all.push(sub);
+            all.extend(all_subcommands(sub));
+        }
+        all
+    }
+
+    #[test]
     fn completions_have_every_command_and_option() {
         let cmd = Cli::command();
         let mut checked = 0;
         for shell in [Shell::Bash, Shell::Fish, Shell::Zsh] {
             let script = String::from_utf8(completion(shell)).unwrap();
-            for sub in cmd.get_subcommands() {
+            for sub in all_subcommands(&cmd) {
                 assert!(
                     script.contains(sub.get_name()),
                     "{} missing for {shell:?}",
@@ -539,16 +583,16 @@ mod tests {
     #[test]
     fn color_option() {
         let color = |args: &[&str]| parse(args).unwrap().cmd.color();
-        assert_eq!(color(&["compare", "a", "b"]), When::Auto);
+        assert_eq!(color(&["compare", "targets", "a", "b"]), When::Auto);
         assert_eq!(
-            color(&["compare", "--color", "never", "a", "b"]),
+            color(&["compare", "targets", "--color", "never", "a", "b"]),
             When::Never
         );
         assert_eq!(color(&["packages", "--color", "always", "a"]), When::Always);
         assert_eq!(color(&["packages", "a"]), When::Auto);
         assert_eq!(color(&["ping", "a"]), When::Auto);
         assert_eq!(color(&["completion", "bash"]), When::Auto);
-        assert!(parse(&["compare", "--color", "sometimes", "a", "b"]).is_err());
+        assert!(parse(&["compare", "targets", "--color", "sometimes", "a", "b"]).is_err());
         assert!(parse(&["ping", "--color", "never", "a"]).is_err());
     }
 
@@ -580,8 +624,11 @@ mod tests {
 
     #[test]
     fn connection_options() {
-        let Cmd::Compare(a) = parse(&[
+        let Cmd::Compare {
+            cmd: CompareCmd::Targets(a),
+        } = parse(&[
             "compare",
+            "targets",
             "--become",
             "su",
             "--parity-collect-path",
@@ -605,7 +652,9 @@ mod tests {
         assert_eq!(o.ssh_config, Some("/c".into()));
         assert_eq!(o.ssh_options, ["A=b"]);
         assert!(!file_options(&a).unwrap().unwrap().content);
-        let Cmd::Compare(a) = parse(&["compare", "--become", "none", "a", "b"])
+        let Cmd::Compare {
+            cmd: CompareCmd::Targets(a),
+        } = parse(&["compare", "targets", "--become", "none", "a", "b"])
             .unwrap()
             .cmd
         else {

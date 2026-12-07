@@ -65,25 +65,25 @@ Use the latest release of each, and the same version of `parity-collect` on the 
 
 ```bash
 # on your workstation; parity-collect is installed on both targets
-parity compare host-a ssh://user@host-b:2222
+parity compare targets host-a ssh://user@host-b:2222
 ```
 
 Targets are ssh destinations (`host`, `user@host` or `ssh://[user@]host[:port]`), so host aliases, users, ports and jump hosts from your `~/.ssh/config` apply.
 
-By default, `parity compare` compares the installed packages and the whole file system, apart from the [default excludes](crates/parity-analyze/src/default.rs), with a diff for every text file whose content differs. `--check` selects what to compare:
+By default, `parity compare targets` compares the installed packages and the whole file system, apart from the [default excludes](crates/parity-analyze/src/default.rs), with a diff for every text file whose content differs. `--check` selects what to compare:
 
 ```bash
 # only the installed packages
-parity compare --check packages host-a host-b
+parity compare targets --check packages host-a host-b
 
 # only the file system
-parity compare --check filesystem host-a host-b
+parity compare targets --check filesystem host-a host-b
 
 # leave out paths that always differ
-parity compare --exclude /etc/hostname --exclude /etc/machine-id host-a host-b
+parity compare targets --exclude /etc/hostname --exclude /etc/machine-id host-a host-b
 
 # su instead of sudo on the targets
-parity compare --become su host-a host-b
+parity compare targets --become su host-a host-b
 ```
 
 | Option | Meaning |
@@ -102,7 +102,7 @@ parity compare --become su host-a host-b
 | `--parity-collect-path PATH` | Path of `parity-collect` on the targets. Default: `parity-collect` from the SSH user's `PATH` |
 | `--ssh-config FILE`, `--ssh-option OPTION` | Passed on to ssh as `-F` and `-o` |
 
-Exit codes of `parity compare`, as with `diff`: 0 identical, 1 differences found, 2 error (the comparison could not be completed).
+Exit codes of `parity compare targets`, as with `diff`: 0 identical, 1 differences found, 2 error (the comparison could not be completed).
 
 `parity ping <target>` checks that `parity-collect` starts on a target and answers. `parity packages <target>` lists the installed packages of one target, and takes `--format` and `--color` too. Both take the `--become`, `--parity-collect-path` and ssh options. `parity <command> --help` shows all options.
 

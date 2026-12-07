@@ -35,7 +35,10 @@ fn access_times_unchanged(vms: &Vms) -> Result<(), Failed> {
         vms.root(vm, &format!("touch -a -d 2020-01-01 {files}"))?;
         before.push(vms.ssh(vm, &stat)?);
     }
-    let out = vms.parity("compare vm1 vm2").password("testerpw").run()?;
+    let out = vms
+        .parity("compare targets vm1 vm2")
+        .password("testerpw")
+        .run()?;
     if out.code > 1 {
         out.exit(1)?;
     }
@@ -73,7 +76,7 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
             hashing.store(true, Ordering::SeqCst);
         });
         let outcome = vms
-            .parity("compare --check filesystem --max-hash-size 128G vm1 vm2")
+            .parity("compare targets --check filesystem --max-hash-size 128G vm1 vm2")
             .password("testerpw")
             .password("testerpw")
             .interrupt_when(&hashing, TIMEOUT)

@@ -36,15 +36,17 @@ const SECRET: &str = "SECRET";
 
 impl Vms {
     /// Parity with the arguments of a command line, split at whitespace: no
-    /// argument of the tests has a space.
+    /// argument of the tests has a space. `--ssh-config` follows the command
+    /// (`compare` and its subcommand), before the other arguments.
     pub(crate) fn parity(&self, command_line: &str) -> Run<'_> {
         let mut args = command_line.split_whitespace();
         let mut command = Command::new(&self.bin);
-        command
-            .arg(args.next().expect("a subcommand"))
-            .arg("--ssh-config")
-            .arg(&self.ssh_config)
-            .args(args);
+        let first = args.next().expect("a command");
+        command.arg(first);
+        if first == "compare" {
+            command.arg(args.next().expect("a subcommand of compare"));
+        }
+        command.arg("--ssh-config").arg(&self.ssh_config).args(args);
         // Checks of colours set them themselves.
         command.env("NO_COLOR", "1");
         Run {

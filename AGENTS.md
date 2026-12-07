@@ -19,7 +19,7 @@ Parity compares two Linux machines and reports differences in files, configurati
 
 ## Workspace layout
 
-Two binaries: `parity`, with the CLI commands `compare`, `packages`, `ping` and `completion`, and `parity-collect`, with collect mode and its unprivileged helper on the target (`hold`), which only the CLI starts. The other crates are libraries linked into them, not separate programs.
+Two binaries: `parity`, with the CLI commands `compare targets`, `packages`, `ping` and `completion`, and `parity-collect`, with collect mode and its unprivileged helper on the target (`hold`), which only the CLI starts. The other crates are libraries linked into them, not separate programs.
 
 - `crates/parity`: the binary `parity`, the CLI
 - `crates/parity-collect`: collect mode and the binary `parity-collect`, runs as root on the target

@@ -48,10 +48,10 @@ const OUTSIDE: &str = "--exclude /bin --exclude /etc --exclude /home --exclude /
 const MAIN: &str = "--exclude /scenario/hash --exclude /scenario/mtime \
     --exclude /scenario/patterns --sensitive /scenario/main/secret.key --max-diff-size 1024";
 
-/// `compare` with ARGS, as root without escalation, so without a terminal,
+/// `compare targets` with ARGS, as root without escalation, so without a terminal,
 /// and everything outside of /scenario excluded.
 fn report(vms: &Vms, args: &str) -> Result<Outcome, Failed> {
-    vms.parity(&format!("compare --become none {OUTSIDE} {args}"))
+    vms.parity(&format!("compare targets --become none {OUTSIDE} {args}"))
         .piped()
 }
 
@@ -133,7 +133,7 @@ fn patterns(vms: &Vms) -> Result<(), Failed> {
 /// above exclude.
 fn builtin_sensitive(vms: &Vms, args: &str) -> Result<Outcome, Failed> {
     vms.parity(&format!(
-        "compare --check filesystem --exclude /scenario {args} vm1 vm2"
+        "compare targets --check filesystem --exclude /scenario {args} vm1 vm2"
     ))
     .password("testerpw")
     .run()

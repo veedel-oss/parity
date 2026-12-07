@@ -13,12 +13,12 @@ It runs on every Linux system that can be reached over SSH. Package collection s
 Parity is two binaries, one for each role:
 
 ```
-workstation                           target a
-parity compare a b  ─── ssh ───────▶  parity-collect, as root, read-only
-no privileges,      ◀── raw data ────
-compares, reports                     target b
-                    ─── ssh ───────▶  parity-collect, as root, read-only
-                    ◀── raw data ────
+workstation                                   target a
+parity compare targets a b  ─── ssh ───────▶  parity-collect, as root, read-only
+no privileges,              ◀── raw data ────
+compares, reports                             target b
+                            ─── ssh ───────▶  parity-collect, as root, read-only
+                            ◀── raw data ────
 ```
 
 On the workstation `parity` is the CLI: it needs no special privileges, connects to the targets over SSH, compares and reports. On each target the CLI starts collect mode, `parity-collect`, for one run. Collect mode runs as root, is strictly read-only, and only collects raw data: package states, paths, metadata, hashes, and file contents where requested. All analysis lives in the CLI. This keeps the code that runs as root small, since none of the CLI's code and crates are in its binary, and lets the analysis grow without touching the collector.
@@ -29,7 +29,7 @@ The commands of the two binaries:
 
 | Command | Run by | Runs on |
 | --- | --- | --- |
-| `parity compare`, `packages`, `ping`, `completion` | the user | the workstation, as the CLI |
+| `parity compare targets`, `packages`, `ping`, `completion` | the user | the workstation, as the CLI |
 | `parity-collect` | the CLI, over SSH, with `--become none` | a target, as root |
 | `parity-collect hold <nonce>` | the CLI, over SSH, with sudo or su (see Connection model) | a target, as the SSH user |
 | `parity-collect attach <pid> <nonce>` | the CLI, over SSH, with sudo or su | a target, as root |
@@ -175,7 +175,7 @@ Paths from a target, and the names, versions, architectures and status words of 
 
 ### Colours
 
-The report of `compare`, the list of `packages` and the error messages of the CLI are coloured on a terminal. `--color` decides first: `always` colours also into a pipe or a file, `never` not at all. With `auto`, the default, a stream is coloured if it is a terminal and `TERM` is set and not `dumb`, as git decides, and `NO_COLOR` is unset or empty ([no-color.org](https://no-color.org)). stdout and stderr are decided each on their own. `ping` and `completion` have no `--color` and colour their errors as with `auto`. JSON is never coloured, and clap's help and errors stay plain.
+The report of `compare targets`, the list of `packages` and the error messages of the CLI are coloured on a terminal. `--color` decides first: `always` colours also into a pipe or a file, `never` not at all. With `auto`, the default, a stream is coloured if it is a terminal and `TERM` is set and not `dumb`, as git decides, and `NO_COLOR` is unset or empty ([no-color.org](https://no-color.org)). stdout and stderr are decided each on their own. `ping` and `completion` have no `--color` and colour their errors as with `auto`. JSON is never coloured, and clap's help and errors stay plain.
 
 The colours follow `git diff`: red for what is only on the first target, green for the second, yellow for a changed entry, bold headings. A change shows its old value red and its new one green, and so does a package in another version. Content diffs have bold file headers, cyan hunk headers and red and green lines. The result is green if identical, yellow with differences and red if incomplete, as is the heading of the errors. Of an error message only `parity:` is coloured, red; the stderr lines of collect mode stay as they are.
 

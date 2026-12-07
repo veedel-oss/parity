@@ -13,13 +13,13 @@ Install the same version of `parity-collect` on both machines, for example with 
 Put the base first, so `+` (only on the system) marks what was added and `-` what was removed:
 
 ```bash
-parity compare base-vm legacy-host
+parity compare targets base-vm legacy-host
 ```
 
 By default this compares the installed packages and the whole file system, including a diff for every text file whose content differs. It leaves out the [default excludes](../crates/parity-analyze/src/default.rs). Add more excludes for paths that always differ and do not interest you:
 
 ```bash
-parity compare \
+parity compare targets \
   --exclude /etc/hostname --exclude /etc/machine-id --exclude /var/lib/dhcp \
   base-vm legacy-host
 ```
