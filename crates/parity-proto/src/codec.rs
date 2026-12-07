@@ -141,12 +141,17 @@ impl<'a> Decoder<'a> {
         mut f: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
         let n = self.len(min_item)?;
-        let mut v = Vec::with_capacity(n);
+        let mut v = Vec::with_capacity(preallocate::<T>(n, self.buf.len()));
         for _ in 0..n {
             v.push(f(self)?);
         }
         Ok(v)
     }
+}
+
+// An item can take more memory than its encoding, so a forged count reserves at most the bytes left, not n items.
+fn preallocate<T>(n: usize, left: usize) -> usize {
+    n.min(left / size_of::<T>().max(1))
 }
 
 #[cfg(test)]
@@ -188,6 +193,13 @@ mod tests {
         assert!(matches!(d.bytes(), Err(Error::ShortMessage)));
         let mut d = Decoder::new(&[0, 0, 0, 2, 1, 2, 3, 4]);
         assert!(matches!(d.list(8, Decoder::u64), Err(Error::ShortMessage)));
+    }
+
+    #[test]
+    fn forged_count_reserves_at_most_the_bytes_left() {
+        assert_eq!(preallocate::<[u8; 16]>(1000, 160), 10);
+        assert_eq!(preallocate::<[u8; 16]>(3, 160), 3);
+        assert_eq!(preallocate::<()>(3, 160), 3);
     }
 
     #[test]

@@ -21,7 +21,7 @@ The payload is one message, in a compact binary format written for Parity:
 | byte string, list | u32 length, then the bytes or items |
 | option, enum | u8 tag, then the value |
 
-Decoders check every length against the bytes left, so a forged length cannot make them allocate. Paths are byte strings, since Linux paths need not be UTF-8.
+Decoders check every length against the bytes left, and reserve no more memory for a list than bytes are left, so a forged length cannot make them allocate more than its frame holds. Paths are byte strings, since Linux paths need not be UTF-8.
 
 ## Session
 
