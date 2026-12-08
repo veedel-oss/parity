@@ -2,6 +2,7 @@
 //! su: `docs/architecture.md`, Connection model.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, BufWriter, Read};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -409,7 +410,7 @@ impl Connection {
         let status = Command::new(&opts.ssh_program)
             .args(ssh_args(opts, &extra, target, &cmd))
             .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
+            .stdout(terminal_or_stderr())
             .stderr(Stdio::inherit())
             .status()
             .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
@@ -580,6 +581,17 @@ impl Drop for Connection {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+// What the remote terminal of the escalation session prints, the prompt included, comes on ssh's stdout. It goes to the terminal, so a
+// prompt stays visible with stderr in a file, and to stderr without one; never into the CLI's stdout, which holds the report.
+// Not unit tested: the terminal of a real process, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+fn terminal_or_stderr() -> Stdio {
+    match OpenOptions::new().write(true).open("/dev/tty") {
+        Ok(tty) => Stdio::from(tty),
+        Err(_) => Stdio::from(std::io::stderr()),
     }
 }
 

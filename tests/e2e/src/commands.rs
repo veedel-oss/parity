@@ -1,13 +1,25 @@
 //! `packages` and `compare targets` with sudo, and `parity-collect` run by hand.
 
 use libtest_mimic::Failed;
+use serde_json::Value;
 
+use crate::parity::PROMPT;
 use crate::vms::Vms;
 use crate::{Access, Test};
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("packages", Access::Reads, packages),
     ("packages_json", Access::Reads, packages_json),
+    (
+        "sudo_prompt_not_on_stdout",
+        Access::Reads,
+        sudo_prompt_not_on_stdout,
+    ),
+    (
+        "sudo_prompt_with_stderr_apart",
+        Access::Reads,
+        sudo_prompt_with_stderr_apart,
+    ),
     ("compare_with_itself", Access::Alone, compare_with_itself),
     (
         "collector_unknown_argument",
@@ -32,6 +44,44 @@ fn packages_json(vms: &Vms) -> Result<(), Failed> {
         .exit(0)?
         .line("  \"version\": 1,")?
         .line("  \"target\": \"vm1\",")?;
+    Ok(())
+}
+
+/// As `parity packages --format json vm1 >file` on a terminal: the terminal shows sudo's prompt, and the file holds the JSON alone.
+fn sudo_prompt_not_on_stdout(vms: &Vms) -> Result<(), Failed> {
+    let (terminal, stdout) = vms
+        .parity("packages --format json vm1")
+        .password("testerpw")
+        .run_stdout_apart()?;
+    let wrong = |what: &str| Failed::from(format!("stdout {what}:\n{}", stdout.escape_debug()));
+    let prompt = regex::Regex::new(PROMPT)?;
+    if stdout.lines().any(|line| prompt.is_match(line)) {
+        return Err(wrong("holds a prompt"));
+    }
+    terminal.exit(0)?.line_matching(PROMPT)?;
+    if !stdout.starts_with("{\n  \"version\": 1,") {
+        return Err(wrong("does not start with the version"));
+    }
+    if let Err(e) = serde_json::from_str::<Value>(&stdout) {
+        return Err(wrong(&format!("is not one JSON document ({e})")));
+    }
+    Ok(())
+}
+
+/// As `parity packages vm1 2>file` on a terminal: sudo's prompt still reaches the terminal, and the file holds none.
+fn sudo_prompt_with_stderr_apart(vms: &Vms) -> Result<(), Failed> {
+    let (terminal, stderr) = vms
+        .parity("packages vm1")
+        .password("testerpw")
+        .run_stderr_apart()?;
+    let prompt = regex::Regex::new(PROMPT)?;
+    if stderr.lines().any(|line| prompt.is_match(line)) {
+        return Err(format!("stderr holds a prompt:\n{}", stderr.escape_debug()).into());
+    }
+    terminal
+        .exit(0)?
+        .line_matching(PROMPT)?
+        .line_matching(r"^ *ii +bash +amd64")?;
     Ok(())
 }
 

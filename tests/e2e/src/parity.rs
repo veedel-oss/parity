@@ -1,6 +1,7 @@
 //! Runs the parity that `Vms::boot` built, with the VMs' ssh config, and
 //! checks what it printed.
 
+use std::fs;
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -13,11 +14,12 @@ use expectrl::process::unix::{Signal, WaitStatus};
 use expectrl::{Any, ControlCode, Eof, Expect, Regex};
 use libtest_mimic::Failed;
 use snapbox::{Data, IntoData};
+use tempfile::NamedTempFile;
 
 use crate::vms::Vms;
 
 /// A prompt of sudo, su or ssh, as the last thing on the terminal.
-const PROMPT: &str = r"(?i)password[^\n]*:\s*$";
+pub(crate) const PROMPT: &str = r"(?i)password[^\n]*:\s*$";
 static PROMPT_BYTES: LazyLock<regex::bytes::Regex> =
     LazyLock::new(|| regex::bytes::Regex::new(PROMPT).expect("valid"));
 
@@ -71,7 +73,7 @@ pub(crate) struct Run<'a> {
 
 pub(crate) struct Outcome {
     pub(crate) code: i32,
-    /// On a terminal, stdout and stderr together; otherwise stdout.
+    /// On a terminal, what it showed: stdout and stderr together, or the one that `run_stdout_apart` or `run_stderr_apart` left there; otherwise stdout.
     pub(crate) text: String,
     /// Each binary's name with its version, as `Vms` found them.
     versions: [(&'static str, String); 2],
@@ -106,6 +108,45 @@ impl<'a> Run<'a> {
         let timeout = self.timeout;
         self.run_until_timeout()?
             .map_err(|TimedOut| format!("not finished after {timeout:?}").into())
+    }
+
+    /// As `run`, with stdout in a file and not on the terminal, as for `parity ... >file`: what the terminal showed, and what the file got.
+    pub(crate) fn run_stdout_apart(self) -> Result<(Outcome, String), Failed> {
+        self.run_apart(r#"out=$1; shift; exec "$@" >"$out""#, "stdout")
+    }
+
+    /// As `run_stdout_apart`, with stderr in the file, as for `parity ... 2>file`.
+    pub(crate) fn run_stderr_apart(self) -> Result<(Outcome, String), Failed> {
+        self.run_apart(r#"out=$1; shift; exec "$@" 2>"$out""#, "stderr")
+    }
+
+    /// Runs SCRIPT, which starts the command with one stream in the file it gets first, named NAME in errors.
+    fn run_apart(mut self, script: &str, name: &str) -> Result<(Outcome, String), Failed> {
+        let file = NamedTempFile::new()?;
+        // The child on the terminal keeps none of the files open here, so a shell opens this one by its name.
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", script, "sh"])
+            .arg(file.path())
+            .arg(self.command.get_program())
+            .args(self.command.get_args())
+            .envs(
+                self.command
+                    .get_envs()
+                    .filter_map(|(name, value)| Some((name, value?))),
+            );
+        self.command = command;
+        let timeout = self.timeout;
+        let terminal = self.run_until_timeout()?;
+        let apart = String::from_utf8_lossy(&fs::read(file.path())?).into_owned();
+        no_secret(&apart)?;
+        match terminal {
+            Ok(terminal) => Ok((terminal, apart)),
+            // A prompt that went into the file is never answered.
+            Err(TimedOut) => {
+                Err(format!("not finished after {timeout:?}, with {name}:\n{apart}").into())
+            }
+        }
     }
 
     pub(crate) fn run_until_timeout(self) -> Result<Result<Outcome, TimedOut>, Failed> {
