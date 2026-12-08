@@ -547,6 +547,34 @@ mod tests {
         all
     }
 
+    // docs/architecture.md, Command line, Rules.
+    #[test]
+    fn command_line_rules() {
+        let cmd = Cli::command();
+        let mut positional = Vec::new();
+        // Not built: without -h, -V and help, which clap adds, and a global option is only on the command that defines it.
+        for c in std::iter::once(&cmd).chain(all_subcommands(&cmd)) {
+            for a in c.get_arguments() {
+                let name = format!("{} {}", c.get_name(), a.get_id());
+                assert!(a.get_short().is_none(), "{name} has a short option");
+                assert!(!a.is_global_set(), "{name} is global");
+                if a.is_positional() {
+                    positional.push(name);
+                }
+            }
+        }
+        assert_eq!(
+            positional,
+            [
+                "targets target_a",
+                "targets target_b",
+                "packages target",
+                "ping target",
+                "completion shell"
+            ]
+        );
+    }
+
     #[test]
     fn completions_have_every_command_and_option() {
         let cmd = Cli::command();
