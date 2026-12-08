@@ -42,7 +42,9 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 ## Versions and releases
 
 - **`parity` and `parity-collect` have versions of their own,** each by SemVer against its own public interface: for `parity` the command line, the output formats, the exit codes and the files it reads and writes; for `parity-collect` the protocol and its internal command line (no argument, `hold`, `attach`, `--version` and the holder's line). A change to the CLI alone brings no new collector, so systems that have it installed get no needless update.
-- **The JSON output starts with a whole number `version`,** 1 today, as `cargo metadata` and `Cargo.lock` have it. Both JSON outputs, of `compare targets` and of `packages`, are objects, so there is room for fields at the top level; `packages` names its target under `target`, as reports name it, and lists its packages under `packages`.
+- **The JSON output starts with a whole number `version`**.
+- **Both JSON outputs, of `compare targets` and of `packages`, are objects,** so there is room for fields at the top level (see [architecture.md](architecture.md#errors-and-output)).
+- **Both JSON outputs share one version,** so a break in either raises it for both. Both are part of the interface of `parity`, which has one version.
 - **Adding a field does not raise the version;** whoever reads the JSON ignores fields it does not know. Removing or renaming a field, or changing its type or meaning, raises it, and is a new major version of `parity`.
 - **The collector's major version is the protocol's major,** so an admin sees which collectors a CLI can use. A break of the protocol gives `parity-collect` a new major version, but not `parity`, since it breaks no user's script.
 - **The protocol has a major and a minor** (see [protocol.md](protocol.md#session)). An addition, such as a new request, raises only the minor, so it does not force every target to upgrade: the major must match, and the collector's minor must be at least the one the CLI needs.
