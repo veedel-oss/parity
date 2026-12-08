@@ -529,9 +529,13 @@ mod tests {
 
     #[test]
     fn compare_needs_a_subcommand() {
-        assert!(parse(&["compare", "a", "b"]).is_err());
-        assert!(parse(&["compare"]).is_err());
-        assert!(parse(&["compare", "--check", "packages", "a", "b"]).is_err());
+        for args in [
+            &["compare", "a", "b"][..],
+            &["compare"],
+            &["compare", "--check", "packages", "targets", "a", "b"],
+        ] {
+            assert!(parse(args).err().unwrap().use_stderr(), "{args:?}");
+        }
     }
 
     fn all_subcommands(cmd: &clap::Command) -> Vec<&clap::Command> {
