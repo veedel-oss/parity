@@ -92,6 +92,8 @@ CLI  ◀═══════════ protocol ════════▶  
 
 The checks of steps 1 and 3 are in [collect-mode.md](collect-mode.md#attaching).
 
+Everything the escalation session prints, the prompt of sudo or su and their own messages, goes to the terminal, or to the CLI's stderr when there is none, never to its stdout. So stdout carries only the output of the `parity` command: with `--format json > file` the file holds nothing but the JSON document, and the prompt stays on the terminal, also with stderr in a file.
+
 ### Version and path
 
 The hold line carries the protocol version, so a collector the CLI cannot use is reported before anyone is asked for that machine's password. The first message of every session carries it too, in an encoding that never changes (see Protocol). The message says what to do: install or upgrade the package `parity-collect` on the target, or upgrade `parity` if the collector speaks a newer major of the protocol.
