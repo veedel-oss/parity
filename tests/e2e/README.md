@@ -25,7 +25,7 @@ The static binaries are built, and `make copyright` generates the copyright file
 - `parity-collect` run by hand with an argument it does not know, with the exact message and exit code
 - `ping`, `packages` and `compare targets` with sudo, with su and as root
 - the whole package list of `packages`, against `dpkg-query`
-- the JSON of `packages`: an object with `version` and the target
+- the JSON of `packages`: the whole output is one object with `version`, the target without its user name and the packages
 - with stdout in a file, sudo's prompt on the terminal and nothing but the JSON in the file
 - with stderr in a file, sudo's prompt still on the terminal and not in the file
 - escalation and connection errors, and the checks of the installed `parity-collect`, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))

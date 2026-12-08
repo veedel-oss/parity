@@ -1,4 +1,4 @@
-//! `packages` and `compare targets` with sudo, and `parity-collect` run by hand.
+//! `packages` and `compare targets` with sudo, the JSON of `packages` as root, and `parity-collect` run by hand.
 
 use libtest_mimic::Failed;
 use serde_json::Value;
@@ -37,13 +37,22 @@ fn packages(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
+/// As root without escalation, so without a terminal: the whole output is one JSON document, and the user name of the target is not in it.
 fn packages_json(vms: &Vms) -> Result<(), Failed> {
-    vms.parity("packages --format json vm1")
-        .password("testerpw")
-        .run()?
-        .exit(0)?
-        .line("  \"version\": 1,")?
-        .line("  \"target\": \"vm1\",")?;
+    let out = vms
+        .parity("packages --format json --become none root@vm1")
+        .piped()?;
+    let text = &out.exit(0)?.text;
+    let json: Value =
+        serde_json::from_str(text).map_err(|e| format!("not one JSON document ({e}):\n{text}"))?;
+    let packages = json["packages"].as_array().map_or(0, Vec::len);
+    if json["version"] != 1 || json["target"] != "vm1" || packages == 0 {
+        return Err(format!(
+            "version {}, target {} and {packages} packages, want version 1, target \"vm1\" and some packages",
+            json["version"], json["target"]
+        )
+        .into());
+    }
     Ok(())
 }
 
