@@ -28,12 +28,15 @@ use ssh::{Become, Connection, SshOptions};
 
 pub use default::DEFAULT_FS_EXCLUDES;
 
+const EXIT_CODES_HELP: &str =
+    "Exit codes of 'parity compare targets': 0 identical, 1 differences found, 2 error.";
+
 #[derive(Parser)]
 #[command(
     name = "parity",
     version,
     about = "Compare two Linux machines and show where they differ",
-    after_help = "Exit codes of compare targets: 0 identical, 1 differences found, 2 error."
+    after_help = EXIT_CODES_HELP
 )]
 struct Cli {
     #[command(subcommand)]
@@ -43,6 +46,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum CompareCmd {
     /// Compare two targets
+    #[command(after_help = EXIT_CODES_HELP)]
     Targets(CompareArgs),
 }
 
@@ -535,6 +539,16 @@ mod tests {
             &["compare", "--check", "packages", "targets", "a", "b"],
         ] {
             assert!(parse(args).err().unwrap().use_stderr(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn help_shows_the_exit_codes() {
+        let codes =
+            "Exit codes of 'parity compare targets': 0 identical, 1 differences found, 2 error.";
+        for args in [&["--help"][..], &["compare", "targets", "--help"]] {
+            let help = parse(args).err().unwrap().to_string();
+            assert!(help.contains(codes), "{args:?}: {help}");
         }
     }
 
