@@ -65,10 +65,16 @@ pub fn validate_target(t: &str) -> Result<()> {
         bail!("empty target");
     }
     if t.starts_with('-') {
-        bail!("invalid target '{t}': a target must not start with '-'");
+        bail!(
+            "invalid target '{}': a target must not start with '-'",
+            hostname(t)
+        );
     }
     if t.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        bail!("invalid target {t:?}: contains whitespace or control characters");
+        bail!(
+            "invalid target {:?}: contains whitespace or control characters",
+            hostname(t)
+        );
     }
     Ok(())
 }
@@ -664,6 +670,30 @@ mod tests {
             "alias-1",
         ] {
             assert!(validate_target(t).is_ok(), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn invalid_target_messages_hide_the_user() {
+        for (t, want) in [
+            (
+                "-oProxyCommand=x",
+                "invalid target '-oProxyCommand=x': a target must not start with '-'",
+            ),
+            (
+                "-alice@host",
+                "invalid target 'host': a target must not start with '-'",
+            ),
+            (
+                "alice@host x",
+                r#"invalid target "host x": contains whitespace or control characters"#,
+            ),
+            (
+                "ssh://alice@host\x1b[2J",
+                r#"invalid target "ssh://host\u{1b}[2J": contains whitespace or control characters"#,
+            ),
+        ] {
+            assert_eq!(validate_target(t).unwrap_err().to_string(), want, "{t:?}");
         }
     }
 
