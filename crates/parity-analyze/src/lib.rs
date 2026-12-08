@@ -260,6 +260,13 @@ fn completion(shell: Shell) -> Vec<u8> {
     script
 }
 
+// Not print!: it panics if writing fails, for example into a closed pipe.
+fn write_out(out: &mut impl Write, what: &str, text: &[u8]) -> Result<()> {
+    out.write_all(text)
+        .and_then(|()| out.flush())
+        .map_err(|e| Error(format!("cannot write {what}: {e}")))
+}
+
 // Not unit tested: the exit code of a real process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
 pub fn main(args: Vec<OsString>) -> i32 {
@@ -306,24 +313,26 @@ fn run(cli: Cli) -> Result<i32> {
                     "{hostname} has no dpkg database; package collection supports Debian-based systems only"
                 )));
             };
-            match format {
-                Format::Text => print!(
-                    "{}",
-                    report::packages_text(&list, color::of(color, &std::io::stdout()))
-                ),
-                Format::Json => print!("{}", report::packages_json(&hostname, &list)),
-            }
+            let text = match format {
+                Format::Text => report::packages_text(&list, color::of(color, &std::io::stdout())),
+                Format::Json => report::packages_json(&hostname, &list),
+            };
+            write_out(
+                &mut std::io::stdout().lock(),
+                "the package list",
+                text.as_bytes(),
+            )?;
             Ok(0)
         }
         Cmd::Compare {
             cmd: CompareCmd::Targets(a),
         } => compare_targets(&a),
         Cmd::Completion { shell } => {
-            let mut stdout = std::io::stdout().lock();
-            stdout
-                .write_all(&completion(shell))
-                .and_then(|()| stdout.flush())
-                .map_err(|e| Error(format!("cannot write the completion script: {e}")))?;
+            write_out(
+                &mut std::io::stdout().lock(),
+                "the completion script",
+                &completion(shell),
+            )?;
             Ok(0)
         }
     }
@@ -407,10 +416,11 @@ fn compare_targets(a: &CompareArgs) -> Result<i32> {
     cb.close()?;
 
     let report = Report::new(targets, packages, filesystem, notes);
-    match a.format {
-        Format::Text => print!("{}", report.text(color::of(a.color, &std::io::stdout()))),
-        Format::Json => print!("{}", report.json()),
-    }
+    let text = match a.format {
+        Format::Text => report.text(color::of(a.color, &std::io::stdout())),
+        Format::Json => report.json(),
+    };
+    write_out(&mut std::io::stdout().lock(), "the report", text.as_bytes())?;
     Ok(report.exit_code())
 }
 
@@ -426,6 +436,54 @@ mod tests {
         assert_eq!(parse_size("1g"), Ok(1 << 30));
         assert!(parse_size("x").is_err());
         assert!(parse_size("99999999999G").is_err());
+    }
+
+    // Fails as a closed pipe does, on writing or only on flushing.
+    #[derive(Default)]
+    struct Out {
+        fail_write: bool,
+        fail_flush: bool,
+        written: Vec<u8>,
+        flushed: bool,
+    }
+
+    impl Write for Out {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_flush {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.flushed = true;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn output_is_written_and_flushed() {
+        let mut out = Out::default();
+        write_out(&mut out, "the report", b"a\nb").unwrap();
+        assert_eq!(out.written, b"a\nb");
+        assert!(out.flushed);
+    }
+
+    #[test]
+    fn a_closed_pipe_is_an_error() {
+        for (fail_write, fail_flush) in [(true, false), (false, true)] {
+            let mut out = Out {
+                fail_write,
+                fail_flush,
+                ..Out::default()
+            };
+            let e = write_out(&mut out, "the report", b"a\n").unwrap_err();
+            assert_eq!(e.0, "cannot write the report: broken pipe");
+        }
     }
 
     fn parse(args: &[&str]) -> std::result::Result<Cli, clap::Error> {
