@@ -43,8 +43,10 @@ impl Vms {
         let mut command = Command::new(&self.bin);
         let first = args.next().expect("a command");
         command.arg(first);
-        if first == "compare" {
-            command.arg(args.next().expect("a subcommand of compare"));
+        if first == "compare"
+            && let Some(subcommand) = args.next()
+        {
+            command.arg(subcommand);
         }
         command.arg("--ssh-config").arg(&self.ssh_config).args(args);
         // Checks of colours set them themselves.
