@@ -294,7 +294,8 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Ping { conn, target } => {
             let mut c = Connection::open(&target, &conn.options())?;
             c.ping()?;
-            println!("{}", ping_line(&c.hostname, &c.remote));
+            let line = ping_line(&c.hostname, &c.remote) + "\n";
+            write_out(&mut std::io::stdout().lock(), "the result", line.as_bytes())?;
             c.close()?;
             Ok(0)
         }
