@@ -554,11 +554,14 @@ mod tests {
         for shell in [Shell::Bash, Shell::Fish, Shell::Zsh] {
             let script = String::from_utf8(completion(shell)).unwrap();
             for sub in all_subcommands(&cmd) {
-                assert!(
-                    script.contains(sub.get_name()),
-                    "{} missing for {shell:?}",
-                    sub.get_name()
-                );
+                let name = sub.get_name();
+                // What only a command gives: the name alone is also in the help texts of fish and zsh.
+                let command = match shell {
+                    Shell::Bash => format!(",{name})"),
+                    Shell::Fish => format!("-a \"{name}\""),
+                    Shell::Zsh => format!("({name})"),
+                };
+                assert!(script.contains(&command), "{name} missing for {shell:?}");
                 // Without those clap adds (--help, --version).
                 for long in sub.get_arguments().filter_map(|a| a.get_long()) {
                     let option = if shell == Shell::Fish {
