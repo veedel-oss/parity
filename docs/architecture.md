@@ -187,14 +187,14 @@ Colours never change the text: every coloured piece ends with a reset, columns a
 
 ## Command line
 
-The commands and options are fixed for the first release: renaming or removing one breaks the scripts that use it. They are the ones `parity --help` and `parity <command> --help` show, and the [README](../README.md#usage) lists them with examples.
+The commands and options are fixed for the first release: renaming or removing one breaks the scripts that use it. They are the ones `parity --help` and `parity <command> --help` show, and the [README](../README.md#usage) lists them with examples. clap adds `-h`/`--help` to every command but `help`, `-V`/`--version` to `parity`, and the subcommand `help` to `parity` and `parity compare`; they are part of the command line.
 
 ### Rules
 
 1. Positional arguments are only what a command acts on: the targets, and the shell of `completion`. Everything else is an option. An argument never changes its meaning later; something new gets a new subcommand or a new option. That is why comparing two targets is `compare targets`, not `compare`.
-2. The top level has the commands that act on targets (`compare`, `packages`, `ping`) and `completion`. A new top-level word is for a new kind of thing only.
+2. The top level has the commands that act on targets (`compare`, `packages`, `ping`), `completion` and clap's `help`. A new top-level word is for a new kind of thing only.
 3. One name per meaning: an option has the same name in every command (`--color`, `--format` and `--become` have the same name in every command that has them), and "target" is the only word for a machine Parity inspects.
-4. Options come after the command. There are no global options and no short options ([Names](#names)).
+4. Options come after the command. There are no global options.
 5. Exit codes are those of `diff`, in every command: 0 identical or done, 1 different (`compare targets`), 2 error.
 6. Completion is loaded the same way for good: `source <(parity completion bash)` ([Completions](#completions)).
 
@@ -202,7 +202,6 @@ The commands and options are fixed for the first release: renaming or removing o
 
 | Choice | Why |
 | --- | --- |
-| no short options | they can be added later without breaking anything, but once released never removed |
 | `--parity-collect-path` | follows rsync's `--rsync-path`, with the name of the binary it points to |
 | `--with-mtime`, not `--compare-mtime` | the option does not repeat the command |
 | `--reveal-sensitive-metadata` | says in its name that it discloses something, since a size can give away the length of a secret; it never includes the hash |
