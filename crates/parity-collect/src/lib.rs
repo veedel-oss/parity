@@ -75,7 +75,8 @@ pub fn main(args: &[OsString]) -> u8 {
             };
         }
         Command::Unknown => {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "parity-collect: started by the parity CLI over SSH, not meant to be run by hand"
             );
             return 2;
@@ -88,7 +89,7 @@ pub fn main(args: &[OsString]) -> u8 {
     {
         Ok(()) => 0,
         Err((code, e)) => {
-            eprintln!("parity-collect: {e}");
+            let _ = writeln!(std::io::stderr(), "parity-collect: {e}");
             code
         }
     }

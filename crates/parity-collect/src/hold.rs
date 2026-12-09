@@ -24,7 +24,8 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
         _ => None,
     };
     if nonce.is_none() {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "parity-collect hold: started by the parity CLI over SSH, not meant to be run by hand"
         );
         return 2;
@@ -32,12 +33,15 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
     let exe = match std::fs::read_link("/proc/self/exe") {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("parity-collect hold: cannot find own binary: {e}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "parity-collect hold: cannot find own binary: {e}"
+            );
             return 1;
         }
     };
     if let Err(e) = check_safe_path(&exe) {
-        eprintln!("parity-collect hold: {e}");
+        let _ = writeln!(std::io::stderr(), "parity-collect hold: {e}");
         return 3;
     }
     let exe = std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str());
