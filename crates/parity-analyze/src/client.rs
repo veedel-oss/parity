@@ -60,8 +60,13 @@ pub trait Client: Transport {
 
     // `None` if the target has no dpkg database.
     fn dpkg_packages(&mut self) -> Result<Option<Vec<Package>>> {
+        self.dpkg_packages_up_to(MAX_DPKG_STATUS)
+    }
+
+    // dpkg_packages with the limit of the status database as an argument, so that a test can use a small one.
+    fn dpkg_packages_up_to(&mut self, max_status: u64) -> Result<Option<Vec<Package>>> {
         self.send(&Request::DpkgStatus)?;
-        let status = match self.chunks(MAX_DPKG_STATUS)? {
+        let status = match self.chunks(max_status)? {
             Ok(d) => d,
             Err((ErrorKind::NotFound, _)) => return Ok(None),
             Err((_, m)) => bail!(
@@ -357,6 +362,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn dpkg_status_up_to_its_limit() {
+        let status = |size: usize| {
+            FakeConnection::new("a", move |r| match r {
+                Request::DpkgStatus => vec![Response::Chunk(vec![0; size]), Response::ChunkEnd],
+                Request::Walk(_) => vec![Response::WalkEnd],
+                other => panic!("unexpected request {other:?}"),
+            })
+        };
+        // A limit of 64 bytes keeps the test fast: at MAX_DPKG_STATUS it copies and parses 256 MiB. parity-proto's test pins that value.
+        assert!(status(64).dpkg_packages_up_to(64).unwrap().is_some());
+        let e = status(65).dpkg_packages_up_to(64).unwrap_err();
+        assert_eq!(e.0, "a sent more data than requested");
+    }
+
+    // Cheap at the real limit: the CLI refuses the chunk before it copies it.
     #[test]
     fn dpkg_status_over_the_limit_is_refused() {
         let over = usize::try_from(MAX_DPKG_STATUS).unwrap() + 1;
