@@ -1,17 +1,14 @@
 //! Requests over an open connection.
 
 use parity_proto::{
-    Entry, ErrorKind, FileKind, ReadFileRequest, Request, Response, SensitivePolicy, WalkRequest,
+    Entry, ErrorKind, FileKind, MAX_DPKG_STATUS, MAX_READ, ReadFileRequest, Request, Response,
+    SensitivePolicy, WalkRequest,
 };
 
 use crate::error::{Result, bail};
 use crate::files;
 use crate::packages::{self, Package};
 use crate::ssh::random_nonce;
-
-// Largest dpkg journal entry read. An entry holds the records of the
-// packages one dpkg step changed, usually a few kilobytes.
-const MAX_JOURNAL_ENTRY: u64 = 64 * 1024 * 1024;
 
 // File content, or the error collect mode reported for it.
 pub type FileResult = std::result::Result<Vec<u8>, (ErrorKind, String)>;
@@ -49,10 +46,10 @@ pub trait Client: Transport {
         loop {
             match self.recv()? {
                 Response::Chunk(b) => {
-                    data.extend_from_slice(&b);
-                    if data.len() as u64 > max {
+                    if data.len() as u64 + b.len() as u64 > max {
                         bail!("{} sent more data than requested", self.hostname());
                     }
+                    data.extend_from_slice(&b);
                 }
                 Response::ChunkEnd => return Ok(Ok(data)),
                 Response::Error { kind, message } => return Ok(Err((kind, message))),
@@ -64,7 +61,7 @@ pub trait Client: Transport {
     // `None` if the target has no dpkg database.
     fn dpkg_packages(&mut self) -> Result<Option<Vec<Package>>> {
         self.send(&Request::DpkgStatus)?;
-        let status = match self.chunks(u64::MAX)? {
+        let status = match self.chunks(MAX_DPKG_STATUS)? {
             Ok(d) => d,
             Err((ErrorKind::NotFound, _)) => return Ok(None),
             Err((_, m)) => bail!(
@@ -110,7 +107,7 @@ pub trait Client: Transport {
         for path in names {
             let req = ReadFileRequest {
                 path: path.clone(),
-                max_size: MAX_JOURNAL_ENTRY,
+                max_size: MAX_READ,
                 sensitive: SensitivePolicy::default(),
             };
             match self.read_file(req)? {
@@ -358,6 +355,17 @@ mod tests {
             e.0,
             format!("cannot read the dpkg journal entry /var/lib/dpkg/updates/0001 on a: {quoted}")
         );
+    }
+
+    #[test]
+    fn dpkg_status_over_the_limit_is_refused() {
+        let over = usize::try_from(MAX_DPKG_STATUS).unwrap() + 1;
+        let mut c = FakeConnection::new("a", move |r| match r {
+            Request::DpkgStatus => vec![Response::Chunk(vec![0; over]), Response::ChunkEnd],
+            other => panic!("unexpected request {other:?}"),
+        });
+        let e = c.dpkg_packages().unwrap_err();
+        assert_eq!(e.0, "a sent more data than requested");
     }
 
     #[test]

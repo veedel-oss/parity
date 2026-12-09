@@ -828,7 +828,7 @@ fn read_file_limits_and_errors() {
         read(long.into_bytes(), 100, vec![], false),
         Err(ErrorKind::Io)
     );
-    assert_eq!(session::MAX_READ, 64 << 20);
+    assert_eq!(MAX_READ, 64 << 20);
 }
 
 #[test]

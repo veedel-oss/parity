@@ -3,18 +3,14 @@
 use std::io::{self, Read, Write};
 
 use parity_proto::{
-    ErrorKind, Hello, MAX_REQUEST_FRAME, PROTOCOL, ReadFileRequest, Request, Response, read_frame,
-    write_frame,
+    ErrorKind, Hello, MAX_DPKG_STATUS, MAX_READ, MAX_REQUEST_FRAME, PROTOCOL, ReadFileRequest,
+    Request, Response, read_frame, write_frame,
 };
 
 use crate::fs::{self, OpenError};
 use crate::sensitive::{self, Sensitive};
 use crate::{path, sys, walk};
 
-// Largest file content sent for a [`Request::ReadFile`].
-pub const MAX_READ: u64 = 64 * 1024 * 1024;
-// Largest dpkg status database sent.
-pub const MAX_DPKG_STATUS: u64 = 256 * 1024 * 1024;
 pub const DPKG_STATUS: &[u8] = b"/var/lib/dpkg/status";
 
 // What collect mode reads that no request names. Fixed on a target
