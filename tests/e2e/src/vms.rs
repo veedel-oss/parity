@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{OnceLock, PoisonError, RwLock, RwLockWriteGuard};
@@ -86,6 +87,11 @@ impl Vms {
                 .map_err(|e| format!("building the runner image: {e}"))?,
         };
 
+        // qemu runs as the image's user: it gets the group of the host's /dev/kvm, for hosts where only that group may open it.
+        let kvm_group = fs::metadata("/dev/kvm")
+            .map_err(|e| format!("/dev/kvm: {e}"))?
+            .gid();
+
         let work = tempfile::tempdir()?;
         let key = work.path().join("key");
         run(Command::new("ssh-keygen")
@@ -96,7 +102,7 @@ impl Vms {
         let mut ssh_config = String::new();
         let mut containers = Vec::new();
         for vm in NAMES {
-            let container = start_vm(&runner, vm, &image, &cache, &public_key)?;
+            let container = start_vm(&runner, vm, &image, &cache, &public_key, kvm_group)?;
             let port = container.get_host_port_ipv4(2222.tcp())?;
             write!(
                 ssh_config,
@@ -404,6 +410,7 @@ fn start_vm(
     image: &str,
     cache: &Path,
     public_key: &str,
+    kvm_group: u32,
 ) -> Result<Container<GenericImage>, Failed> {
     let key = public_key.trim();
     let user_data = format!(
@@ -429,11 +436,11 @@ chpasswd:
 "
     );
     let script = format!(
-        "qemu-img create -q -f qcow2 -F qcow2 -b /cache/{image} /vm.qcow2 8G
-        genisoimage -quiet -output /seed.iso -volid cidata -joliet -rock /seed
+        "qemu-img create -q -f qcow2 -F qcow2 -b /cache/{image} vm.qcow2 8G
+        genisoimage -quiet -output seed.iso -volid cidata -joliet -rock /seed
         exec qemu-system-x86_64 -enable-kvm -cpu host -m 1024 -smp 2 \
-            -drive file=/vm.qcow2,if=virtio \
-            -drive file=/seed.iso,if=virtio,format=raw \
+            -drive file=vm.qcow2,if=virtio \
+            -drive file=seed.iso,if=virtio,format=raw \
             -nic user,model=virtio-net-pci,hostfwd=tcp::2222-:22 \
             -display none -serial stdio -monitor none"
     );
@@ -452,7 +459,8 @@ chpasswd:
             format!("instance-id: {vm}\n").into_bytes(),
         )
         // The VMs have known passwords: their ssh only on the loopback.
-        .with_host_config_modifier(|config| {
+        .with_host_config_modifier(move |config| {
+            config.group_add = Some(vec![kvm_group.to_string()]);
             config.devices = Some(vec![DeviceMapping {
                 path_on_host: Some("/dev/kvm".into()),
                 path_in_container: Some("/dev/kvm".into()),

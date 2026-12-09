@@ -8,4 +8,9 @@ RUN apt-get update \
         qemu-system-x86 \
         qemu-utils \
         genisoimage \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 runner \
+    && useradd --uid 1000 --gid 1000 --create-home runner
+
+USER 1000:1000
+WORKDIR /home/runner
