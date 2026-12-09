@@ -59,22 +59,23 @@ impl Default for SshOptions {
     }
 }
 
-// One starting with `-` could be read as an ssh option.
+// One starting with `-` could be read as an ssh option. That rejects no real target: no valid user name (POSIX) or host name
+// (RFC 1123) starts with `-`, and OpenSSH refuses both too, even after `--`.
 pub fn validate_target(t: &str) -> Result<()> {
     if t.is_empty() {
         bail!("empty target");
     }
-    if t.starts_with('-') {
-        bail!(
-            "invalid target '{}': a target must not start with '-'",
-            hostname(t)
-        );
-    }
+    let name = hostname(t);
+    let note = if name == t {
+        ""
+    } else {
+        " (user name not shown)"
+    };
     if t.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        bail!(
-            "invalid target {:?}: contains whitespace or control characters",
-            hostname(t)
-        );
+        bail!("invalid target {name:?}{note}: contains whitespace or control characters");
+    }
+    if t.starts_with('-') {
+        bail!("invalid target '{name}'{note}: a target must not start with '-'");
     }
     Ok(())
 }
@@ -682,15 +683,23 @@ mod tests {
             ),
             (
                 "-alice@host",
-                "invalid target 'host': a target must not start with '-'",
+                "invalid target 'host' (user name not shown): a target must not start with '-'",
             ),
             (
                 "alice@host x",
-                r#"invalid target "host x": contains whitespace or control characters"#,
+                r#"invalid target "host x" (user name not shown): contains whitespace or control characters"#,
+            ),
+            (
+                "my user@host",
+                r#"invalid target "host" (user name not shown): contains whitespace or control characters"#,
             ),
             (
                 "ssh://alice@host\x1b[2J",
-                r#"invalid target "ssh://host\u{1b}[2J": contains whitespace or control characters"#,
+                r#"invalid target "ssh://host\u{1b}[2J" (user name not shown): contains whitespace or control characters"#,
+            ),
+            (
+                "-x\x1b[2J",
+                r#"invalid target "-x\u{1b}[2J": contains whitespace or control characters"#,
             ),
         ] {
             assert_eq!(validate_target(t).unwrap_err().to_string(), want, "{t:?}");
