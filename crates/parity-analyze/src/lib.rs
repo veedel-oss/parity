@@ -35,7 +35,7 @@ const EXIT_CODES_HELP: &str =
 #[command(
     name = "parity",
     version,
-    about = "Compare two Linux machines and show where they differ",
+    about = "Compare two Linux machines (targets) and show where they differ",
     after_help = EXIT_CODES_HELP
 )]
 struct Cli {

@@ -1,16 +1,16 @@
-# Comparing a system with a fresh install of its release
+# Comparing a target with a fresh install of its release
 
-Use this to find out what was added or changed on a legacy or manually set up machine, for example before describing it as infrastructure as code.
+Use this to find out what was added or changed on a legacy or manually set up target, for example before describing it as infrastructure as code.
 
 ## 1. Set up the base
 
-Install a fresh machine (a VM is enough) with the same release and architecture as the system to inspect, for example Debian 12 on amd64. Use the same installation method where you know it (netinst, cloud image, debootstrap), because each brings a slightly different package set. Do not configure anything on it apart from SSH access and sudo for your user.
+Install a fresh machine (a VM is enough) with the same release and architecture as the legacy target, for example Debian 12 on amd64. Use the same installation method where you know it (netinst, cloud image, debootstrap), because each brings a slightly different package set. Do not configure anything on it apart from SSH access and sudo for your user.
 
-Install the same version of `parity-collect` on both machines, for example with its Debian package, so that its files compare as identical.
+Install the same version of `parity-collect` on both targets, for example with its Debian package, so that its files compare as identical.
 
 ## 2. Compare
 
-Put the base first, so `+` (only on the system) marks what was added and `-` what was removed:
+Put the base first, so `+` (only on the legacy target) marks what was added and `-` what was removed:
 
 ```bash
 parity compare targets base-vm legacy-host
@@ -24,14 +24,14 @@ parity compare targets \
   base-vm legacy-host
 ```
 
-For scripts, `--format json` prints the same result as JSON. The exit code is 0 if the machines are identical, 1 if they differ and 2 if the comparison could not be completed.
+For scripts, `--format json` prints the same result as JSON. The exit code is 0 if the targets are identical, 1 if they differ and 2 if the comparison could not be completed.
 
 ## 3. Read the result
 
-- **Packages**: packages only on the system were installed on top of the base. A different version usually means the system is not up to date, or the base is newer; update both or compare against a base from the same point release.
-- **Files only on the system**: added configuration, local scripts, data. A directory that exists on one side only is shown once, with the number of entries below it.
+- **Packages**: packages only on the legacy target were installed on top of the base. A different version usually means the legacy target is not up to date, or the base is newer; update both or compare against a base from the same point release.
+- **Files only on the legacy target**: added configuration, local scripts, data. A directory that exists on one side only is shown once, with the number of entries below it.
 - **Changed files**: type, mode, owner, group, size, link target and content are compared. Text files get a unified diff. A directory with changes below it is listed as changed, with the number of differences below it. Modification times are not compared unless you add `--with-mtime`.
-- **Skipped on purpose**: sensitive paths such as `/etc/shadow` or SSH host keys are compared by type, mode, owner and group only. Their content never leaves the machine. Files above the hash size limit (`--max-hash-size`, default 64M) are compared by metadata only.
+- **Skipped on purpose**: sensitive paths such as `/etc/shadow` or SSH host keys are compared by type, mode, owner and group only. Their content never leaves the target. Files above the hash size limit (`--max-hash-size`, default 64M) are compared by metadata only.
 - Owners and groups are compared as numeric UIDs and GIDs. System users created in a different order get different numbers and show up as differences.
 
 Expected differences between any two installations: SSH host keys (sensitive, skipped), `/etc/hostname`, `/etc/hosts`, `/etc/machine-id`, network configuration, `/var/lib/dpkg` and `/var/lib/apt` state files.

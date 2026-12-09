@@ -2,32 +2,32 @@
 
 <img alt="Parity logo" width="128" src="./assets/logo.svg">
 
-Parity compares two Linux machines and shows where they differ, from files and config to packages. Two static binaries, the CLI and a collector for the targets, read-only on the systems it inspects.
+Parity compares two Linux machines (targets) and shows where they differ, from files and config to packages. Two static binaries, the CLI and a read-only collector for the targets.
 
 Kölsche Aussprache: *Ob jleich oder nit, Parity weiß et.*
 
 ## Why Parity?
 
-Clusters drift. Two nodes that should be identical slowly diverge: a changed config file here, a different package version there. Parity finds these differences quickly, so you can see at a glance whether two systems are really the same.
+Clusters drift. Two nodes that should be identical slowly diverge: a changed config file here, a different package version there. Parity finds these differences quickly, so you can see at a glance whether two targets are really the same.
 
-It also helps with infrastructure as code for existing systems: compare a legacy or manually set up machine with a fresh install of the same release (for example Debian 11) and see exactly what was added or changed on top.
+It also helps with infrastructure as code: compare a legacy or manually set up target with a fresh install of the same release (for example Debian 11) and see exactly what was added or changed on top.
 
 ## Features
 
 - Compares installed package versions
-- Compares the file systems of two machines (paths, permissions, ownership, size and checksums), configuration such as `/etc` included
+- Compares the file systems of two targets (paths, permissions, ownership, size and checksums), configuration such as `/etc` included
 - Shows a diff for every text file whose content differs
-- Gives a fast overview of whether two systems differ, and where
-- Read-only: Parity reports differences and never changes a system
-- Runs on any Linux you can reach over SSH, old or new: fully static binaries written in Rust, no libraries or runtimes needed on the target systems
+- Gives a fast overview of whether two targets differ, and where
+- Read-only: Parity reports differences and never changes a target
+- Runs on any Linux you can reach over SSH, old or new: fully static binaries written in Rust, no libraries or runtimes needed on the targets
 
 ## Status
 
-Parity is in early development. It runs on x86_64 Linux, and its package comparison supports Debian-based systems only. It is tested on Debian 10 to 13, on the workstation as well as on the targets.
+Parity is in early development. It runs on x86_64 Linux, and its package comparison supports Debian-based targets only. It is tested on Debian 10 to 13, on the workstation as well as on the targets.
 
 ## How it works
 
-Parity comes as two programs. On your workstation, `parity` is the CLI. For each machine you want to compare, the CLI connects over SSH and starts the collector `parity-collect` there, with sudo (or su, if you prefer). The collector runs as root to read the whole file system, but it only ever reads. It answers the CLI's requests and exits when the run is over. The CLI compares the results locally.
+Parity comes as two programs. On your workstation, `parity` is the CLI. For each target you want to compare, the CLI connects over SSH and starts the collector `parity-collect` there, with sudo (or su, if you prefer). The collector runs as root to read the whole file system, but it only ever reads. It answers the CLI's requests and exits when the run is over. The CLI compares the results locally.
 
 Each target only needs `parity-collect`, a running SSH server and sudo or su. No SSH port forwarding is needed.
 
@@ -37,17 +37,17 @@ Each target only needs `parity-collect`, a running SSH server and sudo or su. No
 
 **Access:** only users who can become root on a target can inspect it with Parity. Parity adds no access of its own. Secrets such as `/etc/shadow` or SSH host keys are left out of reports by default.
 
-**Content:** the collector hashes every file with XXH3-128, a fast hash that is not cryptographic, and the CLI compares the hashes of the same path on both machines. That finds every accidental change, but it is no proof against tampering: someone who can write a file on one machine could shape it to hash like the file on the other. Parity is not an integrity checker.
+**Content:** the collector hashes every file with XXH3-128, a fast hash that is not cryptographic, and the CLI compares the hashes of the same path on both targets. That finds every accidental change, but it is no proof against tampering: someone who can write a file on one target could shape it to hash like the file on the other. Parity is not an integrity checker.
 
 ## Installation
 
-Install `parity` on your workstation and `parity-collect` on every machine you want to compare. Each has [releases](https://github.com/veedel-oss/parity/releases) of its own, with two files to install from:
+Install `parity` on your workstation and `parity-collect` on every target you want to compare. Each has [releases](https://github.com/veedel-oss/parity/releases) of its own, with two files to install from:
 
 - `parity_<version>_amd64.deb` and `parity-collect_<version>_amd64.deb`, the Debian packages for Debian and its derivatives. They install `/usr/bin/parity` and `/usr/bin/parity-collect`:
 
   ```bash
   sudo apt install ./parity_<version>_amd64.deb           # on your workstation
-  sudo apt install ./parity-collect_<version>_amd64.deb   # on each machine to compare
+  sudo apt install ./parity-collect_<version>_amd64.deb   # on each target to compare
   ```
 
 - `parity-<version>-x86_64-unknown-linux-musl` and `parity-collect-<version>-x86_64-unknown-linux-musl`, the same static binaries on their own, for any other Linux:
@@ -59,7 +59,7 @@ Install `parity` on your workstation and `parity-collect` on every machine you w
 
   Keep the release's `LICENSES` with the binary: it holds the license notices of Parity and of everything linked into the binary, which the package installs as `/usr/share/doc/<package>/copyright`.
 
-Use the latest release of each, and the same version of `parity-collect` on the machines you compare, so that its own files compare as identical. `parity` checks the collector on each machine before it asks for that machine's password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root if its binary or a directory above it does not belong to root, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them ([details](docs/collect-mode.md#the-binary-run-as-root)). `parity` checks the same in the target's shell before it starts the collector, and refuses any ACL there. So install it as above, owned by root with mode 0755, in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
+Use the latest release of each, and the same version of `parity-collect` on the targets you compare, so that its own files compare as identical. `parity` checks the collector on each target before it asks for that target's password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root if its binary or a directory above it does not belong to root, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them ([details](docs/collect-mode.md#the-binary-run-as-root)). `parity` checks the same in the target's shell before it starts the collector, and refuses any ACL there. So install it as above, owned by root with mode 0755, in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
 
 ## Usage
 
@@ -116,12 +116,12 @@ source <(parity completion zsh)    # ~/.zshrc, after compinit
 parity completion fish | source    # ~/.config/fish/config.fish
 ```
 
-To find out what was added or changed on a system compared with a fresh install of its release, see [Comparing a system with a fresh install](docs/compare-with-base-install.md).
+To find out what was added or changed on a target compared with a fresh install of its release, see [Comparing a target with a fresh install](docs/compare-with-base-install.md).
 
 ## Roadmap
 
 - Support for more distributions
-- Comparison against a saved snapshot instead of two live machines
+- Comparison against a saved snapshot instead of two live targets
 - Export of differences as Ansible or Terraform code
 
 ## Contributing

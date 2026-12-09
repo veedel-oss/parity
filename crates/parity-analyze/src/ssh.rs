@@ -81,7 +81,7 @@ pub fn validate_target(t: &str) -> Result<()> {
 }
 
 // The target as reports and messages show it: without the user name, which
-// is the operator's login, not part of the machine. See docs/decisions.md.
+// is the operator's login, not part of the target. See docs/decisions.md.
 pub fn hostname(target: &str) -> String {
     let (scheme, rest) = match target.strip_prefix("ssh://") {
         Some(r) => ("ssh://", r),

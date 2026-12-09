@@ -7,7 +7,7 @@ Milestones 1 (end-to-end skeleton), 2 (comparison of packages), 3 (comparison of
 ## Later
 
 - Package collection for more distributions beyond Debian.
-- Comparison against a saved snapshot instead of two live machines.
+- Comparison against a saved snapshot instead of two live targets.
 - Export of differences as Ansible or Terraform code.
 - Smarter hashing on very large file systems (hash only files whose size matches on both sides, or in a second pass).
 - aarch64: build it, run the e2e tests on an arm runner, then release it, as a binary and as an arm64 package.

@@ -4,7 +4,7 @@ Guidance for automated coding agents and contributors working in this repository
 
 ## Project
 
-Parity compares two Linux machines and reports differences in files, configuration and installed packages. Written in Rust, statically linked against musl, runs on every Linux system reachable over SSH. AGPL-3.0-or-later. Part of the GitHub organisation veedel-oss. Read `docs/architecture.md` first.
+Parity compares two Linux machines (targets) and reports differences in files, configuration and installed packages. Written in Rust, statically linked against musl, runs on every Linux system reachable over SSH. AGPL-3.0-or-later. Part of the GitHub organisation veedel-oss. Read `docs/architecture.md` first.
 
 ## Core principles
 
@@ -13,7 +13,7 @@ Parity compares two Linux machines and reports differences in files, configurati
 - All analysis lives in the CLI side, which runs without special privileges.
 - All communication runs over the SSH session (stdin and stdout). Do not require SSH port forwarding.
 - Privilege escalation on the target uses sudo by default or su. The password never passes through Parity: no password option, never read, stored or relayed by Parity. The prompt runs over the terminal.
-- Parity never changes the systems it inspects.
+- Parity never changes the targets it inspects.
 - Collect mode never sends the content or hash of a sensitive path, whatever the user opts in to (`docs/decisions.md`, Reading the target).
 - Output never shows the SSH user name of a target: not in reports, messages or errors, apart from clap's own errors about a rejected command line (`docs/decisions.md`, Output, name and distribution).
 

@@ -25,7 +25,7 @@ Read [docs/architecture.md](docs/architecture.md). It explains how the CLI and c
 
 Some principles are fixed, and changes that break them will not be merged:
 
-- Parity never changes the systems it inspects. Collect mode runs as root, is read-only, writes no files, leaves access times unchanged and exits when the session ends.
+- Parity never changes the targets it inspects. Collect mode runs as root, is read-only, writes no files, leaves access times unchanged and exits when the session ends.
 - Collect mode only collects raw data and sends it back. Parsing, comparison and reports belong in the CLI (`parity-analyze`), which runs without privileges.
 - All communication runs over the stdin and stdout of the SSH session, using the system's `ssh`. No port forwarding, no embedded SSH library.
 - Passwords for sudo or su never pass through Parity. They are typed on the user's terminal.
@@ -37,7 +37,7 @@ Open an issue first for:
 - a new, renamed or removed command or option. The names are fixed since the first release, and renaming one breaks the scripts that use it.
 - support for a further distribution's package database. Collect mode sends the raw database files and the CLI parses them, as for dpkg today.
 
-Additions to the built-in list of sensitive paths (`crates/parity-collect/src/sensitive.rs`) and to the [default excludes](crates/parity-analyze/src/default.rs) are welcome as pull requests. Explain why the path holds secrets or always differs between machines.
+Additions to the built-in list of sensitive paths (`crates/parity-collect/src/sensitive.rs`) and to the [default excludes](crates/parity-analyze/src/default.rs) are welcome as pull requests. Explain why the path holds secrets or always differs between targets.
 
 ## Development setup
 

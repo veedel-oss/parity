@@ -4,7 +4,7 @@ How Parity works, for anyone who wants to understand or change it. Why it works 
 
 ## Purpose
 
-Parity compares two Linux machines, their installed packages, configuration files and file system, and reports where they differ. Typical uses are finding configuration drift in a cluster, and comparing a legacy or manually set up system with a fresh install of the same release, for example Debian 12, to bring existing machines under infrastructure as code.
+Parity compares two Linux machines (targets), their installed packages, configuration files and file system, and reports where they differ. Typical uses are finding configuration drift in a cluster, and comparing a legacy or manually set up target with a fresh install of the same release, for example Debian 12, to bring it under infrastructure as code.
 
 It runs on every Linux system that can be reached over SSH. Package collection supports Debian first.
 
@@ -58,7 +58,7 @@ The CLI runs the system's `ssh`, so the user's keys, agent, ssh config and jump 
 | `--become` | For |
 | --- | --- |
 | `sudo` (default) | an SSH user who may use sudo |
-| `su` | systems without sudo; su asks for root's password |
+| `su` | targets without sudo; su asks for root's password |
 | `none` | an SSH user who is root |
 
 The password never passes through Parity. There is no password option, and the prompt of sudo or su appears on the user's terminal, where the user types the password. With two targets the prompts come one after the other, then both are collected in parallel.
@@ -96,7 +96,7 @@ Everything the escalation session prints, the prompt of sudo or su and their own
 
 ### Version and path
 
-The hold line carries the protocol version, so a collector the CLI cannot use is reported before anyone is asked for that machine's password. The first message of every session carries it too, in an encoding that never changes (see Protocol). The message says what to do: install or upgrade the package `parity-collect` on the target, or upgrade `parity` if the collector speaks a newer major of the protocol.
+The hold line carries the protocol version, so a collector the CLI cannot use is reported before anyone is asked for that target's password. The first message of every session carries it too, in an encoding that never changes (see Protocol). The message says what to do: install or upgrade the package `parity-collect` on the target, or upgrade `parity` if the collector speaks a newer major of the protocol.
 
 The CLI runs `parity-collect` from the SSH user's `PATH`, or the path given with `--parity-collect-path`. The escalated command uses the absolute path the holder reports, so sudo's `secure_path` and su's environment do not matter, and the same binary runs in both sessions. A missing binary therefore always shows up in the unprivileged session.
 
@@ -157,9 +157,9 @@ A directory present on one side only is reported once, with the number of entrie
 
 ### Content hash
 
-The content hash is XXH3-128 (`xxhash-rust`), which is not a cryptographic hash. Parity compares the same path on two machines whose root it trusts anyway: whoever can change `/etc` or `/usr` can also change what collect mode reports. The chance that two different files at one path get the same 128-bit hash by accident is about 2⁻¹²⁸. XXH3 is much faster than SHA-256 and needs no further crates on the root side.
+The content hash is XXH3-128 (`xxhash-rust`), which is not a cryptographic hash. Parity compares the same path on two targets whose root it trusts anyway: whoever can change `/etc` or `/usr` can also change what collect mode reports. The chance that two different files at one path get the same 128-bit hash by accident is about 2⁻¹²⁸. XXH3 is much faster than SHA-256 and needs no further crates on the root side.
 
-It does not resist deliberately crafted collisions: someone who can write a file on one machine could shape it to hash like the file on the other, and Parity would report both as identical. Parity is therefore no integrity checker. Hashes of sensitive paths are never sent (see [decisions.md](decisions.md#reading-the-target)). For a file whose content differs, the report shows the first 6 bytes of both hashes.
+It does not resist deliberately crafted collisions: someone who can write a file on one target could shape it to hash like the file on the other, and Parity would report both as identical. Parity is therefore no integrity checker. Hashes of sensitive paths are never sent (see [decisions.md](decisions.md#reading-the-target)). For a file whose content differs, the report shows the first 6 bytes of both hashes.
 
 ### Content diffs
 
@@ -234,4 +234,4 @@ There are no man pages: `parity <command> --help` is the reference.
 - [security-review.md](security-review.md): the review of collect mode
 - [maintaining.md](maintaining.md): toolchain, builds, releases, the Debian packages and the settings on GitHub
 - [tests/e2e/README.md](../tests/e2e/README.md): what the e2e tests cover
-- [compare-with-base-install.md](compare-with-base-install.md): comparing a system with a fresh install of the same release
+- [compare-with-base-install.md](compare-with-base-install.md): comparing a target with a fresh install of the same release

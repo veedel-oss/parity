@@ -6,12 +6,12 @@ Recommends: openssh-server | ssh-server
 Section: admin
 Priority: optional
 Homepage: https://github.com/veedel-oss/parity
-Description: Collector of Parity, which compares two Linux machines
- Parity compares two Linux machines over SSH and shows where they differ:
- installed Debian packages, and the whole file system, with a diff for every
- text file whose content differs, such as in /etc.
+Description: Collector of Parity, which compares two Linux machines (targets)
+ Parity compares two Linux machines (targets) over SSH and shows where they
+ differ: installed Debian packages, and the whole file system, with a diff for
+ every text file whose content differs, such as in /etc.
  .
- This package holds the collector for the machines to compare. The parity
- CLI starts it over SSH, with sudo or su, for one run. It runs as root, only
- reads, and sends what it finds to the CLI: Parity never changes the systems
+ This package holds the collector for the targets to compare. The parity CLI
+ starts it over SSH, with sudo or su, for one run. It runs as root, only
+ reads, and sends what it finds to the CLI: Parity never changes the targets
  it inspects.

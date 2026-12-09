@@ -30,9 +30,9 @@ The static binaries are built, and `make copyright` generates the copyright file
 - with stderr in a file, sudo's prompt still on the terminal and not in the file
 - escalation and connection errors, and the checks of the installed `parity-collect`, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))
 - colours on a terminal, none with `NO_COLOR`, a dumb `TERM` or `--color never`, and into a pipe with `--color always`
-- a machine compared with itself is identical, and `/proc/kmsg`, bound to another path, is never read
+- a target compared with itself is identical, and `/proc/kmsg`, bound to another path, is never read
 - two fresh installs compare as identical, and changes made to one show up
-- the whole report, as text and as JSON, and with the two machines swapped, against the files in [expected/](expected/), for a scenario ([scenario.sh](scenario.sh)) with:
+- the whole report, as text and as JSON, and with the two targets swapped, against the files in [expected/](expected/), for a scenario ([scenario.sh](scenario.sh)) with:
   - one of each kind of difference
   - packages:
     - installed on one side

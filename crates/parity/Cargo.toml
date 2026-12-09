@@ -1,6 +1,6 @@
 [package]
 name = "parity"
-description = "Compare two Linux machines and show where they differ"
+description = "Compare two Linux machines (targets) and show where they differ"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
