@@ -13,7 +13,7 @@ Please include:
 - the command you ran, its output and its exit code (0 identical, 1 differences found, 2 error)
 - how privileges were escalated (`--become sudo`, `su` or `none`)
 
-Reports can contain host names, paths and file contents. Remove anything you would not want to publish before you post it.
+Make sure your report does not contain host names, user names, addresses, private paths or file contents.
 
 ## Reporting security issues
 
