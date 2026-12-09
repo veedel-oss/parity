@@ -93,7 +93,7 @@ parity compare targets --become su host-a host-b
 | `--sensitive PATTERN` | Treat more paths as sensitive (`*` matches within a name), may be repeated |
 | `--reveal-sensitive-metadata` | Also report size, modification time and link target of sensitive paths. Their hash and content are never sent |
 | `--max-hash-size SIZE` | Larger files are compared by metadata only. Default: `64M` |
-| `--max-diff-size SIZE` | Larger files get no content diff. Default: `1M` |
+| `--max-diff-size SIZE` | Larger files get no content diff, at most `64M`. Default: `1M` |
 | `--no-diff` | No content diffs |
 | `--with-mtime` | Also report differing modification times |
 | `--format json` | JSON for scripts instead of the report, an object that starts with `version` |

@@ -131,7 +131,8 @@ pub trait Client: Transport {
     }
 
     fn read_file(&mut self, req: ReadFileRequest) -> Result<FileResult> {
-        let max = req.max_size;
+        // Collect mode sends at most MAX_READ, whatever was asked for.
+        let max = req.max_size.min(MAX_READ);
         self.send(&Request::ReadFile(req))?;
         self.chunks(max)
     }
@@ -287,6 +288,16 @@ mod tests {
         let mut c = FakeConnection::new("a", |_| vec![not_found()]);
         let e = c.read_file(read(4)).unwrap().unwrap_err();
         assert_eq!(e, (ErrorKind::NotFound, "gone".to_string()));
+    }
+
+    #[test]
+    fn read_file_never_takes_more_than_collect_mode_sends() {
+        let over = usize::try_from(MAX_READ).unwrap() + 1;
+        let mut c = FakeConnection::new("a", move |_| {
+            vec![Response::Chunk(vec![0; over]), Response::ChunkEnd]
+        });
+        let e = c.read_file(read(u64::MAX)).unwrap_err();
+        assert_eq!(e.0, "a sent more data than requested");
     }
 
     #[test]
