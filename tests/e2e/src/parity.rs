@@ -96,8 +96,13 @@ impl<'a> Run<'a> {
 
     /// Types Ctrl-C once FLAG is set and every password has been typed, so
     /// the test decides when it comes, not a delay.
-    pub(crate) fn interrupt_when(mut self, flag: &'a AtomicBool, timeout: Duration) -> Self {
+    pub(crate) fn interrupt_when(mut self, flag: &'a AtomicBool) -> Self {
         self.interrupt = Some(flag);
+        self
+    }
+
+    /// In place of the default of 600 s.
+    pub(crate) fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }

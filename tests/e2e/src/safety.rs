@@ -79,7 +79,8 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
             .parity("compare targets --check filesystem --max-hash-size 128G vm1 vm2")
             .password("testerpw")
             .password("testerpw")
-            .interrupt_when(&hashing, TIMEOUT)
+            .interrupt_when(&hashing)
+            .timeout(TIMEOUT)
             .run_until_timeout();
         finished.store(true, Ordering::SeqCst);
         outcome

@@ -1,11 +1,16 @@
 //! `packages` and `compare targets` with sudo, the JSON of `packages` as root, and `parity-collect` run by hand.
 
+use std::time::Duration;
+
 use libtest_mimic::Failed;
 use serde_json::Value;
 
 use crate::parity::PROMPT;
 use crate::vms::Vms;
 use crate::{Access, Test};
+
+/// A prompt that does not reach the terminal is never answered: the run ends only at its timeout.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("packages", Access::Reads, packages),
@@ -61,6 +66,7 @@ fn sudo_prompt_not_on_stdout(vms: &Vms) -> Result<(), Failed> {
     let (terminal, stdout) = vms
         .parity("packages --format json vm1")
         .password("testerpw")
+        .timeout(PROMPT_TIMEOUT)
         .run_stdout_apart()?;
     let wrong = |what: &str| Failed::from(format!("stdout {what}:\n{}", stdout.escape_debug()));
     let prompt = regex::Regex::new(PROMPT)?;
@@ -82,6 +88,7 @@ fn sudo_prompt_with_stderr_apart(vms: &Vms) -> Result<(), Failed> {
     let (terminal, stderr) = vms
         .parity("packages vm1")
         .password("testerpw")
+        .timeout(PROMPT_TIMEOUT)
         .run_stderr_apart()?;
     let prompt = regex::Regex::new(PROMPT)?;
     if stderr.lines().any(|line| prompt.is_match(line)) {
