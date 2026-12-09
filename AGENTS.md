@@ -15,7 +15,7 @@ Parity compares two Linux machines and reports differences in files, configurati
 - Privilege escalation on the target uses sudo by default or su. The password never passes through Parity: no password option, never read, stored or relayed by Parity. The prompt runs over the terminal.
 - Parity never changes the systems it inspects.
 - Collect mode never sends the content or hash of a sensitive path, whatever the user opts in to (`docs/decisions.md`, Reading the target).
-- Output never shows the SSH user name of a target: not in reports, messages or errors (`docs/decisions.md`, Output, name and distribution).
+- Output never shows the SSH user name of a target: not in reports, messages or errors, apart from clap's own errors about a rejected command line (`docs/decisions.md`, Output, name and distribution).
 
 ## Workspace layout
 
