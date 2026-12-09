@@ -285,7 +285,11 @@ pub fn main(args: Vec<OsString>) -> i32 {
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{}", error_line(&e, color::of(color, &std::io::stderr())));
+            let _ = writeln!(
+                std::io::stderr(),
+                "{}",
+                error_line(&e, color::of(color, &std::io::stderr()))
+            );
             EXIT_ERROR
         }
     }

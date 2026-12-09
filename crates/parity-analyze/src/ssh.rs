@@ -3,7 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, BufWriter, Read};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write as _};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -164,7 +164,7 @@ impl StderrForward {
             for line in BufReader::new(r).split(b'\n') {
                 let Ok(line) = line else { break };
                 let line = String::from_utf8_lossy(&line).trim_end().to_string();
-                eprintln!("[{hostname}] {line}");
+                let _ = writeln!(std::io::stderr(), "[{hostname}] {line}");
                 let mut k = keep.lock().unwrap();
                 k.push(line);
                 if k.len() > 20 {
@@ -470,7 +470,7 @@ impl Connection {
             if let Some(h) = hold_line(&self.hostname, &line)? {
                 return Ok(h);
             }
-            eprintln!("[{}] {}", self.hostname, line.trim_end());
+            let _ = writeln!(std::io::stderr(), "[{}] {}", self.hostname, line.trim_end());
         }
         bail!("no answer from parity-collect on {}", self.hostname)
     }
