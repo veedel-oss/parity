@@ -110,8 +110,32 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+// Widest cell of a table, in chars, so that one long field cannot pad every row to its width.
+const MAX_CELL: usize = 80;
+
+fn cut(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    s.chars().take(max - 1).chain(['…']).collect()
+}
+
+// The header of a target's column: the name is cut, so that its side stays visible.
+fn side_header(target: &str, side: &str) -> String {
+    let marker = format!(" ({side})");
+    format!("{}{marker}", cut(target, MAX_CELL - marker.chars().count()))
+}
+
 // Cells are padded outside their colour, so the columns line up as without.
 fn table(o: &mut String, colors: Colors, rows: &[Vec<(String, Style)>]) {
+    let rows: Vec<Vec<(String, Style)>> = rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|(s, style)| (cut(s, MAX_CELL), *style))
+                .collect()
+        })
+        .collect();
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths: Vec<usize> = (0..cols)
         .map(|i| {
@@ -122,7 +146,7 @@ fn table(o: &mut String, colors: Colors, rows: &[Vec<(String, Style)>]) {
                 .unwrap_or(0)
         })
         .collect();
-    for r in rows {
+    for r in &rows {
         let mut line = String::from("  ");
         for ((cell, style), w) in r.iter().zip(&widths) {
             let pad = w - cell.chars().count();
@@ -153,8 +177,8 @@ fn text_packages(out: &mut String, colors: Colors, p: &PackageDiff, a: &str, b: 
     let mut rows = vec![header(&[
         "PACKAGE",
         "ARCH",
-        &format!("{a} (a)"),
-        &format!("{b} (b)"),
+        &side_header(a, "a"),
+        &side_header(b, "b"),
     ])];
     let show = |version: &str, status: &crate::packages::Status| match status.note() {
         None => version.to_string(),
@@ -552,6 +576,41 @@ Result: differences found
             s.contains("Packages: identical\n\nResult: identical\n"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn table_cuts_long_cells() {
+        let long = format!("ä{}", "n".repeat(199));
+        let exact = "e".repeat(80);
+        let rows = |style| {
+            vec![
+                vec![(long.clone(), style), ("x".to_string(), style)],
+                vec![("short".to_string(), style), (exact.clone(), style)],
+            ]
+        };
+        let cut = format!("ä{}…", "n".repeat(78));
+        let mut o = String::new();
+        table(&mut o, Colors(false), &rows(Style::Plain));
+        let short = format!("short{}", " ".repeat(75));
+        assert_eq!(o, format!("  {cut}  x\n  {short}  {exact}\n"));
+
+        let mut o = String::new();
+        table(&mut o, Colors(true), &rows(Style::Red));
+        let red = |s: &str| format!("\x1b[31m{s}\x1b[0m");
+        let lines = [
+            format!("  {}  {}\n", red(&cut), red("x")),
+            format!("  {}{}  {}\n", red("short"), " ".repeat(75), red(&exact)),
+        ];
+        assert_eq!(o, lines.concat());
+    }
+
+    #[test]
+    fn side_header_keeps_the_side() {
+        assert_eq!(side_header("host-a", "a"), "host-a (a)");
+        let exact = "e".repeat(76);
+        assert_eq!(side_header(&exact, "b"), format!("{exact} (b)"));
+        let long = "l".repeat(100);
+        assert_eq!(side_header(&long, "a"), format!("{}… (a)", "l".repeat(75)));
     }
 
     #[test]

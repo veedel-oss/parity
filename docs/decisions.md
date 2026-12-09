@@ -69,7 +69,7 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
   | indenting entries by depth | entries would mix with the changes indented below them, and the markers would leave the first column |
 
 - **A directory with differences below it is listed as changed,** in text and JSON, with their number, so a change deep in a tree shows at every level above it. It counts as a difference only with changes of its own, so the counts do not grow with the depth of a tree.
-- **Package differences are a table whose columns fit their content:** names, architectures and versions are single words.
+- **Package differences are a table whose columns fit their content, up to 80 characters:** a longer cell is cut to 79 and `…` in the text, so one field from a target cannot widen every row; JSON keeps the full value.
 - **Colours on a terminal, decided as git and GNU tools do** (see [architecture.md](architecture.md#colours)): `--color` as `ls`, `grep` and `git` name it, and `NO_COLOR` as most command line tools honour it. `--color` wins over `NO_COLOR`, since an option is the more deliberate choice in a call. Colours never change the text: without the escape codes the output is the plain one, in the same layout.
 - **The colours are a few escape codes of Parity's own,** with `std::io::IsTerminal` to detect a terminal, so no crate for terminal colours enters `parity`, as none does through clap (see [Protocol and dependencies](#protocol-and-dependencies)).
 - **No rsync.** A comparison with rsync depends too much on the network setup: sudo on both targets, and SSH port forwarding between them for itemized changes.
