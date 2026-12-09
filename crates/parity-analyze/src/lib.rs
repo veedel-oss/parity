@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
@@ -260,11 +260,15 @@ fn completion(shell: Shell) -> Vec<u8> {
     script
 }
 
-// Not print!: it panics if writing fails, for example into a closed pipe.
+// Not print!: it panics if writing fails, for example into a closed pipe. A closed pipe (`| head`) ends the output quietly, with
+// the command's normal exit code.
 fn write_out(out: &mut impl Write, what: &str, text: &[u8]) -> Result<()> {
-    out.write_all(text)
-        .and_then(|()| out.flush())
-        .map_err(|e| Error(format!("cannot write {what}: {e}")))
+    match out.write_all(text).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+            Err(Error(format!("cannot write {what}: {e}")))
+        }
+        _ => Ok(()),
+    }
 }
 
 // Not unit tested: the exit code of a real process, e2e tests.
@@ -439,27 +443,27 @@ mod tests {
         assert!(parse_size("99999999999G").is_err());
     }
 
-    // Fails as a closed pipe does, on writing or only on flushing.
+    // Fails with the given error, on writing or only on flushing.
     #[derive(Default)]
     struct Out {
-        fail_write: bool,
-        fail_flush: bool,
+        fail_write: Option<ErrorKind>,
+        fail_flush: Option<ErrorKind>,
         written: Vec<u8>,
         flushed: bool,
     }
 
     impl Write for Out {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            if self.fail_write {
-                return Err(std::io::ErrorKind::BrokenPipe.into());
+            if let Some(kind) = self.fail_write {
+                return Err(kind.into());
             }
             self.written.extend_from_slice(buf);
             Ok(buf.len())
         }
 
         fn flush(&mut self) -> std::io::Result<()> {
-            if self.fail_flush {
-                return Err(std::io::ErrorKind::BrokenPipe.into());
+            if let Some(kind) = self.fail_flush {
+                return Err(kind.into());
             }
             self.flushed = true;
             Ok(())
@@ -474,16 +478,31 @@ mod tests {
         assert!(out.flushed);
     }
 
-    #[test]
-    fn a_closed_pipe_is_an_error() {
-        for (fail_write, fail_flush) in [(true, false), (false, true)] {
-            let mut out = Out {
-                fail_write,
-                fail_flush,
+    fn failing(kind: ErrorKind) -> [Out; 2] {
+        [
+            Out {
+                fail_write: Some(kind),
                 ..Out::default()
-            };
+            },
+            Out {
+                fail_flush: Some(kind),
+                ..Out::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn a_closed_pipe_ends_quietly() {
+        for mut out in failing(ErrorKind::BrokenPipe) {
+            write_out(&mut out, "the report", b"a\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn other_write_errors_are_errors() {
+        for mut out in failing(ErrorKind::StorageFull) {
             let e = write_out(&mut out, "the report", b"a\n").unwrap_err();
-            assert_eq!(e.0, "cannot write the report: broken pipe");
+            assert_eq!(e.0, "cannot write the report: no storage space");
         }
     }
 

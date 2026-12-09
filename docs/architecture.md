@@ -169,6 +169,8 @@ Only regular files get a content diff: those whose hashes differ, that are not s
 
 An error for a single path, for example while hashing, is listed and makes the exit code 2, since the comparison is then incomplete. Files that vanish during the walk are ignored.
 
+A reader that closes the pipe early, such as `head`, ends the output quietly: no message, and the command's normal exit code. Any other error while writing the output, such as a full disk, is an error with exit code 2.
+
 Reports and messages name a target without its user name (see [decisions.md](decisions.md#output-name-and-distribution)).
 
 The report for people explains its markers first, as in `diff`: `-` only on the first target, `+` only on the second, `~` changed. Then each entry follows in the order of the walk, with a blank line between entries: the marker, the full path and its type, and the changes indented below, without columns, so a long path or type never moves other lines. `--format json` is for scripts, with the entries in the same order, in the section `filesystem` (with `filesystem_root`).
