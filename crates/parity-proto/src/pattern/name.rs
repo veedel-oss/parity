@@ -2,10 +2,6 @@
 
 use super::parse::{ClassItem, Token};
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the rule sets, still to come")
-)]
 pub(crate) fn matches(tokens: &[Token], name: &[u8]) -> bool {
     let (mut p, mut n) = (tokens, name);
     // The tokens after the last `AnyRun` and the name where they were last tried.
