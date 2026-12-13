@@ -1182,9 +1182,35 @@ impl Drop for Restore {
     }
 }
 
+// Removes the fixtures of the test below that a killed run left behind, which `remove_dir_all` cannot remove while their `d` is not
+// searchable. A fixture of a process that still runs stays.
+fn remove_old_unstatable_fixtures() {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(entries) = std::fs::read_dir(env!("CARGO_TARGET_TMPDIR")) else {
+        return;
+    };
+    let own = std::process::id().to_string();
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name.to_str().and_then(|n| {
+            n.strip_prefix("parity-test-")?
+                .strip_suffix("-exclude-unstatable")
+        }) else {
+            continue;
+        };
+        if pid != own && std::path::Path::new("/proc").join(pid).exists() {
+            continue;
+        }
+        let _ =
+            std::fs::set_permissions(e.path().join("d"), std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(e.path());
+    }
+}
+
 #[test]
 fn walk_skips_an_entry_that_is_excluded_as_a_file_and_cannot_be_stated() {
     use std::os::unix::fs::PermissionsExt;
+    remove_old_unstatable_fixtures();
     let t = TempDir::new("exclude-unstatable");
     std::fs::create_dir(t.path("d")).unwrap();
     std::fs::write(t.path("d/f"), b"").unwrap();
