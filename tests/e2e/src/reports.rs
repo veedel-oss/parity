@@ -119,8 +119,9 @@ fn patterns(vms: &Vms) -> Result<(), Failed> {
         vms,
         "--check filesystem \
             --exclude /scenario/hash --exclude /scenario/main --exclude /scenario/mtime \
-            --exclude /scenario/patterns/*.tmp --exclude /scenario/patterns/*/cache \
-            --exclude /scenario/patterns/log-*-old \
+            --exclude /scenario/patterns/*.tmp --exclude !/scenario/patterns/a.tmp \
+            --exclude /scenario/patterns/**/cache \
+            --exclude /scenario/patterns/log-20[0-9][0-9]-old \
             --sensitive /scenario/patterns/secrets --sensitive /scenario/patterns/*.pem \
             root@vm1 root@vm2",
     )?

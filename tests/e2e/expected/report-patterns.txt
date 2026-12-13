@@ -9,6 +9,14 @@ Files below /: 5 differences
 
 ~ /scenario/patterns (directory, 5 differences below)
 
+~ /scenario/patterns/a.tmp (file)
+    content: 5c73e7e3dcbb -> ccd433e50931
+    --- vm1:/scenario/patterns/a.tmp
+    +++ vm2:/scenario/patterns/a.tmp
+    @@ -1 +1 @@
+    -a
+    +b
+
 ~ /scenario/patterns/cert.pem (file)
     mode: 0644 -> 0600
 
@@ -28,20 +36,6 @@ Files below /: 5 differences
     -a
     +b
 
-~ /scenario/patterns/one (directory, 1 difference below)
-
-~ /scenario/patterns/one/two (directory, 1 difference below)
-
-~ /scenario/patterns/one/two/cache (directory, 1 difference below)
-
-~ /scenario/patterns/one/two/cache/state (file)
-    content: 5c73e7e3dcbb -> ccd433e50931
-    --- vm1:/scenario/patterns/one/two/cache/state
-    +++ vm2:/scenario/patterns/one/two/cache/state
-    @@ -1 +1 @@
-    -a
-    +b
-
 ~ /scenario/patterns/secrets (directory, 1 difference below)
 
 ~ /scenario/patterns/secrets/sub (directory, 1 difference below)
@@ -54,6 +48,6 @@ Skipped on purpose (3):
   /scenario/patterns/secrets/key: sensitive path, content not compared
   /scenario/patterns/secrets/sub/key: sensitive path, content not compared
 
-Excluded: /bin, /boot, /dev, /etc, /etc/ld.so.cache, /etc/prelink.cache, /home, /initrd.img, /initrd.img.old, /lib*, /lost+found, /media, /mnt, /opt, /proc, /root, /run, /sbin, /scenario/hash, /scenario/main, /scenario/mtime, /scenario/patterns/*.tmp, /scenario/patterns/*/cache, /scenario/patterns/log-*-old, /srv, /swap, /swap.img, /sys, /tmp, /usr, /var, /var/cache, /var/lib/*/tmp, /var/lib/apt/lists, /var/lib/systemd, /var/lock, /var/log, /var/run, /var/spool, /var/tmp, /vmlinuz, /vmlinuz.old
+Excluded: /dev, /proc, /sys, /run, /var/run, /var/lock, /boot, /initrd.img, /initrd.img.old, /vmlinuz, /vmlinuz.old, /swap, /swap.img, /tmp, /var/tmp, /var/log, /var/cache, /var/lib/*/tmp, /var/spool, /var/lib/systemd, /media, /mnt, /etc/ld.so.cache, /etc/prelink.cache, /lost+found, /var/lib/apt/lists, /bin, /etc, /home, /lib*, /opt, /root, /sbin, /srv, /usr, /var, /scenario/hash, /scenario/main, /scenario/mtime, /scenario/patterns/*.tmp, !/scenario/patterns/a.tmp, /scenario/patterns/**/cache, /scenario/patterns/log-20[0-9][0-9]-old
 
 Result: differences found

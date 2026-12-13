@@ -12,6 +12,6 @@ Files below /: 1 difference
 ~ /scenario/mtime/touched (file)
     mtime: 1577836800.000000000 -> 1623760200.500000000
 
-Excluded: /bin, /boot, /dev, /etc, /etc/ld.so.cache, /etc/prelink.cache, /home, /initrd.img, /initrd.img.old, /lib*, /lost+found, /media, /mnt, /opt, /proc, /root, /run, /sbin, /scenario/hash, /scenario/main, /scenario/patterns, /srv, /swap, /swap.img, /sys, /tmp, /usr, /var, /var/cache, /var/lib/*/tmp, /var/lib/apt/lists, /var/lib/systemd, /var/lock, /var/log, /var/run, /var/spool, /var/tmp, /vmlinuz, /vmlinuz.old
+Excluded: /dev, /proc, /sys, /run, /var/run, /var/lock, /boot, /initrd.img, /initrd.img.old, /vmlinuz, /vmlinuz.old, /swap, /swap.img, /tmp, /var/tmp, /var/log, /var/cache, /var/lib/*/tmp, /var/spool, /var/lib/systemd, /media, /mnt, /etc/ld.so.cache, /etc/prelink.cache, /lost+found, /var/lib/apt/lists, /bin, /etc, /home, /lib*, /opt, /root, /sbin, /srv, /usr, /var, /scenario/hash, /scenario/main, /scenario/patterns
 
 Result: differences found
