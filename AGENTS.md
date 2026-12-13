@@ -48,8 +48,7 @@ Two binaries: `parity`, with the CLI commands `compare targets`, `packages`, `pi
 - e2e tests are written as `tests/e2e/README.md` describes (How they are written): declare in `TESTS` whether a test only reads the VMs and which state of the scenario it needs, change a VM only through `vms.change`, which undoes it, so that every test passes alone and next to the others. Update expectations with `SNAPSHOTS=overwrite` and check their diff.
 - Dockerfiles pass `hadolint` with strict settings (`.hadolint.yaml`): no findings down to style, base images only from Docker Hub, no labels. Use the version the hadolint action in CI pins (`.github/workflows/ci.yml`); CI checks every file named `Dockerfile`. Disable a rule only where the code is intended, on the line before the instruction, with the reason (`# hadolint ignore=DL3008 # the archive keeps only the current versions`). Base images are pinned by digest; Dependabot proposes new digests for every Dockerfile (`.github/dependabot.yml`).
 - Command and option names are fixed for the first release (`docs/architecture.md`, Command line). Ask before renaming, removing or adding one, and keep the README, the help texts and the docs in step.
-- Tick off steps in `docs/plan.md` as they are done. When a milestone is complete, delete it from the plan and move any lasting decisions into `docs/decisions.md`.
 
 ## Status
 
-The first release supports Debian-based targets on x86_64 only. The architecture, the protocol, privilege escalation and the command line are decided and described in `docs/architecture.md` and the documents it lists; open points are listed there and in `docs/plan.md`.
+The first release supports Debian-based targets on x86_64 only. The architecture, the protocol, privilege escalation and the command line are decided and described in `docs/architecture.md` and the documents it lists; open points are listed there.
