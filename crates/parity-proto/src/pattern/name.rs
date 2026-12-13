@@ -74,7 +74,7 @@ mod tests {
         }
     }
 
-    // The one-name rows of "Git's rules", with their neighbours.
+    // Patterns of one name, each against names that git check-ignore matches and does not match.
     #[test]
     fn git_rules() {
         check(&[

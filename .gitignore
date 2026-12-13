@@ -3,3 +3,5 @@
 /tests/tools/Cargo.lock
 # The e2e tests, a workspace of their own.
 /tests/e2e/target
+# The comparison with git check-ignore, a workspace of its own.
+/tests/gitignore-comparison/target

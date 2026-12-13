@@ -175,7 +175,8 @@ mod tests {
         }
     }
 
-    // Every row of "Git's rules", but `/a[x/y]file`, which is refused.
+    // Each pattern and pair of rules measured with git check-ignore, against the paths it matches and does not match, except
+    // `/a[x/y]file`, which is refused.
     #[test]
     fn git_rules() {
         check(&[

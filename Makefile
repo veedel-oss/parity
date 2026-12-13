@@ -33,16 +33,17 @@ FUZZ_TIME ?= 60
 nightly = rustup toolchain install nightly --profile minimal || rustup run nightly rustc --version
 
 .PHONY: help fmt lint lint-rust lint-shell lint-docker lint-deps deny \
-	build test static copyright build-deb e2e mutants fuzz check clean
+	build test static copyright build-deb e2e gitignore-comparison mutants fuzz check clean
 
 help: ## List the targets
-	@awk 'BEGIN { FS = ":.*## " } /^[a-z0-9-]+:.*## / { printf "  %-12s %s\n", $$1, $$2 }' \
+	@awk 'BEGIN { FS = ":.*## " } /^[a-z0-9-]+:.*## / { printf "  %-20s %s\n", $$1, $$2 }' \
 		$(MAKEFILE_LIST)
 
 fmt: ## Format the Rust code
 	cargo fmt --all
 	cargo fmt --manifest-path fuzz/Cargo.toml
 	cargo fmt --manifest-path tests/e2e/Cargo.toml
+	cargo fmt --manifest-path tests/gitignore-comparison/Cargo.toml
 
 lint: lint-rust lint-shell lint-docker lint-deps deny ## Run all lint checks
 
@@ -50,8 +51,10 @@ lint-rust: ## Check the Rust formatting, run clippy
 	cargo fmt --all --check
 	cargo fmt --manifest-path fuzz/Cargo.toml --check
 	cargo fmt --manifest-path tests/e2e/Cargo.toml --check
+	cargo fmt --manifest-path tests/gitignore-comparison/Cargo.toml --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy --manifest-path tests/e2e/Cargo.toml --all-targets --locked -- -D warnings
+	cargo clippy --manifest-path tests/gitignore-comparison/Cargo.toml --all-targets --locked -- -D warnings
 
 lint-shell: ## Run shellcheck on every *.sh file
 	$(call each,*.sh) shellcheck
@@ -118,6 +121,9 @@ build-deb: static copyright ## Build the Debian packages in target/, with dpkg-d
 e2e: ## Run the e2e tests on VMs with OS (make e2e OS=debian-10)
 	PARITY_E2E_OS=$(OS) cargo test --locked --manifest-path tests/e2e/Cargo.toml
 
+gitignore-comparison: ## Compare the pattern matcher with git check-ignore
+	cargo test --locked --manifest-path tests/gitignore-comparison/Cargo.toml
+
 deny: ## Check the dependencies for advisories, licenses, duplicates and sources
 	$(call install,cargo-deny)
 	$(call tool,cargo-deny) --locked check
@@ -146,7 +152,7 @@ fuzz: ## Run each fuzz target for FUZZ_TIME seconds (make fuzz FUZZ_TIME=600)
 
 # Prerequisites inherit the variable.
 check: export CARGO_BUILD_WARNINGS := deny
-check: lint build test static ## Run everything ci.yml runs
+check: lint build test static gitignore-comparison ## Run everything ci.yml runs
 
 clean: ## Remove the build output
 	cargo clean

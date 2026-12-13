@@ -352,7 +352,7 @@ mod tests {
             b"/a\rb",
             &longest,
             &padded,
-            // The other rows of "Git's rules".
+            // The other patterns measured with git check-ignore.
             b"/*",
             b"/a/?dot",
             b"/a/*",

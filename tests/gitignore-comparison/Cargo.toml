@@ -1,0 +1,15 @@
+# The comparison of the pattern matcher with git check-ignore, a workspace of
+# its own: it calls git, the workspace tests call no external program.
+[package]
+name = "gitignore-comparison"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+parity-proto = { path = "../../crates/parity-proto" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

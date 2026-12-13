@@ -27,6 +27,7 @@ Two binaries: `parity`, with the CLI commands `compare targets`, `packages`, `pi
 - `crates/parity-proto`: shared protocol types
 - `fuzz/`: the fuzz targets, a workspace of their own, never part of a binary (`docs/maintaining.md`, Fuzzing)
 - `tests/e2e`: the e2e tests on VMs, a workspace of their own, never part of a binary (`tests/e2e/README.md`)
+- `tests/gitignore-comparison`: the comparison of the pattern matcher with `git check-ignore`, a workspace of its own that calls git, never part of a binary
 
 `parity-collect` and `parity-analyze` never depend on each other, and `parity` does not depend on `parity-collect`: no CLI code is in the binary that runs as root.
 
