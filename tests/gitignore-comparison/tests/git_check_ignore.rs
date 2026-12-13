@@ -7,6 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 use parity_proto::pattern::{PatternError, RuleSet};
 
+// fuzz/fuzz_targets/pattern_git.rs has the same tree.
 const DIRS: &[&[u8]] = &[b"a", b"a/b", b"a/b/c", b"a/x", b"d", b"e", b"e/f", b"x y"];
 
 const FILES: &[&[u8]] = &[

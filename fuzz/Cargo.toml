@@ -57,3 +57,17 @@ path = "fuzz_targets/dpkg_database.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pattern"
+path = "fuzz_targets/pattern.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pattern_git"
+path = "fuzz_targets/pattern_git.rs"
+test = false
+doc = false
+bench = false

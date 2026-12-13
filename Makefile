@@ -145,6 +145,7 @@ fuzz: ## Run each fuzz target for FUZZ_TIME seconds (make fuzz FUZZ_TIME=600)
 		RUSTUP_TOOLCHAIN=nightly $(call tool,cargo-fuzz) fuzz run "$$t" \
 			-- -max_total_time=$(FUZZ_TIME) || failed="$$failed $$t"; \
 	done; \
+	rm -rf "$${TMPDIR:-/tmp}"/parity-fuzz-pattern-git-*; \
 	if [[ -n "$$failed" ]]; then \
 		echo "error: these fuzz targets failed:$$failed" >&2; \
 		exit 1; \
