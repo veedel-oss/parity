@@ -914,6 +914,79 @@ fn hard_links_to_sensitive_files_are_sensitive() {
     );
 }
 
+// Gives `first`, runs `between` once, then gives `rest`: the session handles every request of `first` before `between` runs.
+struct Then<F: FnOnce()> {
+    first: Cursor<Vec<u8>>,
+    between: Option<F>,
+    rest: Cursor<Vec<u8>>,
+}
+
+impl<F: FnOnce()> io::Read for Then<F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.first.read(buf)?;
+        if n > 0 || buf.is_empty() {
+            return Ok(n);
+        }
+        if let Some(f) = self.between.take() {
+            f();
+        }
+        self.rest.read(buf)
+    }
+}
+
+#[test]
+fn a_hard_link_made_after_the_scan_is_sensitive() {
+    let t = fixture("link-after-scan");
+    let extra = vec![t.pattern("secret")];
+    let read = |p: &str| {
+        Request::ReadFile(ReadFileRequest {
+            path: t.bytes(p),
+            max_size: 100,
+            sensitive: SensitivePolicy {
+                extra: extra.clone(),
+                metadata: false,
+            },
+        })
+    };
+    let walk = WalkRequest {
+        path: t.bytes(""),
+        hash: true,
+        max_hash_size: 100,
+        sensitive: SensitivePolicy {
+            extra: extra.clone(),
+            metadata: false,
+        },
+        ..Default::default()
+    };
+    let mut input = Then {
+        first: Cursor::new(frames(Some(hello()), &[read("secret/key")])),
+        between: Some(|| std::fs::hard_link(t.path("secret/key"), t.path("innocent")).unwrap()),
+        rest: Cursor::new(frames(
+            None,
+            &[read("innocent"), Request::Walk(walk), Request::End],
+        )),
+    };
+    let mut output = Vec::new();
+    assert_eq!(
+        session::run(&mut input, &mut output, &scanning(&t)),
+        Ok(End::Request)
+    );
+    let mut out = &output[..];
+    read_frame(&mut out, MAX_FRAME).unwrap();
+    let (mut kinds, mut entries) = (Vec::new(), Vec::new());
+    while let Some(f) = read_frame(&mut out, MAX_FRAME).unwrap() {
+        match Response::decode(&f).unwrap() {
+            Response::Error { kind, .. } => kinds.push(kind),
+            Response::Entries(v) => entries.extend(v),
+            _ => {}
+        }
+    }
+    assert_eq!(kinds, [ErrorKind::Sensitive, ErrorKind::Sensitive]);
+    let e = find(&entries, &t.bytes("innocent"));
+    assert!(e.sensitive);
+    assert_eq!(e.hash, HashState::Withheld);
+}
+
 #[test]
 fn a_lifted_file_is_not_sensitive() {
     let t = TempDir::new("lifted");

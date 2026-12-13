@@ -45,7 +45,7 @@ pub struct Sensitive {
     builtin: RuleSet,
     // A `!` here lifts only these rules.
     user: RuleSet,
-    // Device and inode of sensitive regular files with more than one link.
+    // Device and inode of sensitive regular files, also those with one link: a link made after the scan is still found.
     linked: HashSet<(u64, u64)>,
 }
 
@@ -102,7 +102,7 @@ impl Sensitive {
         self.builtin.may_cover_at_or_below(p) || self.user.may_cover_at_or_below(p)
     }
 
-    // Notes the sensitive files with more than one link below the directory `fd` at `p`. Stats only names a rule can reach, which
+    // Notes the sensitive regular files below the directory `fd` at `p`. Stats only names a rule can reach, which
     // includes every name below a sensitive directory.
     fn scan(
         &self,
@@ -139,7 +139,7 @@ impl Sensitive {
 }
 
 fn note(st: &libc::stat, linked: &mut HashSet<(u64, u64)>) {
-    if st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_nlink > 1 {
+    if st.st_mode & libc::S_IFMT == libc::S_IFREG {
         linked.insert((st.st_dev, st.st_ino));
     }
 }
@@ -226,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn only_regular_files_with_links_are_noted() {
+    fn only_regular_files_are_noted() {
         // SAFETY: stat is plain data, all zeroes is a valid value.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         let mut linked = HashSet::new();
@@ -239,6 +239,6 @@ mod tests {
             (st.st_mode, st.st_nlink, st.st_ino) = (mode | 0o644, nlink, ino);
             note(&st, &mut linked);
         }
-        assert_eq!(linked, HashSet::from([(0, 3), (0, 4)]));
+        assert_eq!(linked, HashSet::from([(0, 1), (0, 3), (0, 4)]));
     }
 }
