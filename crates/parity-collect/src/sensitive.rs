@@ -111,9 +111,6 @@ impl Sensitive {
         closed: fn() -> bool,
         linked: &mut HashSet<(u64, u64)>,
     ) -> Result<(), String> {
-        if closed() {
-            return Err("session closed".into());
-        }
         let Ok(names) = sys::read_dir_names(fd) else {
             return Ok(());
         };
@@ -121,6 +118,9 @@ impl Sensitive {
             let child = path::join(p, &name);
             if path::too_long(&child) || !self.may_cover(&child) {
                 continue;
+            }
+            if closed() {
+                return Err("session closed".into());
             }
             let Ok(c) = sys::cstring(&name) else { continue };
             let Ok(st) = sys::fstatat(fd.as_raw_fd(), &c) else {

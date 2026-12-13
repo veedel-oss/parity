@@ -935,7 +935,7 @@ fn a_lifted_file_is_not_sensitive() {
     );
 }
 
-// The scan for hard links enters the fixture, `s` and `s/sub`: no other directory.
+// The scan for hard links stats `s`, `s/sub` and `s/sub/key`: not `other`, which no pattern can reach.
 #[test]
 fn the_scan_for_hard_links_enters_only_directories_a_pattern_can_reach() {
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
@@ -944,7 +944,7 @@ fn the_scan_for_hard_links_enters_only_directories_a_pattern_can_reach() {
     std::fs::create_dir(t.path("other")).unwrap();
     std::fs::write(t.path("s/sub/key"), b"key").unwrap();
     std::fs::hard_link(t.path("s/sub/key"), t.path("other/copy")).unwrap();
-    // Closed once the scan enters a fourth directory.
+    // Closed at the fourth name the scan would stat.
     let counting = Config {
         output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 3,
         ..scanning(&t)
@@ -1034,6 +1034,48 @@ fn the_scan_for_hard_links_stops_when_the_session_has_ended() {
             Response::Bye
         ]
     );
+}
+
+// The scan checks for the end of the session at every name it stats.
+#[test]
+fn the_scan_for_hard_links_stops_between_files_when_the_session_has_ended() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = TempDir::new("scanbetween");
+    for name in ["f1", "f2", "f3", "f4"] {
+        std::fs::write(t.path(name), name).unwrap();
+    }
+    std::fs::write(t.path("plain"), b"plain").unwrap();
+    let counting = Config {
+        output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 1,
+        ..scanning(&t)
+    };
+    let (r, _, resp) = session_in(
+        &counting,
+        Some(hello()),
+        &[
+            Request::ReadFile(ReadFileRequest {
+                path: t.bytes("plain"),
+                max_size: 100,
+                sensitive: SensitivePolicy {
+                    extra: vec![t.pattern("f*")],
+                    metadata: false,
+                },
+            }),
+            Request::End,
+        ],
+    );
+    assert_eq!(r, Ok(End::Request));
+    assert_eq!(
+        resp,
+        [
+            Response::Error {
+                kind: ErrorKind::InvalidRequest,
+                message: "session closed".into()
+            },
+            Response::Bye
+        ]
+    );
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
 }
 
 #[test]
