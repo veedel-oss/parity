@@ -183,7 +183,8 @@ impl Walker<'_, '_> {
     // `at` is the parent directory and name, `None` for the start.
     fn entry(&mut self, at: Option<(&OwnedFd, &CStr)>, p: Vec<u8>, st: &libc::stat) -> Entry {
         let kind = sys::file_kind(st.st_mode);
-        let sensitive = self.sensitive.matches(&p) || self.sensitive.is_link_of_sensitive(st);
+        let sensitive = self.sensitive.matches(&p, kind == FileKind::Directory)
+            || self.sensitive.is_link_of_sensitive(st);
         let reveal = !sensitive || self.req.sensitive.metadata;
         let link_target = match (kind, at, reveal) {
             (FileKind::Symlink, Some((dir, name)), true) => {

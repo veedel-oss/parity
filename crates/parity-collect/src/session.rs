@@ -19,6 +19,8 @@ pub const DPKG_STATUS: &[u8] = b"/var/lib/dpkg/status";
 pub struct Config {
     pub dpkg_status: Vec<u8>,
     pub sensitive: Vec<Vec<u8>>,
+    // Where the scan for hard links to sensitive files starts.
+    pub scan_root: Vec<u8>,
     // Whether nobody reads the output any more. Checked during long
     // requests, so collect mode exits soon after the session ends, not only
     // at its next write.
@@ -30,6 +32,7 @@ impl Config {
         Config {
             dpkg_status: DPKG_STATUS.to_vec(),
             sensitive: sensitive::builtin(),
+            scan_root: b"/".to_vec(),
             output_closed: sys::output_closed,
         }
     }
@@ -94,11 +97,11 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
                 return Ok(End::Request);
             }
             Request::DpkgStatus => send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut send),
-            Request::Walk(w) => match cache.get(&config.sensitive, &w.sensitive.extra) {
+            Request::Walk(w) => match cache.get(config, &w.sensitive.extra) {
                 Ok(s) => walk::walk(&w, s, config.output_closed, &mut send),
                 Err(e) => send(error(ErrorKind::InvalidRequest, e)),
             },
-            Request::ReadFile(r) => match cache.get(&config.sensitive, &r.sensitive.extra) {
+            Request::ReadFile(r) => match cache.get(config, &r.sensitive.extra) {
                 Ok(s) => read_file(&r, s, &mut send),
                 Err(e) => send(error(ErrorKind::InvalidRequest, e)),
             },
@@ -115,9 +118,15 @@ struct SensitiveCache {
 }
 
 impl SensitiveCache {
-    fn get(&mut self, builtin: &[Vec<u8>], extra: &[Vec<u8>]) -> Result<&Sensitive, String> {
+    fn get(&mut self, config: &Config, extra: &[Vec<u8>]) -> Result<&Sensitive, String> {
         if self.current.as_ref().is_none_or(|(e, _)| e != extra) {
-            self.current = Some((extra.to_vec(), Sensitive::new(builtin, extra)?));
+            let s = Sensitive::new(
+                &config.sensitive,
+                extra,
+                &config.scan_root,
+                config.output_closed,
+            )?;
+            self.current = Some((extra.to_vec(), s));
         }
         Ok(&self.current.as_ref().expect("just set").1)
     }
@@ -140,7 +149,7 @@ fn read_file(
     if let Err(e) = path::validate(&r.path) {
         return send(error(ErrorKind::InvalidRequest, e));
     }
-    if sensitive.matches(&r.path) {
+    if sensitive.matches(&r.path, false) {
         return send(error(ErrorKind::Sensitive, SENSITIVE));
     }
     send_file(&r.path, r.max_size.min(MAX_READ), Some(sensitive), send)

@@ -26,6 +26,13 @@ impl TempDir {
     fn path(&self, rel: &str) -> PathBuf {
         self.0.join(rel)
     }
+    // A pattern for `rel` below the fixture, whose own path is escaped: a `*`, `?`, `[`, `\` or space in it is literal.
+    fn pattern(&self, rel: &str) -> Vec<u8> {
+        let mut p = escape(&self.bytes(""));
+        p.push(b'/');
+        p.extend_from_slice(rel.as_bytes());
+        p
+    }
     fn bytes(&self, rel: &str) -> Vec<u8> {
         use std::os::unix::ffi::OsStrExt;
         let p = if rel.is_empty() {
@@ -35,6 +42,17 @@ impl TempDir {
         };
         p.as_os_str().as_bytes().to_vec()
     }
+}
+
+fn escape(p: &[u8]) -> Vec<u8> {
+    let mut escaped = Vec::new();
+    for &b in p {
+        if b"*?[\\ ".contains(&b) {
+            escaped.push(b'\\');
+        }
+        escaped.push(b);
+    }
+    escaped
 }
 
 impl Drop for TempDir {
@@ -58,13 +76,22 @@ fn hello() -> Hello {
     Hello::new(env!("CARGO_PKG_VERSION"))
 }
 
-// No built-in sensitive patterns and a dpkg database that does not exist:
-// nothing outside the fixtures is read. Tests of these set their own.
+// No built-in sensitive patterns, and a dpkg database and a start of the scan for hard links that do not exist: nothing outside the
+// fixtures is read. Tests of these set their own.
 fn config() -> Config {
     Config {
         dpkg_status: b"/nonexistent/parity-test/dpkg-status".to_vec(),
         sensitive: Vec::new(),
+        scan_root: b"/nonexistent/parity-test/scan-root".to_vec(),
         output_closed: || false,
+    }
+}
+
+// The scan for hard links starts at the fixture.
+fn scanning(t: &TempDir) -> Config {
+    Config {
+        scan_root: t.bytes(""),
+        ..config()
     }
 }
 
@@ -189,7 +216,11 @@ fn write_error_ends_session() {
 type WalkErrors = Vec<(Vec<u8>, String)>;
 
 fn walk(req: WalkRequest) -> (Vec<Entry>, WalkErrors, usize) {
-    let (r, _, resp) = session(&[Request::Walk(req), Request::End]);
+    walk_in(&config(), req)
+}
+
+fn walk_in(config: &Config, req: WalkRequest) -> (Vec<Entry>, WalkErrors, usize) {
+    let (r, _, resp) = session_in(config, Some(hello()), &[Request::Walk(req), Request::End]);
     assert_eq!(r, Ok(End::Request));
     let mut entries = Vec::new();
     let mut errors = Vec::new();
@@ -243,7 +274,7 @@ fn walk_reports_metadata_hashes_and_links() {
         hash: true,
         max_hash_size: 1000,
         sensitive: SensitivePolicy {
-            extra: vec![t.bytes("secret")],
+            extra: vec![t.pattern("secret/")],
             metadata: false,
         },
         batch_size: 2,
@@ -382,7 +413,7 @@ fn walk_sensitive_metadata_opt_in() {
         hash: true,
         max_hash_size: 1000,
         sensitive: SensitivePolicy {
-            extra: vec![t.bytes("secret")],
+            extra: vec![t.pattern("secret")],
             metadata: true,
         },
         ..Default::default()
@@ -592,7 +623,7 @@ fn read_file_large_content_is_chunked() {
 #[test]
 fn sensitive_content_is_never_sent() {
     let t = fixture("sensitive");
-    let extra = vec![t.bytes("secret")];
+    let extra = vec![t.pattern("secret")];
     for metadata in [false, true] {
         assert_eq!(
             read(t.bytes("secret/key"), 100, extra.clone(), metadata),
@@ -603,7 +634,7 @@ fn sensitive_content_is_never_sent() {
     // metadata opt-in). Which paths the real list holds is a unit test in
     // sensitive.rs.
     let builtin = Config {
-        sensitive: vec![t.bytes("secret"), t.bytes("sub/*.conf")],
+        sensitive: vec![t.pattern("secret"), t.pattern("sub/*.conf")],
         ..config()
     };
     for p in ["secret/key", "sub/a.conf"] {
@@ -708,35 +739,193 @@ fn access_times_never_change() {
 #[test]
 fn hard_links_to_sensitive_files_are_sensitive() {
     let t = fixture("hardlink");
+    let c = scanning(&t);
     std::fs::hard_link(t.path("secret/key"), t.path("innocent")).unwrap();
-    let extra = vec![t.bytes("secret")];
+    let extra = vec![t.pattern("secret")];
     assert_eq!(
-        read(t.bytes("innocent"), 100, extra.clone(), true),
+        read_in(&c, t.bytes("innocent"), 100, extra.clone(), true),
         Err(ErrorKind::Sensitive)
     );
-    let (entries, _, _) = walk(WalkRequest {
-        path: t.bytes(""),
-        hash: true,
-        max_hash_size: 100,
-        sensitive: SensitivePolicy {
-            extra,
-            metadata: false,
+    let (entries, _, _) = walk_in(
+        &c,
+        WalkRequest {
+            path: t.bytes(""),
+            hash: true,
+            max_hash_size: 100,
+            sensitive: SensitivePolicy {
+                extra,
+                metadata: false,
+            },
+            ..Default::default()
         },
-        ..Default::default()
-    });
+    );
     let e = find(&entries, &t.bytes("innocent"));
     assert!(e.sensitive);
     assert_eq!(e.hash, HashState::Withheld);
     assert_eq!(e.size, None);
     // Found by a pattern with a star too.
     assert_eq!(
-        read(t.bytes("innocent"), 100, vec![t.bytes("sec*")], false),
+        read_in(&c, t.bytes("innocent"), 100, vec![t.pattern("sec*")], false),
         Err(ErrorKind::Sensitive)
     );
     // Without the pattern it is an ordinary file.
     assert_eq!(
-        read(t.bytes("innocent"), 100, vec![], false),
+        read_in(&c, t.bytes("innocent"), 100, vec![], false),
         Ok(b"hunter2".to_vec())
+    );
+    // A sensitive file, not a directory, found by each kind of wildcard.
+    std::fs::create_dir(t.path("x")).unwrap();
+    std::fs::write(t.path("x/secret"), b"hunter3").unwrap();
+    std::fs::hard_link(t.path("x/secret"), t.path("sub/copy")).unwrap();
+    for pattern in ["x/se?ret", "x/[s]ecret", "**/secret"] {
+        let extra = vec![t.pattern(pattern)];
+        assert_eq!(
+            read_in(&c, t.bytes("sub/copy"), 100, extra.clone(), false),
+            Err(ErrorKind::Sensitive),
+            "{pattern}"
+        );
+        let (entries, _, _) = walk_in(
+            &c,
+            WalkRequest {
+                path: t.bytes("sub"),
+                hash: true,
+                max_hash_size: 100,
+                sensitive: SensitivePolicy {
+                    extra,
+                    metadata: false,
+                },
+                ..Default::default()
+            },
+        );
+        let e = find(&entries, &t.bytes("sub/copy"));
+        assert!(e.sensitive, "{pattern}");
+        assert_eq!((&e.hash, e.size), (&HashState::Withheld, None), "{pattern}");
+    }
+    assert_eq!(
+        read_in(&c, t.bytes("sub/copy"), 100, vec![], false),
+        Ok(b"hunter3".to_vec())
+    );
+}
+
+#[test]
+fn a_lifted_file_is_not_sensitive() {
+    let t = TempDir::new("lifted");
+    let c = scanning(&t);
+    std::fs::create_dir(t.path("s")).unwrap();
+    for name in ["open", "other"] {
+        std::fs::write(t.path(&format!("s/{name}")), name).unwrap();
+        std::fs::hard_link(t.path(&format!("s/{name}")), t.path(name)).unwrap();
+    }
+    let lifted = [b"!".as_slice(), &t.pattern("s/open")].concat();
+    let extra = vec![t.pattern("s/*"), lifted];
+    assert_eq!(
+        read_in(&c, t.bytes("open"), 100, extra.clone(), false),
+        Ok(b"open".to_vec())
+    );
+    assert_eq!(
+        read_in(&c, t.bytes("other"), 100, extra, false),
+        Err(ErrorKind::Sensitive)
+    );
+}
+
+// The scan for hard links enters the fixture, `s` and `s/sub`: no other directory.
+#[test]
+fn the_scan_for_hard_links_enters_only_directories_a_pattern_can_reach() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = TempDir::new("reach");
+    std::fs::create_dir_all(t.path("s/sub")).unwrap();
+    std::fs::create_dir(t.path("other")).unwrap();
+    std::fs::write(t.path("s/sub/key"), b"key").unwrap();
+    std::fs::hard_link(t.path("s/sub/key"), t.path("other/copy")).unwrap();
+    // Closed once the scan enters a fourth directory.
+    let counting = Config {
+        output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 3,
+        ..scanning(&t)
+    };
+    assert_eq!(
+        read_in(
+            &counting,
+            t.bytes("other/copy"),
+            100,
+            vec![t.pattern("s/sub")],
+            false
+        ),
+        Err(ErrorKind::Sensitive)
+    );
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 3);
+}
+
+// No rule can reach the start of the scan: it is not even opened.
+#[test]
+fn the_scan_for_hard_links_skips_a_start_no_pattern_can_reach() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = fixture("unreached");
+    let counting = Config {
+        output_closed: || {
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        ..scanning(&t)
+    };
+    let elsewhere = vec![b"/nonexistent/parity-test/x".to_vec()];
+    assert_eq!(
+        read_in(&counting, t.bytes("sub/a.conf"), 100, elsewhere, false),
+        Ok(b"abc".to_vec())
+    );
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 0);
+}
+
+// A `!` of the request never lifts a built-in pattern, for the file and for a hard link to it.
+#[test]
+fn a_negation_never_lifts_a_builtin_pattern() {
+    let t = fixture("builtinlift");
+    std::fs::hard_link(t.path("secret/key"), t.path("innocent")).unwrap();
+    let builtin = Config {
+        sensitive: vec![t.pattern("secret/key")],
+        ..scanning(&t)
+    };
+    let lift = vec![[b"!".as_slice(), &t.pattern("secret/key")].concat()];
+    for p in ["secret/key", "innocent"] {
+        assert_eq!(
+            read_in(&builtin, t.bytes(p), 100, lift.clone(), false),
+            Err(ErrorKind::Sensitive),
+            "{p}"
+        );
+    }
+}
+
+#[test]
+fn the_scan_for_hard_links_stops_when_the_session_has_ended() {
+    let t = fixture("scanclosed");
+    let closed = Config {
+        output_closed: || true,
+        ..scanning(&t)
+    };
+    let (r, _, resp) = session_in(
+        &closed,
+        Some(hello()),
+        &[
+            Request::ReadFile(ReadFileRequest {
+                path: t.bytes("sub/a.conf"),
+                max_size: 100,
+                sensitive: SensitivePolicy {
+                    extra: vec![t.pattern("secret")],
+                    metadata: false,
+                },
+            }),
+            Request::End,
+        ],
+    );
+    assert_eq!(r, Ok(End::Request));
+    assert_eq!(
+        resp,
+        [
+            Response::Error {
+                kind: ErrorKind::InvalidRequest,
+                message: "session closed".into()
+            },
+            Response::Bye
+        ]
     );
 }
 
@@ -844,7 +1033,7 @@ fn sensitive_patterns_apply_per_request() {
             },
         })
     };
-    let (_, _, resp) = session(&[req(vec![]), req(vec![t.bytes("sub")]), Request::End]);
+    let (_, _, resp) = session(&[req(vec![]), req(vec![t.pattern("sub")]), Request::End]);
     assert!(matches!(
         &resp[..2],
         [Response::Chunk(_), Response::ChunkEnd]

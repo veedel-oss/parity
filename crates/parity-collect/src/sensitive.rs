@@ -1,9 +1,10 @@
 //! Sensitive paths: `docs/collect-mode.md`, Patterns and sensitive paths.
 
 use std::collections::HashSet;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 
-use crate::pattern::{self, Pattern, glob};
+use parity_proto::pattern::RuleSet;
+
 use crate::{fs, path, sys};
 
 // Built in, always applied. Extra patterns from the CLI only add to it.
@@ -32,10 +33,6 @@ pub const BUILTIN: &[&str] = &[
     "/var/lib/systemd/random-seed",
 ];
 
-// Upper bound of paths looked at when collecting hard-linked sensitive
-// files, so a huge sensitive directory cannot stall a request.
-const LINK_SCAN_BUDGET: usize = 20_000;
-
 pub const MAX_EXTRA: usize = 256;
 
 // The built-in patterns, as [`Sensitive::new`] takes them.
@@ -45,17 +42,30 @@ pub fn builtin() -> Vec<Vec<u8>> {
 
 #[derive(Debug)]
 pub struct Sensitive {
-    patterns: Vec<Pattern>,
+    builtin: RuleSet,
+    // A `!` here lifts only these rules.
+    user: RuleSet,
     // Device and inode of sensitive regular files with more than one link.
     linked: HashSet<(u64, u64)>,
 }
 
 impl Sensitive {
-    // Builds the list from the patterns that always apply and the extra
-    // patterns of a request, and looks for hard links to sensitive files.
-    pub fn new(builtin: &[Vec<u8>], extra: &[Vec<u8>]) -> Result<Self, String> {
+    // Builds the list from the patterns that always apply and the extra patterns of a request, and looks for hard links to sensitive
+    // files at and below `root`, a validated path.
+    pub fn new(
+        builtin: &[Vec<u8>],
+        extra: &[Vec<u8>],
+        root: &[u8],
+        closed: fn() -> bool,
+    ) -> Result<Self, String> {
         let mut s = Self::from_patterns(builtin, extra)?;
-        s.collect_linked();
+        let mut linked = HashSet::new();
+        if s.may_cover(root)
+            && let Ok(fd) = fs::open_dir(root)
+        {
+            s.scan(&fd, root, closed, &mut linked)?;
+        }
+        s.linked = linked;
         Ok(s)
     }
 
@@ -64,18 +74,23 @@ impl Sensitive {
         if extra.len() > MAX_EXTRA {
             return Err(format!("more than {MAX_EXTRA} sensitive patterns"));
         }
-        let mut patterns = Vec::new();
-        for p in builtin.iter().chain(extra) {
-            patterns.push(Pattern::new(p).map_err(|e| format!("invalid sensitive pattern: {e}"))?);
+        let parse =
+            |p| RuleSet::parse(p).map_err(|(_, e)| format!("invalid sensitive pattern: {e}"));
+        let builtin = parse(builtin)?;
+        if builtin.has_negation() {
+            return Err(
+                "invalid sensitive pattern: '!' is not allowed in the built-in list".into(),
+            );
         }
         Ok(Sensitive {
-            patterns,
+            builtin,
+            user: parse(extra)?,
             linked: HashSet::new(),
         })
     }
 
-    pub fn matches(&self, p: &[u8]) -> bool {
-        pattern::any_covers(&self.patterns, p)
+    pub fn matches(&self, p: &[u8], is_dir: bool) -> bool {
+        self.builtin.covers(p, is_dir) || self.user.covers(p, is_dir)
     }
 
     // Whether a file is a hard link of a sensitive file.
@@ -83,80 +98,49 @@ impl Sensitive {
         st.st_nlink > 1 && self.linked.contains(&(st.st_dev, st.st_ino))
     }
 
-    fn collect_linked(&mut self) {
-        let mut budget = LINK_SCAN_BUDGET;
-        let mut linked = HashSet::new();
-        for pat in &self.patterns {
-            // Expand the pattern component by component.
-            let mut paths = vec![b"/".to_vec()];
-            for comp in pat.components() {
-                let mut next = Vec::new();
-                for p in &paths {
-                    if comp.contains(&b'*') {
-                        let Ok(fd) = fs::open_dir(p) else { continue };
-                        let Ok(names) = sys::read_dir_names(&fd) else {
-                            continue;
-                        };
-                        budget = budget.saturating_sub(names.len());
-                        next.extend(
-                            names
-                                .iter()
-                                .filter(|n| glob(comp, n))
-                                .map(|n| path::join(p, n)),
-                        );
-                    } else {
-                        next.push(path::join(p, comp));
-                    }
-                }
-                paths = next;
-                if budget == 0 {
-                    break;
-                }
+    fn may_cover(&self, p: &[u8]) -> bool {
+        self.builtin.may_cover_at_or_below(p) || self.user.may_cover_at_or_below(p)
+    }
+
+    // Notes the sensitive files with more than one link below the directory `fd` at `p`. Stats only names a rule can reach, which
+    // includes every name below a sensitive directory.
+    fn scan(
+        &self,
+        fd: &OwnedFd,
+        p: &[u8],
+        closed: fn() -> bool,
+        linked: &mut HashSet<(u64, u64)>,
+    ) -> Result<(), String> {
+        if closed() {
+            return Err("session closed".into());
+        }
+        let Ok(names) = sys::read_dir_names(fd) else {
+            return Ok(());
+        };
+        for name in names {
+            let child = path::join(p, &name);
+            if path::too_long(&child) || !self.may_cover(&child) {
+                continue;
             }
-            for p in paths {
-                note_tree(&p, &mut linked, &mut budget);
+            let Ok(c) = sys::cstring(&name) else { continue };
+            let Ok(st) = sys::fstatat(fd.as_raw_fd(), &c) else {
+                continue;
+            };
+            if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+                if let Ok(sub) = sys::openat(fd.as_raw_fd(), &c, sys::DIR_FLAGS) {
+                    self.scan(&sub, &child, closed, linked)?;
+                }
+            } else if self.matches(&child, false) {
+                note(&st, linked);
             }
         }
-        self.linked = linked;
+        Ok(())
     }
 }
 
-// Whether `p` may be looked at, which costs one from `budget`.
-fn take_budget(p: &[u8], budget: &mut usize) -> bool {
-    if *budget == 0 || path::too_long(p) {
-        return false;
-    }
-    *budget -= 1;
-    true
-}
-
-// Notes hard-linked regular files at and below `p`.
-fn note_tree(p: &[u8], linked: &mut HashSet<(u64, u64)>, budget: &mut usize) {
-    if !take_budget(p, budget) {
-        return;
-    }
-    let Ok((dir, name)) = fs::open_parent(p) else {
-        return;
-    };
-    let Ok(st) = sys::fstatat(dir.as_raw_fd(), &name) else {
-        return;
-    };
-    match st.st_mode & libc::S_IFMT {
-        libc::S_IFREG => {
-            linked.insert((st.st_dev, st.st_ino));
-        }
-        libc::S_IFDIR => {
-            let Ok(fd) = sys::openat(dir.as_raw_fd(), &name, sys::DIR_FLAGS) else {
-                return;
-            };
-            let Ok(names) = sys::read_dir_names(&fd) else {
-                return;
-            };
-            for n in names {
-                note_tree(&path::join(p, &n), linked, budget);
-            }
-        }
-        _ => {}
+fn note(st: &libc::stat, linked: &mut HashSet<(u64, u64)>) {
+    if st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_nlink > 1 {
+        linked.insert((st.st_dev, st.st_ino));
     }
 }
 
@@ -165,60 +149,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn budget_per_path() {
-        let mut budget = 2;
-        assert!(take_budget(b"/a", &mut budget));
-        assert!(take_budget(b"/b", &mut budget));
-        assert!(!take_budget(b"/c", &mut budget));
-        assert_eq!(budget, 0);
-    }
-
-    #[test]
-    fn budget_up_to_the_longest_path() {
-        let mut budget = 5;
-        assert!(take_budget(&[b'/'; path::MAX_PATH], &mut budget));
-        assert!(!take_budget(&[b'/'; path::MAX_PATH + 1], &mut budget));
-        assert_eq!(budget, 4);
-    }
-
-    #[test]
     fn builtin_patterns() {
         let s = Sensitive::from_patterns(&builtin(), &[]).unwrap();
-        for p in [
-            &b"/etc/shadow"[..],
-            b"/etc/gshadow-",
-            b"/etc/ssh/ssh_host_rsa_key",
-            b"/etc/ssl/private",
-            b"/etc/ssl/private/server.key",
-            b"/root/.ssh/id_ed25519",
-            b"/home/alice/.ssh/authorized_keys",
+        for (p, is_dir) in [
+            (&b"/etc/shadow"[..], false),
+            (b"/etc/gshadow-", false),
+            (b"/etc/ssh/ssh_host_rsa_key", false),
+            (b"/etc/ssl/private", true),
+            (b"/etc/ssl/private/server.key", false),
+            (b"/root/.ssh/id_ed25519", false),
+            (b"/home/alice/.ssh/authorized_keys", false),
         ] {
-            assert!(s.matches(p), "{}", String::from_utf8_lossy(p));
+            assert!(s.matches(p, is_dir), "{}", String::from_utf8_lossy(p));
         }
-        for p in [
-            &b"/etc/passwd"[..],
-            b"/etc/shadowx",
-            b"/etc/ssh/ssh_host_rsa_key.pub",
-            b"/etc/ssl",
-            b"/etc/ssl/certs/x.pem",
-            b"/home/alice",
-            b"/home/alice/.bashrc",
-            b"/",
+        for (p, is_dir) in [
+            (&b"/etc/passwd"[..], false),
+            (b"/etc/shadowx", false),
+            (b"/etc/ssh/ssh_host_rsa_key.pub", false),
+            (b"/etc/ssl", true),
+            (b"/etc/ssl/certs/x.pem", false),
+            (b"/home/alice", true),
+            (b"/home/alice/.bashrc", false),
+            (b"/", true),
         ] {
-            assert!(!s.matches(p), "{}", String::from_utf8_lossy(p));
+            assert!(!s.matches(p, is_dir), "{}", String::from_utf8_lossy(p));
         }
     }
 
     #[test]
     fn extra_patterns_add() {
-        let new = |extra: &[Vec<u8>]| Sensitive::from_patterns(&builtin(), extra);
-        let s = new(&[b"/srv/*/secrets".to_vec()]).unwrap();
-        assert!(s.matches(b"/srv/app/secrets/db"));
-        assert!(s.matches(b"/etc/shadow"));
-        assert!(new(&[b"relative".to_vec()]).is_err());
-        assert!(new(&[b"/a/../b".to_vec()]).is_err());
-        assert!(new(&vec![b"/x".to_vec(); MAX_EXTRA]).is_ok());
-        assert!(new(&vec![b"/x".to_vec(); MAX_EXTRA + 1]).is_err());
+        let new = |extra: &[&[u8]]| {
+            Sensitive::from_patterns(
+                &builtin(),
+                &extra.iter().map(|p| p.to_vec()).collect::<Vec<_>>(),
+            )
+        };
+        let s = new(&[b"/srv/*/secrets"]).unwrap();
+        assert!(s.matches(b"/srv/app/secrets/db", false));
+        assert!(s.matches(b"/etc/shadow", false));
+        // A negation lifts only the extra patterns, never the built-in ones.
+        let s = new(&[b"!/etc/shadow", b"!/home/*/.ssh"]).unwrap();
+        assert!(s.matches(b"/etc/shadow", false));
+        assert!(s.matches(b"/home/alice/.ssh/id", false));
+        let s = new(&[b"/srv/*", b"!/srv/public"]).unwrap();
+        assert!(s.matches(b"/srv/app", true));
+        assert!(!s.matches(b"/srv/public", true));
+        assert_eq!(
+            new(&[b"relative"]).unwrap_err(),
+            "invalid sensitive pattern: does not start with '/' (any depth is '/**/name')"
+        );
+        assert!(new(&[b"/a/../b"]).is_err());
+        assert!(Sensitive::from_patterns(&[], &vec![b"/x".to_vec(); MAX_EXTRA]).is_ok());
+        assert!(Sensitive::from_patterns(&[], &vec![b"/x".to_vec(); MAX_EXTRA + 1]).is_err());
+    }
+
+    #[test]
+    fn builtin_patterns_have_no_negation() {
+        let builtin = [b"/etc/shadow".to_vec(), b"!/x".to_vec()];
+        assert_eq!(
+            Sensitive::from_patterns(&builtin, &[]).unwrap_err(),
+            "invalid sensitive pattern: '!' is not allowed in the built-in list"
+        );
+        assert!(Sensitive::from_patterns(&builtin[..1], &[]).is_ok());
     }
 
     #[test]
@@ -231,5 +223,22 @@ mod tests {
         assert!(s.is_link_of_sensitive(&st));
         st.st_nlink = 1;
         assert!(!s.is_link_of_sensitive(&st));
+    }
+
+    #[test]
+    fn only_regular_files_with_links_are_noted() {
+        // SAFETY: stat is plain data, all zeroes is a valid value.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let mut linked = HashSet::new();
+        for (mode, nlink, ino) in [
+            (libc::S_IFREG, 1, 1),
+            (libc::S_IFDIR, 2, 2),
+            (libc::S_IFREG, 2, 3),
+            (libc::S_IFREG, 3, 4),
+        ] {
+            (st.st_mode, st.st_nlink, st.st_ino) = (mode | 0o644, nlink, ino);
+            note(&st, &mut linked);
+        }
+        assert_eq!(linked, HashSet::from([(0, 3), (0, 4)]));
     }
 }

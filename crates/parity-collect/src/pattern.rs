@@ -20,11 +20,6 @@ impl Pattern {
         })
     }
 
-    // Components of the pattern, each of them may contain `*`.
-    pub(crate) fn components(&self) -> &[Vec<u8>] {
-        &self.components
-    }
-
     // `comps` are the components of a validated path.
     fn covers(&self, comps: &[&[u8]]) -> bool {
         self.components.len() <= comps.len()
