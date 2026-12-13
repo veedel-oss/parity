@@ -65,7 +65,7 @@ Some patterns that Git accepts are refused, so that a mistake shows as an error;
 | `//a`, `/a//file`, `/a//` | `has an empty name ('//')` | matches nothing |
 | `/a/./file`, `/a/../b`, `/..` | `has a '.' or '..' name` | matches nothing |
 | `/a[b`, `/a[`, `/a[]` | `has a '[' without ']' (a literal '[' is '\[')` | matches nothing |
-| `/a[x/y]file` | `has a '/' inside '[...]'` | the bracket never matches `/` |
+| `/a[x/y]file` | `has a '/' inside '[...]'` | matches `/axfile` and `/ayfile`, the bracket never matches `/` |
 | `/[[:bogus:]]` | `has an unknown class '[:...:]'` | matches nothing |
 | `/a\/b`, `/a\/` | `has '\/' (write '/')` | reads it as `/` |
 | `/a\` | `ends with a single '\'` | matches nothing |

@@ -418,7 +418,7 @@ mod tests {
                 vec![t(vec![Byte(b'a'), AnyByte, AnyRun, Byte(b'b')])],
             ),
             (b"/*?*", vec![t(vec![AnyRun, AnyByte, AnyRun])]),
-            // A run of `*` inside a name is one `*`, a name of only `*` is `**`, as in Git.
+            // A run of `*` inside a name is one `*`, a name of two or more `*` and nothing else is `**`, as in Git.
             (b"/*", vec![t(vec![AnyRun])]),
             (b"/a**", vec![t(vec![Byte(b'a'), AnyRun])]),
             (b"/a***b", vec![t(vec![Byte(b'a'), AnyRun, Byte(b'b')])]),
