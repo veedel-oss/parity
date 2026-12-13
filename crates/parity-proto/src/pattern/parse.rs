@@ -114,10 +114,6 @@ impl PosixClass {
     }
 
     // As Git has them: ASCII only, and `space` without vertical tab and form feed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for the name matcher, still to come")
-    )]
     pub(crate) fn matches(self, b: u8) -> bool {
         match self {
             Self::Alnum => b.is_ascii_alphanumeric(),

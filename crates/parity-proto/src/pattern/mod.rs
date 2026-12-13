@@ -1,5 +1,6 @@
 //! Path patterns in gitignore syntax, for excludes and sensitive paths: `docs/collect-mode.md`, Patterns and sensitive paths.
 
+mod name;
 mod parse;
 
 use parse::Name;
