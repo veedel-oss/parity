@@ -51,3 +51,13 @@ pub const DEFAULT_FS_EXCLUDES: &[&str] = &[
     // apt metadata
     "/var/lib/apt/lists",
 ];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_excludes_are_valid_patterns() {
+        for p in super::DEFAULT_FS_EXCLUDES {
+            crate::files::check_pattern(p).unwrap();
+        }
+    }
+}
