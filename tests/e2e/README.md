@@ -43,7 +43,7 @@ The static binaries are built, and `make copyright` generates the copyright file
     - with a conffile changed by hand
   - modification times, compared with `--with-mtime`
   - files above `--max-hash-size`, compared by metadata only
-  - `--exclude` and `--sensitive` patterns with `*`, and a sensitive directory
+  - `--exclude` patterns with `*`, `**`, `[...]` and `!`, `--sensitive` patterns with `*`, and a sensitive directory
 - no report shows the content of a sensitive path, built in or added, or of a hard link to one, also with `--reveal-sensitive-metadata`
 - dpkg's journal
 - access times on ext4

@@ -70,8 +70,7 @@ pub enum Request {
 pub struct WalkRequest {
     // Absolute path of the directory to walk.
     pub path: Vec<u8>,
-    // Absolute paths that are skipped together with everything below them.
-    // `*` matches any run of bytes within one component.
+    // Patterns in gitignore syntax, in order: docs/collect-mode.md, Patterns and sensitive paths.
     pub excludes: Vec<Vec<u8>>,
     // Hash regular files up to `max_hash_size` bytes.
     pub hash: bool,
@@ -84,10 +83,10 @@ pub struct WalkRequest {
 // How collect mode treats sensitive paths. The built-in list always applies.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SensitivePolicy {
-    // Further patterns treated as sensitive, same syntax as the built-in list.
+    // Further patterns treated as sensitive, in order: docs/collect-mode.md, Patterns and sensitive paths.
     pub extra: Vec<Vec<u8>>,
-    // Report size, modification time, link target and hash for sensitive
-    // paths too. Content is never sent, whatever this says.
+    // Report size, modification time and link target for sensitive paths
+    // too. Hash and content are never sent, whatever this says.
     pub metadata: bool,
 }
 

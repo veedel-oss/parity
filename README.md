@@ -89,8 +89,8 @@ parity compare targets --become su host-a host-b
 | Option | Meaning |
 | --- | --- |
 | `--check LIST` | What to compare, comma separated: `packages`, `filesystem`. Default: `packages,filesystem`. `filesystem` leaves out the [default excludes](crates/parity-analyze/src/default.rs) |
-| `--exclude PATTERN` | Leave out a path and everything below it (`*` matches within a name, as in `/var/lib/*/tmp`), may be repeated |
-| `--sensitive PATTERN` | Treat more paths as sensitive (`*` matches within a name), may be repeated |
+| `--exclude PATTERN` | Path to leave out, with everything below it, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated |
+| `--sensitive PATTERN` | Further sensitive path, as a gitignore pattern that starts with '/', may be repeated |
 | `--reveal-sensitive-metadata` | Also report size, modification time and link target of sensitive paths. Their hash and content are never sent |
 | `--max-hash-size SIZE` | Larger files are compared by metadata only. Default: `64M` |
 | `--max-diff-size SIZE` | Larger files get no content diff, at most `64M`. Default: `1M` |
@@ -101,6 +101,8 @@ parity compare targets --become su host-a host-b
 | `--become METHOD` | How to become root on the targets: `sudo` (default), `su`, or `none` if you log in as root |
 | `--parity-collect-path PATH` | Path of `parity-collect` on the targets. Default: `parity-collect` from the SSH user's `PATH` |
 | `--ssh-config FILE`, `--ssh-option OPTION` | Passed on to ssh as `-F` and `-o` |
+
+`--exclude` and `--sensitive` take gitignore patterns, read as a `.gitignore` in the root directory of the target would be, each starting with `/`: `/**/.cache` is `.cache` at any depth, and the last pattern that matches decides, so `--exclude '!/var/log'` compares the logs the default excludes leave out. A `!` never lifts a built-in sensitive path. [Patterns](docs/collect-mode.md#patterns-and-sensitive-paths) lists the syntax and the patterns Parity refuses.
 
 Exit codes of `parity compare targets`, as with `diff`: 0 identical, 1 differences found, 2 error (the comparison could not be completed).
 

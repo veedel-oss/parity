@@ -138,7 +138,7 @@ Packages are matched by name and architecture. A package differs if it is on one
 
 ### Files
 
-`--check filesystem` walks the whole file system from `/`, without the default excludes (`DEFAULT_FS_EXCLUDES` in [default.rs](../crates/parity-analyze/src/default.rs)) and the paths given to `--exclude`.
+`--check filesystem` walks the whole file system from `/`. It leaves out the paths that the patterns of `DEFAULT_FS_EXCLUDES` in [default.rs](../crates/parity-analyze/src/default.rs) cover, followed by those of `--exclude`, so a `!` in `--exclude` can lift a default ([collect-mode.md](collect-mode.md#patterns-and-sensitive-paths)).
 
 Both targets get the same walk, so the two entry streams arrive in the same order and are merged like sorted lists. The CLI holds neither tree in memory.
 

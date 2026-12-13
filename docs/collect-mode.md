@@ -4,11 +4,12 @@ The exact behaviour of collect mode, for reviewers. How it fits together is in [
 
 ## Requests and limits
 
-Every path from the CLI must be absolute and normalised: no empty, `.` or `..` components, no trailing slash, no NUL byte (`crates/parity-collect/src/path.rs`).
+Every path from the CLI must be absolute and normalised: no empty, `.` or `..` components, no trailing slash, no NUL byte (`crates/parity-collect/src/path.rs`). Excludes and sensitive patterns are checked as [Patterns and sensitive paths](#patterns-and-sensitive-paths) describes.
 
 | Limit | At most |
 | --- | --- |
 | a path | 4096 bytes |
+| a pattern, after the spaces and tabs in front and the unescaped spaces at its end are removed | 4096 bytes |
 | a request frame | 1 MiB |
 | excludes of a walk | 4096 |
 | extra sensitive patterns | 256 |
@@ -16,7 +17,6 @@ Every path from the CLI must be absolute and normalised: no empty, `.` or `..` c
 | a link target | 4096 bytes, so a batch always fits in a frame |
 | a file sent with `ReadFile` | 64 MiB |
 | the dpkg status database | 256 MiB |
-| paths scanned for hard-linked sensitive files | 20,000 |
 
 ## Opening files
 
@@ -34,9 +34,49 @@ A walk starts at one directory: `/` for the comparison, `/var/lib/dpkg/updates` 
 
 ## Patterns and sensitive paths
 
-Excludes and sensitive paths are patterns (`crates/parity-collect/src/pattern.rs`): a path whose components may contain `*`, matching any run of bytes within one component. A pattern covers the paths that match it and everything below them.
+Excludes and sensitive paths are patterns in gitignore syntax (`crates/parity-proto/src/pattern/`). The CLI checks each pattern with that code before it connects, and collect mode checks every pattern again. A list of patterns behaves like a `.gitignore` in the root directory of the target, with one rule of its own: every pattern starts with `/`, a negation with `!/`. Patterns and paths are matched as bytes, in time bounded by the length of the pattern times the length of the path.
 
-The built-in list of sensitive paths is in `crates/parity-collect/src/sensitive.rs`. A hard link elsewhere to a sensitive file is sensitive too: collect mode notes device and inode of every sensitive regular file with more than one link, and checks every entry with more than one link against them.
+| Pattern | Matches |
+| --- | --- |
+| `/a/b` | the path `/a/b` and everything below it |
+| `/a/b/` | the same, if `/a/b` is a directory |
+| `*` | any run of bytes within one name, a leading dot included |
+| `?` | one byte, a leading dot included |
+| `[...]` | one byte of the set, never `/`: bytes, ranges such as `a-z` and the POSIX classes such as `[:digit:]`, ASCII only; `!` or `^` first negates it |
+| `**`, or more `*`, as a whole name | zero or more names, at the end one or more: `/**/.env` is `.env` at any depth, `/a/**` everything below `/a` |
+| `**` within a name | the same as `*` |
+| `\` | the next byte, literally: `/a\*b` matches only `/a*b` |
+| `!/...` | lifts what an earlier pattern covers |
+
+Spaces and tabs in front of a pattern are removed, which Git does not do, and so are the spaces at its end that no `\` escapes, as in Git. A tab at the end stays.
+
+The patterns are rules in order: the last rule that matches a path decides, a rule with `!` lifts it, any other covers it. A path is covered if it is, or if a directory above it is: below a covered directory nothing is lifted, as in Git. So `/a` and `!/a/file` leave `/a/file` covered, while `/a/*` and `!/a/b` lift `/a/b` with everything below it. No rule matches `/` itself.
+
+Some patterns that Git accepts are refused, so that a mistake shows as an error; most of them Git can never match. These are all of them, with the message the CLI shows as `invalid pattern '<pattern>': <message>`; collect mode answers `invalid exclude: <message>` or `invalid sensitive pattern: <message>`.
+
+| Pattern | Message | What Git does |
+| --- | --- | --- |
+| `a`, `*.bak`, `!a`, an empty one | `does not start with '/' (any depth is '/**/name')` | matches at any depth |
+| `/`, `!/` | `names no path` | matches nothing |
+| longer than 4096 bytes | `longer than 4096 bytes` | accepts it |
+| one with a NUL byte | `contains a NUL byte` | cannot be written in a `.gitignore` |
+| one with a line feed | `contains a line feed` | reads two patterns |
+| one that ends with a carriage return, after the spaces at its end are removed | `ends with a carriage return` | drops a carriage return at the end of a line, keeps one before a space |
+| `//a`, `/a//file`, `/a//` | `has an empty name ('//')` | matches nothing |
+| `/a/./file`, `/a/../b`, `/..` | `has a '.' or '..' name` | matches nothing |
+| `/a[b`, `/a[`, `/a[]` | `has a '[' without ']' (a literal '[' is '\[')` | matches nothing |
+| `/a[x/y]file` | `has a '/' inside '[...]'` | the bracket never matches `/` |
+| `/[[:bogus:]]` | `has an unknown class '[:...:]'` | matches nothing |
+| `/a\/b`, `/a\/` | `has '\/' (write '/')` | reads it as `/` |
+| `/a\` | `ends with a single '\'` | matches nothing |
+
+A carriage return anywhere else in a pattern is a byte like any other.
+
+The CLI sends the default excludes ([default.rs](../crates/parity-analyze/src/default.rs)) first, then those of `--exclude` in the order given, so `--exclude '!/var/log'` lifts a default. If the start of a walk is covered, the walk is empty. A covered directory is neither listed nor opened, a covered file never read, hashed or sent. A name the excludes cover both as a file and as a directory is skipped without a `stat`, so an excluded mount point whose server is gone cannot hang the walk. For any other name the excludes decide after the `stat`, so that a pattern with a trailing `/` matches only directories.
+
+A path is sensitive if the built-in list (`BUILTIN` in `crates/parity-collect/src/sensitive.rs`) or the patterns of `--sensitive` cover it. They are two sets of rules: a `!` in `--sensitive` lifts only the user's own patterns, never a built-in one, and the built-in list may hold no `!`.
+
+A hard link elsewhere to a sensitive file is sensitive too. At the first request that needs the sensitive paths, and again when a request brings other sensitive patterns, collect mode scans from `/` for the sensitive regular files with more than one link and notes their device and inode; the walk checks every entry with more than one link against them. The scan looks only at names that a pattern without `!` can reach: everything below a sensitive directory, and for a pattern with `**` as a name every directory below the names in front of it, so `/**/name` makes it read the whole file system. It has no limit and stops early only when the session is closed. It skips a directory it cannot open or read, a name it cannot stat and a path longer than 4096 bytes; a hard link to a sensitive file that lies only there is not recognised.
 
 ## System calls
 

@@ -58,7 +58,7 @@ cargo build --release --locked --target x86_64-unknown-linux-musl -p parity
 cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-collect
 ```
 
-`make check` runs all checks of CI, including shellcheck, hadolint and the dependency checks, and fails on warnings as CI does. `make help` lists the single steps, such as `make fmt`, `make lint`, `make test` and `make static`.
+`make check` runs all checks of CI, including shellcheck, hadolint, the dependency checks and the comparison of the pattern matcher with `git check-ignore`, which needs `git`, and fails on warnings as CI does. `make help` lists the single steps, such as `make fmt`, `make lint`, `make test` and `make static`.
 
 ## Tests
 

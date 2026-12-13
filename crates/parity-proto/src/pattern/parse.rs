@@ -2,7 +2,7 @@
 
 use super::Rule;
 
-// Longest pattern, counted after the whitespace around it is removed.
+// Longest pattern, counted after the spaces and tabs in front and the unescaped spaces at the end are removed.
 pub const MAX_PATTERN: usize = 4096;
 
 // Why [`Rule::parse`] refuses a pattern.
@@ -133,7 +133,7 @@ impl PosixClass {
 }
 
 impl Rule {
-    // Reads a pattern as Git reads a line of a `.gitignore` in the root directory, after removing whitespace around it, or says why it refuses it.
+    // Reads a pattern as Git reads a line of a `.gitignore` in the root directory, after `trim`, or says why it refuses it.
     pub fn parse(pattern: &[u8]) -> Result<Rule, PatternError> {
         let p = trim(pattern);
         if p.len() > MAX_PATTERN {
@@ -333,7 +333,7 @@ mod tests {
     fn accepted() {
         let longest = [b"/".as_slice(), &[b'a'; MAX_PATTERN - 1]].concat();
         assert_eq!(longest.len(), 4096);
-        // Counted after the whitespace is removed.
+        // Counted after `trim`.
         let padded = [b" \t".as_slice(), &longest, b"  "].concat();
         for p in [
             &b"/a"[..],
