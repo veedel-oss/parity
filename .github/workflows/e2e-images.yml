@@ -35,7 +35,8 @@ jobs:
           if git diff --quiet; then
             echo "The images are up to date."
           elif git fetch --quiet origin "$BRANCH" 2>/dev/null &&
-            git diff --quiet FETCH_HEAD -- tests/e2e/images.txt; then
+            git diff --quiet FETCH_HEAD -- tests/e2e/images.txt &&
+            git merge-base --is-ancestor HEAD FETCH_HEAD; then
             echo "Already proposed on $BRANCH."
           else
             git diff
@@ -52,20 +53,32 @@ jobs:
           private-key: ${{ secrets.E2E_IMAGES_APP_KEY }}
           permission-contents: write
           permission-pull-requests: write
+      # The commit is made through the API, so that GitHub signs it, as main requires (docs/maintaining.md, Cloud images).
       - name: Open a pull request
         if: steps.pin.outputs.changed
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          BOT: ${{ steps.app.outputs.app-slug }}[bot]
           BRANCH: e2e-images
+          FILE: tests/e2e/images.txt
+          MESSAGE: Update the cloud images of the e2e tests
         run: |
-          gh auth setup-git
-          id=$(gh api "/users/$BOT" --jq .id)
-          git config user.name "$BOT"
-          git config user.email "$id+$BOT@users.noreply.github.com"
-          git switch -C "$BRANCH"
-          git commit --quiet -m 'Update the cloud images of the e2e tests' tests/e2e/images.txt
-          git push --force origin "$BRANCH"
+          repo="repos/$GITHUB_REPOSITORY"
+          tree=$(jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" --arg path "$FILE" --rawfile content "$FILE" \
+            '{base_tree: $base, tree: [{path: $path, mode: "100644", type: "blob", content: $content}]}' |
+            gh api "$repo/git/trees" --input - --jq .sha)
+          created=$(jq -n --arg message "$MESSAGE" --arg tree "$tree" --arg parent "$(git rev-parse HEAD)" \
+            '{message: $message, tree: $tree, parents: [$parent]}' |
+            gh api "$repo/git/commits" --input -)
+          commit=$(jq -r .sha <<<"$created")
+          if [ "$(jq -r .verification.verified <<<"$created")" != true ]; then
+            echo "GitHub did not sign the commit $commit." >&2
+            exit 1
+          fi
+          if gh api "$repo/git/ref/heads/$BRANCH" --silent 2>/dev/null; then
+            gh api --method PATCH "$repo/git/refs/heads/$BRANCH" -f sha="$commit" -F force=true --silent
+          else
+            gh api "$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" --silent
+          fi
           open=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[]')
           if [ -z "$open" ]; then
             gh pr create --head "$BRANCH" --title 'Update the cloud images of the e2e tests' \
