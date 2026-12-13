@@ -1322,26 +1322,39 @@ fn remove_old_unstatable_fixtures() {
     }
 }
 
+// Excluded as a file, lifted as a directory, so only the stat can decide what `d/f` is. A stat that fails is an error, whatever `d/f` is.
 #[test]
-fn walk_skips_an_entry_that_is_excluded_as_a_file_and_cannot_be_stated() {
+fn walk_reports_an_entry_that_only_the_stat_could_exclude() {
     use std::os::unix::fs::PermissionsExt;
     remove_old_unstatable_fixtures();
-    let t = TempDir::new("exclude-unstatable");
-    std::fs::create_dir(t.path("d")).unwrap();
-    std::fs::write(t.path("d/f"), b"").unwrap();
-    let _restore = Restore(t.path("d"));
-    // Readable but not searchable. Excluded as a file, lifted as a directory, so only the stat can decide. The stat fails unless the test
-    // runs as root; the branch for a failed stat is reached only when it does not, and the result is the same either way.
-    std::fs::set_permissions(t.path("d"), std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut lift = b"!".to_vec();
-    lift.extend(t.pattern("d/f/"));
-    let (entries, errors, _) = walk(WalkRequest {
-        path: t.bytes(""),
-        excludes: vec![t.pattern("d/f"), lift],
-        ..Default::default()
-    });
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(rel_paths(&t, &entries), ["", "/d"]);
+    for is_dir in [false, true] {
+        let t = TempDir::new("exclude-unstatable");
+        std::fs::create_dir(t.path("d")).unwrap();
+        if is_dir {
+            std::fs::create_dir(t.path("d/f")).unwrap();
+        } else {
+            std::fs::write(t.path("d/f"), b"").unwrap();
+        }
+        let _restore = Restore(t.path("d"));
+        // Readable but not searchable: the stat fails unless the test runs as root.
+        std::fs::set_permissions(t.path("d"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let stated = std::fs::symlink_metadata(t.path("d/f")).is_ok();
+        let mut lift = b"!".to_vec();
+        lift.extend(t.pattern("d/f/"));
+        let (entries, errors, _) = walk(WalkRequest {
+            path: t.bytes(""),
+            excludes: vec![t.pattern("d/f"), lift],
+            ..Default::default()
+        });
+        let error_paths: Vec<_> = errors.iter().map(|(p, _)| p.clone()).collect();
+        let (paths, error_paths_expected) = match (stated, is_dir) {
+            (false, _) => (vec!["", "/d"], vec![t.bytes("d/f")]),
+            (true, false) => (vec!["", "/d"], vec![]),
+            (true, true) => (vec!["", "/d", "/d/f"], vec![]),
+        };
+        assert_eq!(error_paths, error_paths_expected, "{is_dir} {errors:?}");
+        assert_eq!(rel_paths(&t, &entries), paths, "{is_dir}");
+    }
 }
 
 // An excluded child is skipped before its path length is checked and before any stat.

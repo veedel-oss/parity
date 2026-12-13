@@ -129,10 +129,8 @@ impl Walker<'_, '_> {
     fn visit(&mut self, dir: &OwnedFd, name: &CStr, p: Vec<u8>) -> io::Result<()> {
         let st = match sys::fstatat(dir.as_raw_fd(), name) {
             Ok(st) => st,
+            // Of unknown kind: excluded as a file and as a directory, it is skipped before the stat (`descend`).
             Err(e) => {
-                if self.excludes.decide(&p, false) == Some(true) {
-                    return Ok(());
-                }
                 return match unless_vanished(e) {
                     Some(e) => self.error(&p, e),
                     None => Ok(()),
