@@ -158,10 +158,10 @@ struct CompareArgs {
         default_value = "packages,filesystem"
     )]
     check: Vec<Check>,
-    /// Path to leave out, with everything below it (`*` matches within a name), may be repeated
+    /// Path to leave out, with everything below it, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated
     #[arg(long = "exclude", value_name = "PATTERN")]
     excludes: Vec<String>,
-    /// Further sensitive path (`*` matches within a name), may be repeated
+    /// Further sensitive path, as a gitignore pattern that starts with '/', may be repeated
     #[arg(long = "sensitive", value_name = "PATTERN")]
     sensitive: Vec<String>,
     /// Also report size, modification time and link target of sensitive paths (never their hash or content)
@@ -351,18 +351,17 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
     if !a.check.contains(&Check::Filesystem) {
         return Ok(None);
     }
-    let mut excludes: Vec<Vec<u8>> = a
-        .excludes
+    let mut excludes: Vec<Vec<u8>> = DEFAULT_FS_EXCLUDES
         .iter()
-        .map(|r| files::check_path(r))
-        .collect::<Result<_>>()?;
-    excludes.extend(DEFAULT_FS_EXCLUDES.iter().map(|r| r.as_bytes().to_vec()));
-    excludes.sort();
-    excludes.dedup();
+        .map(|r| r.as_bytes().to_vec())
+        .collect();
+    for r in &a.excludes {
+        excludes.push(files::check_pattern(r)?);
+    }
     let extra = a
         .sensitive
         .iter()
-        .map(|r| files::check_path(r))
+        .map(|r| files::check_pattern(r))
         .collect::<Result<_>>()?;
     Ok(Some(FileOptions {
         excludes,
@@ -557,13 +556,16 @@ mod tests {
             .iter()
             .map(|r| r.as_bytes().to_vec())
             .collect();
-        assert_eq!(o.excludes.len(), defaults.len());
-        assert!(defaults.iter().all(|d| o.excludes.contains(d)));
+        assert_eq!(o.excludes, defaults);
 
-        let o = options(&["--exclude", "/srv", "--exclude", "/proc"]).unwrap();
-        assert_eq!(o.excludes.len(), defaults.len() + 1);
-        assert!(o.excludes.contains(&b"/srv".to_vec()));
-        assert!(o.excludes.is_sorted());
+        let o = options(&["--exclude", "/srv", "--exclude", "!/proc"]).unwrap();
+        let mut expected = defaults.clone();
+        expected.push(b"/srv".to_vec());
+        expected.push(b"!/proc".to_vec());
+        assert_eq!(o.excludes, expected);
+
+        let o = options(&["--sensitive", "/b", "--sensitive", "!/a"]).unwrap();
+        assert_eq!(o.sensitive.extra, [b"/b".to_vec(), b"!/a".to_vec()]);
 
         assert!(options(&["--check", "packages"]).is_none());
     }

@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::sync::mpsc::{Receiver, sync_channel};
 
+use parity_proto::pattern::Rule;
 use parity_proto::{
     Entry, ErrorKind, FileKind, HashState, ReadFileRequest, SensitivePolicy, WalkRequest,
 };
@@ -191,19 +192,9 @@ pub fn is_within(path: &[u8], prefix: &[u8]) -> bool {
         || (path.starts_with(prefix) && (path.len() == prefix.len() || path[prefix.len()] == b'/'))
 }
 
-// Checks a path given on the command line: absolute and normalised, the
-// same rules collect mode applies.
-pub fn check_path(p: &str) -> Result<Vec<u8>> {
-    let ok = p == "/"
-        || (p.starts_with('/')
-            && p[1..]
-                .split('/')
-                .all(|c| !c.is_empty() && c != "." && c != ".."));
-    if !ok || p.contains('\0') {
-        return Err(Error(format!(
-            "invalid path '{p}': use an absolute path without '.', '..', '//' or a trailing '/'"
-        )));
-    }
+// Checks a pattern given on the command line with the parser collect mode uses; the bytes go on as given.
+pub fn check_pattern(p: &str) -> Result<Vec<u8>> {
+    Rule::parse(p.as_bytes()).map_err(|e| Error(format!("invalid pattern '{p}': {e}")))?;
     Ok(p.as_bytes().to_vec())
 }
 
@@ -629,6 +620,7 @@ fn fetch_contents<C: Client + Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parity_proto::pattern::PatternError;
 
     fn opts() -> FileOptions {
         FileOptions {
@@ -683,12 +675,18 @@ mod tests {
     }
 
     #[test]
-    fn path_checks() {
-        assert!(check_path("/etc").is_ok());
-        assert!(check_path("/").is_ok());
-        for p in ["etc", "/etc/", "/etc/../x", "//etc", "/etc/."] {
-            assert!(check_path(p).is_err(), "{p}");
+    fn pattern_checks() {
+        for p in ["/etc", "/a/**/b", "!/var/log", "/a/"] {
+            assert_eq!(check_pattern(p).unwrap(), p.as_bytes(), "{p}");
         }
+        for p in ["/", "relative", "*.bak", "/a[b", "/a/../b"] {
+            assert!(check_pattern(p).is_err(), "{p}");
+        }
+        let e = check_pattern("*.bak").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!("invalid pattern '*.bak': {}", PatternError::NotAbsolute)
+        );
     }
 
     #[test]
