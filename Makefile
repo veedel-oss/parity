@@ -141,11 +141,11 @@ fuzz: ## Run each fuzz target for FUZZ_TIME seconds (make fuzz FUZZ_TIME=600)
 	$(call install,cargo-fuzz)
 	$(nightly)
 	@targets=$$($(call tool,cargo-fuzz) fuzz list); failed=; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	for t in $$targets; do \
-		RUSTUP_TOOLCHAIN=nightly $(call tool,cargo-fuzz) fuzz run "$$t" \
+		TMPDIR="$$tmp" RUSTUP_TOOLCHAIN=nightly $(call tool,cargo-fuzz) fuzz run "$$t" \
 			-- -max_total_time=$(FUZZ_TIME) || failed="$$failed $$t"; \
 	done; \
-	rm -rf "$${TMPDIR:-/tmp}"/parity-fuzz-pattern-git-*; \
 	if [[ -n "$$failed" ]]; then \
 		echo "error: these fuzz targets failed:$$failed" >&2; \
 		exit 1; \
