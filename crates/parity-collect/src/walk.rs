@@ -4,11 +4,11 @@ use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
+use parity_proto::pattern::RuleSet;
 use parity_proto::{Entry, ErrorKind, FileKind, HashState, Response, WalkRequest};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::fs::{self, OpenError};
-use crate::pattern::{self, Pattern};
 use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
@@ -53,19 +53,18 @@ pub(crate) fn walk(
     (w.out)(Response::WalkEnd)
 }
 
-// Checks the limits and the path of a request and returns its excludes as
-// patterns.
-fn check(req: &WalkRequest) -> Result<Vec<Pattern>, String> {
+// Checks the limits and the path of a request and returns its excludes as rules.
+fn check(req: &WalkRequest) -> Result<RuleSet, String> {
     if req.excludes.len() > MAX_EXCLUDES {
         return Err(format!("more than {MAX_EXCLUDES} excludes"));
     }
     path::validate(&req.path)?;
-    req.excludes.iter().map(|p| Pattern::new(p)).collect()
+    RuleSet::parse(&req.excludes).map_err(|(_, e)| format!("invalid exclude: {e}"))
 }
 
 struct Walker<'a, 'b> {
     req: &'a WalkRequest,
-    excludes: Vec<Pattern>,
+    excludes: RuleSet,
     sensitive: &'a Sensitive,
     batch: Vec<Entry>,
     batch_size: usize,
@@ -74,10 +73,6 @@ struct Walker<'a, 'b> {
 }
 
 impl Walker<'_, '_> {
-    fn excluded(&self, p: &[u8]) -> bool {
-        pattern::any_covers(&self.excludes, p)
-    }
-
     fn flush(&mut self) -> io::Result<()> {
         if self.batch.is_empty() {
             return Ok(());
@@ -108,7 +103,7 @@ impl Walker<'_, '_> {
     }
 
     fn walk_from(&mut self, start: &[u8]) -> io::Result<()> {
-        if self.excluded(start) {
+        if self.excludes.covers(start, true) {
             return Ok(());
         }
         let fd = match fs::open_dir(start) {
@@ -135,14 +130,20 @@ impl Walker<'_, '_> {
         let st = match sys::fstatat(dir.as_raw_fd(), name) {
             Ok(st) => st,
             Err(e) => {
+                if self.excludes.decide(&p, false) == Some(true) {
+                    return Ok(());
+                }
                 return match unless_vanished(e) {
                     Some(e) => self.error(&p, e),
                     None => Ok(()),
                 };
             }
         };
+        let is_dir = sys::file_kind(st.st_mode) == FileKind::Directory;
+        if self.excludes.decide(&p, is_dir) == Some(true) {
+            return Ok(());
+        }
         let e = self.entry(Some((dir, name)), p, &st);
-        let is_dir = e.kind == FileKind::Directory;
         let p = e.path.clone();
         self.push(e)?;
         if is_dir {
@@ -165,7 +166,10 @@ impl Walker<'_, '_> {
         };
         for name in names {
             let child = path::join(p, &name);
-            if self.excluded(&child) {
+            // Excluded as a file and as a directory, the kind does not matter: skip it unstat'ed, as a mount point whose server is gone would hang.
+            if self.excludes.decide(&child, false) == Some(true)
+                && self.excludes.decide(&child, true) == Some(true)
+            {
                 continue;
             }
             if path::too_long(&child) {

@@ -270,7 +270,7 @@ fn walk_reports_metadata_hashes_and_links() {
     let t = fixture("walk");
     let (entries, errors, _) = walk(WalkRequest {
         path: t.bytes(""),
-        excludes: vec![t.bytes("skip")],
+        excludes: vec![t.pattern("skip")],
         hash: true,
         max_hash_size: 1000,
         sensitive: SensitivePolicy {
@@ -340,17 +340,12 @@ fn walk_excludes_patterns() {
     }
     let (entries, errors, _) = walk(WalkRequest {
         path: t.bytes(""),
-        excludes: vec![t.bytes("lib/*/tmp"), t.bytes("lib/d*/data/f")],
+        excludes: vec![t.pattern("lib/*/tmp"), t.pattern("lib/d*/data/f")],
         ..Default::default()
     });
     assert!(errors.is_empty(), "{errors:?}");
-    let mut paths: Vec<String> = entries
-        .iter()
-        .map(|e| String::from_utf8_lossy(&e.path[t.bytes("").len()..]).into_owned())
-        .collect();
-    paths.sort();
     assert_eq!(
-        paths,
+        rel_paths(&t, &entries),
         [
             "",
             "/lib",
@@ -361,6 +356,118 @@ fn walk_excludes_patterns() {
             "/lib/tmpfiles/f"
         ]
     );
+}
+
+fn rel_paths(t: &TempDir, entries: &[Entry]) -> Vec<String> {
+    let mut paths: Vec<String> = entries
+        .iter()
+        .map(|e| String::from_utf8_lossy(&e.path[t.bytes("").len()..]).into_owned())
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn walk_with(t: &TempDir, start: &str, excludes: Vec<Vec<u8>>) -> Vec<String> {
+    let (entries, errors, _) = walk(WalkRequest {
+        path: t.bytes(start),
+        excludes,
+        ..Default::default()
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+    rel_paths(t, &entries)
+}
+
+#[test]
+fn walk_excludes_a_name_at_any_depth() {
+    let t = TempDir::new("exclude-any-depth");
+    for d in ["cache", "a/cache", "a/b/cache", "a/b/keep"] {
+        std::fs::create_dir_all(t.path(d)).unwrap();
+        std::fs::write(t.path(&format!("{d}/f")), b"").unwrap();
+    }
+    assert_eq!(
+        walk_with(&t, "", vec![t.pattern("**/cache")]),
+        ["", "/a", "/a/b", "/a/b/keep", "/a/b/keep/f"]
+    );
+}
+
+#[test]
+fn walk_excludes_only_directories_with_a_trailing_slash() {
+    let t = TempDir::new("exclude-dirs-only");
+    std::fs::create_dir_all(t.path("a/logs")).unwrap();
+    std::fs::write(t.path("a/logs/f"), b"").unwrap();
+    std::fs::create_dir_all(t.path("b")).unwrap();
+    std::fs::write(t.path("b/logs"), b"").unwrap();
+    assert_eq!(
+        walk_with(&t, "", vec![t.pattern("a/logs/")]),
+        ["", "/a", "/b", "/b/logs"]
+    );
+    assert_eq!(
+        walk_with(&t, "", vec![t.pattern("b/logs/")]),
+        ["", "/a", "/a/logs", "/a/logs/f", "/b", "/b/logs"]
+    );
+}
+
+#[test]
+fn walk_lifts_an_exclude_below_a_directory_that_is_not_excluded() {
+    let t = TempDir::new("exclude-lifted");
+    std::fs::create_dir_all(t.path("lib/keep")).unwrap();
+    std::fs::write(t.path("lib/keep/f"), b"").unwrap();
+    std::fs::create_dir_all(t.path("lib/drop")).unwrap();
+    std::fs::write(t.path("lib/drop/f"), b"").unwrap();
+    let mut negated = b"!".to_vec();
+    negated.extend(t.pattern("lib/keep"));
+    assert_eq!(
+        walk_with(&t, "", vec![t.pattern("lib/*"), negated]),
+        ["", "/lib", "/lib/keep", "/lib/keep/f"]
+    );
+}
+
+#[test]
+fn walk_lifts_nothing_below_an_excluded_directory() {
+    let t = TempDir::new("exclude-not-lifted");
+    std::fs::create_dir_all(t.path("lib/keep")).unwrap();
+    std::fs::write(t.path("lib/keep/f"), b"").unwrap();
+    let mut negated = b"!".to_vec();
+    negated.extend(t.pattern("lib/keep"));
+    assert_eq!(walk_with(&t, "", vec![t.pattern("lib"), negated]), [""]);
+}
+
+#[test]
+fn walk_below_an_excluded_directory_is_empty() {
+    let t = fixture("exclude-start");
+    let (entries, errors, _) = walk(WalkRequest {
+        path: t.bytes("sub"),
+        excludes: vec![t.pattern("")],
+        ..Default::default()
+    });
+    assert!(entries.is_empty() && errors.is_empty());
+    assert_eq!(
+        walk_with(&t, "sub", vec![t.pattern("sub")]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        walk_with(&t, "sub", vec![t.pattern("sub/")]),
+        Vec::<String>::new()
+    );
+    assert_eq!(walk_with(&t, "sub", vec![t.pattern("sub/**")]), ["/sub"]);
+}
+
+#[test]
+fn walk_rejects_a_relative_exclude() {
+    let (_, _, resp) = session(&[Request::Walk(WalkRequest {
+        path: b"/".to_vec(),
+        excludes: vec![b"relative".to_vec()],
+        ..Default::default()
+    })]);
+    match &resp[..] {
+        [
+            Response::Error {
+                kind: ErrorKind::InvalidRequest,
+                message,
+            },
+        ] => assert!(message.starts_with("invalid exclude: "), "{message}"),
+        other => panic!("unexpected {other:?}"),
+    }
 }
 
 #[test]
@@ -1063,4 +1170,68 @@ fn walk_reports_long_link_targets() {
         find(&entries, &t.bytes("l")).link_target.as_deref(),
         Some(target.as_bytes())
     );
+}
+
+// Restores the mode of a directory the test made unreadable, also when the test panics.
+struct Restore(PathBuf);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[test]
+fn walk_skips_an_entry_that_is_excluded_as_a_file_and_cannot_be_stated() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = TempDir::new("exclude-unstatable");
+    std::fs::create_dir(t.path("d")).unwrap();
+    std::fs::write(t.path("d/f"), b"").unwrap();
+    let _restore = Restore(t.path("d"));
+    // Readable but not searchable. Excluded as a file, lifted as a directory, so only the stat can decide. The stat fails unless the test
+    // runs as root; the branch for a failed stat is reached only when it does not, and the result is the same either way.
+    std::fs::set_permissions(t.path("d"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut lift = b"!".to_vec();
+    lift.extend(t.pattern("d/f/"));
+    let (entries, errors, _) = walk(WalkRequest {
+        path: t.bytes(""),
+        excludes: vec![t.pattern("d/f"), lift],
+        ..Default::default()
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(rel_paths(&t, &entries), ["", "/d"]);
+}
+
+// An excluded child is skipped before its path length is checked and before any stat.
+#[test]
+fn walk_skips_an_excluded_child_whose_path_is_too_long() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = TempDir::new("exclude-too-long");
+    // `start/x` is two bytes too long for a path: build `s/x` short and rename `s` below a chain of directories.
+    std::fs::create_dir_all(t.path("s/x")).unwrap();
+    let mut chain = t.0.join("chain");
+    while 4093 - chain.as_os_str().len() - 1 > 100 {
+        chain.push("n".repeat(99));
+    }
+    let rest = 4093 - chain.as_os_str().len() - 1;
+    chain.push("m".repeat(rest));
+    assert_eq!(chain.as_os_str().len(), 4093);
+    std::fs::create_dir_all(&chain).unwrap();
+    let deep = chain.join("s");
+    std::fs::rename(t.path("s"), &deep).unwrap();
+    assert_eq!(deep.as_os_str().len(), 4095);
+    let walk_deep = |excludes| {
+        walk(WalkRequest {
+            path: deep.as_os_str().as_bytes().to_vec(),
+            excludes,
+            ..Default::default()
+        })
+    };
+    let (_, errors, _) = walk_deep(vec![]);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].1, "path too long");
+    let (entries, errors, _) = walk_deep(vec![t.pattern("**/x")]);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(entries.len(), 1);
 }
