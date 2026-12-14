@@ -1,6 +1,7 @@
 //! One protocol session: hello exchange, then requests until the end.
 
 use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
 
 use parity_proto::{
     ErrorKind, Hello, MAX_DPKG_STATUS, MAX_READ, MAX_REQUEST_FRAME, PROTOCOL, ReadFileRequest,
@@ -8,10 +9,14 @@ use parity_proto::{
 };
 
 use crate::fs::{self, OpenError};
+use crate::out::Out;
 use crate::sensitive::{self, Sensitive};
 use crate::{path, sys, walk};
 
 pub const DPKG_STATUS: &[u8] = b"/var/lib/dpkg/status";
+
+// How long collect mode works without a frame before it sends `Working`, docs/protocol.md, Session.
+pub const WORKING_INTERVAL: Duration = Duration::from_secs(10);
 
 // What collect mode reads that no request names. Fixed on a target
 // ([`Config::target`]); tests pass their own.
@@ -25,6 +30,7 @@ pub struct Config {
     // requests, so collect mode exits soon after the session ends, not only
     // at its next write.
     pub output_closed: fn() -> bool,
+    pub working_interval: Duration,
 }
 
 impl Config {
@@ -34,6 +40,7 @@ impl Config {
             sensitive: sensitive::builtin(),
             scan_root: b"/".to_vec(),
             output_closed: sys::output_closed,
+            working_interval: WORKING_INTERVAL,
         }
     }
 }
@@ -71,6 +78,12 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
         ));
     }
 
+    let mut out = Out::new(
+        &mut send,
+        config.output_closed,
+        config.working_interval,
+        Instant::now,
+    );
     let mut cache = SensitiveCache::default();
     loop {
         let frame = match read_frame(input, MAX_REQUEST_FRAME) {
@@ -82,7 +95,7 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             Ok(r) => r,
             Err(e) => {
                 let message = format!("invalid request: {e}");
-                send(Response::Error {
+                out.send(Response::Error {
                     kind: ErrorKind::InvalidRequest,
                     message: message.clone(),
                 })
@@ -91,19 +104,19 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             }
         };
         match req {
-            Request::Ping { nonce } => send(Response::Pong { nonce }),
+            Request::Ping { nonce } => out.send(Response::Pong { nonce }),
             Request::End => {
-                send(Response::Bye).map_err(werr)?;
+                out.send(Response::Bye).map_err(werr)?;
                 return Ok(End::Request);
             }
-            Request::DpkgStatus => send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut send),
-            Request::Walk(w) => match cache.get(config, &w.sensitive.extra) {
-                Ok(s) => walk::walk(&w, s, config.output_closed, &mut send),
-                Err(e) => send(error(ErrorKind::InvalidRequest, e)),
+            Request::DpkgStatus => send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut out),
+            Request::Walk(w) => match cache.get(config, &w.sensitive.extra, &mut out) {
+                Ok(s) => walk::walk(&w, s, &mut out),
+                Err(e) => out.send(error(ErrorKind::InvalidRequest, e)),
             },
-            Request::ReadFile(r) => match cache.get(config, &r.sensitive.extra) {
-                Ok(s) => read_file(&r, s, &mut send),
-                Err(e) => send(error(ErrorKind::InvalidRequest, e)),
+            Request::ReadFile(r) => match cache.get(config, &r.sensitive.extra, &mut out) {
+                Ok(s) => read_file(&r, s, &mut out),
+                Err(e) => out.send(error(ErrorKind::InvalidRequest, e)),
             },
         }
         .map_err(werr)?;
@@ -118,14 +131,14 @@ struct SensitiveCache {
 }
 
 impl SensitiveCache {
-    fn get(&mut self, config: &Config, extra: &[Vec<u8>]) -> Result<&Sensitive, String> {
+    fn get(
+        &mut self,
+        config: &Config,
+        extra: &[Vec<u8>],
+        out: &mut Out<'_>,
+    ) -> Result<&Sensitive, String> {
         if self.current.as_ref().is_none_or(|(e, _)| e != extra) {
-            let s = Sensitive::new(
-                &config.sensitive,
-                extra,
-                &config.scan_root,
-                config.output_closed,
-            )?;
+            let s = Sensitive::new(&config.sensitive, extra, &config.scan_root, out)?;
             self.current = Some((extra.to_vec(), s));
         }
         Ok(&self.current.as_ref().expect("just set").1)
@@ -141,38 +154,34 @@ fn error(kind: ErrorKind, message: impl Into<String>) -> Response {
 
 const SENSITIVE: &str = "the content of sensitive paths is never sent";
 
-fn read_file(
-    r: &ReadFileRequest,
-    sensitive: &Sensitive,
-    send: &mut dyn FnMut(Response) -> io::Result<()>,
-) -> io::Result<()> {
+fn read_file(r: &ReadFileRequest, sensitive: &Sensitive, out: &mut Out<'_>) -> io::Result<()> {
     if let Err(e) = path::validate(&r.path) {
-        return send(error(ErrorKind::InvalidRequest, e));
+        return out.send(error(ErrorKind::InvalidRequest, e));
     }
     if sensitive.matches(&r.path, false) {
-        return send(error(ErrorKind::Sensitive, SENSITIVE));
+        return out.send(error(ErrorKind::Sensitive, SENSITIVE));
     }
-    send_file(&r.path, r.max_size.min(MAX_READ), Some(sensitive), send)
+    send_file(&r.path, r.max_size.min(MAX_READ), Some(sensitive), out)
 }
 
 fn send_file(
     p: &[u8],
     max: u64,
     sensitive: Option<&Sensitive>,
-    send: &mut dyn FnMut(Response) -> io::Result<()>,
+    out: &mut Out<'_>,
 ) -> io::Result<()> {
     let (mut file, st) = match fs::open_regular(p, max) {
         Ok(x) => x,
-        Err(e) => return send(open_error(e)),
+        Err(e) => return out.send(open_error(e)),
     };
     if sensitive.is_some_and(|s| s.is_link_of_sensitive(&st)) {
-        return send(error(ErrorKind::Sensitive, SENSITIVE));
+        return out.send(error(ErrorKind::Sensitive, SENSITIVE));
     }
     match fs::read_chunks(&mut file, max, parity_proto::CHUNK_SIZE, |b| {
-        send(Response::Chunk(b.to_vec()))
+        out.send(Response::Chunk(b.to_vec()))
     })? {
-        Ok(()) => send(Response::ChunkEnd),
-        Err(e) => send(open_error(e)),
+        Ok(()) => out.send(Response::ChunkEnd),
+        Err(e) => out.send(open_error(e)),
     }
 }
 

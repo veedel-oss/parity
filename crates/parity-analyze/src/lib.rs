@@ -15,6 +15,7 @@ pub mod color;
 mod default;
 pub mod error;
 pub mod files;
+mod frames;
 pub mod packages;
 pub mod report;
 pub mod ssh;
@@ -385,6 +386,9 @@ fn compare_targets(a: &CompareArgs) -> Result<i32> {
     // One after the other, so password prompts do not mix.
     let mut ca = Connection::open(&a.target_a, &opts)?;
     let mut cb = Connection::open(&a.target_b, &opts)?;
+    let stop = frames::Stop::default();
+    ca.share_stop(&stop);
+    cb.share_stop(&stop);
     let targets = [ca.hostname.clone(), cb.hostname.clone()];
     let mut notes = Vec::new();
 
@@ -394,7 +398,7 @@ fn compare_targets(a: &CompareArgs) -> Result<i32> {
             let sb = cb.dpkg_packages();
             (h.join().expect("thread panicked"), sb)
         });
-        match (sa?, sb?) {
+        match error::both(sa, sb)? {
             (Some(x), Some(y)) => Some(packages::compare(&x, &y)),
             (x, y) => {
                 let missing: Vec<&str> = [(x.is_none(), &targets[0]), (y.is_none(), &targets[1])]

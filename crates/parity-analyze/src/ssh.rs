@@ -20,6 +20,7 @@ use rand::{RngExt, SeedableRng};
 use crate::client::Transport;
 use crate::error::{Error, Result, bail};
 use crate::files::show;
+use crate::frames::{Frames, LIMIT, Next, Stop};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Become {
@@ -258,7 +259,11 @@ pub struct Connection {
     pub hostname: String,
     child: Child,
     stdin: Option<BufWriter<ChildStdin>>,
-    stdout: BufReader<ChildStdout>,
+    // Read directly up to the hello, then by `frames`.
+    stdout: Option<BufReader<ChildStdout>>,
+    frames: Option<Frames>,
+    // Set on every error of this connection, and checked while it waits: shared with the other target of a run.
+    stop: Stop,
     stderr: StderrForward,
     _control: Option<ControlPath>,
     pub remote: Hello,
@@ -357,7 +362,9 @@ impl Connection {
             hostname: hostname.to_string(),
             child,
             stdin,
-            stdout,
+            stdout: Some(stdout),
+            frames: None,
+            stop: Stop::default(),
             stderr,
             _control: control,
             remote: Hello {
@@ -466,7 +473,10 @@ impl Connection {
     fn read_hold_line(&mut self) -> Result<Holder> {
         for _ in 0..200 {
             let mut line = Vec::new();
-            let n = (&mut self.stdout)
+            let Some(stdout) = self.stdout.as_mut() else {
+                bail!("connection to {} is closed", self.hostname)
+            };
+            let n = stdout
                 .take(4096)
                 .read_until(b'\n', &mut line)
                 .map_err(|e| Error(format!("cannot read from ssh: {e}")))?;
@@ -500,10 +510,22 @@ impl Connection {
         self.stderr.finish();
     }
 
+    // Like `kill`, without waiting for ssh's stderr to close: a proxy that outlives ssh may hold it open, and the run must end.
+    // Not unit tested: ends a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    fn end_now(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     fn handshake(&mut self) -> Result<()> {
-        let frame = match read_frame(&mut self.stdout, MAX_FRAME) {
+        let Some(stdout) = self.stdout.as_mut() else {
+            bail!("connection to {} is closed", self.hostname)
+        };
+        let frame = match read_frame(stdout, MAX_FRAME) {
             Ok(Some(f)) => f,
             Ok(None) | Err(parity_proto::Error::Truncated) => return Err(self.ended_early()),
             Err(e) => bail!("cannot read from {}: {e}", self.hostname),
@@ -521,6 +543,8 @@ impl Connection {
             return Err(e);
         }
         self.remote = hello;
+        // From here on, the limit applies; the password prompt is over.
+        self.frames = self.stdout.take().map(|r| Frames::start(r, LIMIT));
         let ours = Hello::new(env!("CARGO_PKG_VERSION")).encode();
         self.write(&ours)
     }
@@ -532,9 +556,40 @@ impl Connection {
             bail!("connection to {} is closed", self.hostname)
         };
         if write_frame(stdin, frame).is_err() {
+            self.stop.set();
             return Err(self.ended_early());
         }
         Ok(())
+    }
+
+    // Shares the stop of this connection with others: a failure of one ends the waits of all.
+    // Not unit tested: needs two real ssh processes, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    pub fn share_stop(&mut self, s: &Stop) {
+        self.stop = s.clone();
+    }
+
+    // Not unit tested: talks to a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    fn receive(&mut self) -> Result<Response> {
+        let Some(frames) = &self.frames else {
+            bail!("connection to {} is closed", self.hostname)
+        };
+        match frames.next(&self.stop) {
+            Next::Response(r) => Ok(r),
+            Next::End => Err(self.ended_early()),
+            Next::Invalid(e) => bail!("invalid answer from {}: {e}", self.hostname),
+            Next::Failed(e) => bail!("cannot read from {}: {e}", self.hostname),
+            Next::Silent => {
+                self.stop.set();
+                self.end_now();
+                Err(silent(&self.hostname))
+            }
+            Next::Stopped => {
+                self.end_now();
+                Err(Error::stopped(&self.hostname))
+            }
+        }
     }
 
     // Ends the session cleanly and waits for ssh to exit.
@@ -568,12 +623,11 @@ impl Transport for Connection {
     }
 
     fn recv(&mut self) -> Result<Response> {
-        match read_frame(&mut self.stdout, MAX_FRAME) {
-            Ok(Some(f)) => Response::decode(&f)
-                .map_err(|e| Error(format!("invalid answer from {}: {e}", self.hostname))),
-            Ok(None) | Err(parity_proto::Error::Truncated) => Err(self.ended_early()),
-            Err(e) => bail!("cannot read from {}: {e}", self.hostname),
+        let r = self.receive();
+        if r.is_err() {
+            self.stop.set();
         }
+        r
     }
 }
 
@@ -620,6 +674,15 @@ pub fn escalation_failure(b: Become, hostname: &str, code: Option<i32>) -> Error
     }
 }
 
+// The error for a target that sent nothing within the limit; collect mode cannot leave a `stat` that hangs in the kernel.
+fn silent(hostname: &str) -> Error {
+    Error(format!(
+        "no answer from {hostname} for {} seconds; parity-collect there may still be waiting for its file system, for example a \
+         network mount whose server is gone",
+        LIMIT.as_secs()
+    ))
+}
+
 // Exit code 3: the CLI's check or parity-collect refused the binary run as root, docs/collect-mode.md, The binary run as root.
 fn unsafe_binary(hostname: &str) -> Error {
     Error(format!(
@@ -657,6 +720,15 @@ pub fn classify_exit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silence_names_the_host_and_the_limit() {
+        assert_eq!(
+            silent("web1").0,
+            "no answer from web1 for 60 seconds; parity-collect there may still be waiting for its file system, for example a \
+             network mount whose server is gone"
+        );
+    }
 
     #[test]
     fn rejects_option_like_targets() {

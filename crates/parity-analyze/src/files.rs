@@ -12,7 +12,7 @@ use parity_proto::{
 use serde::Serialize;
 
 use crate::client::{Client, FileResult, WalkItem};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, both};
 
 // Where the walk starts.
 pub const ROOT: &[u8] = b"/";
@@ -501,9 +501,11 @@ pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Resu
         }
         let [mut sa, mut sb]: [Stream; 2] = streams.try_into().ok().expect("two streams");
         let mut m = merge(&mut sa, &mut sb, opts, [&targets[0], &targets[1]]);
-        for h in handles {
-            h.join().expect("walk thread panicked")?;
-        }
+        let [ha, hb]: [_; 2] = handles.try_into().expect("two walks");
+        both(
+            ha.join().expect("walk thread panicked"),
+            hb.join().expect("walk thread panicked"),
+        )?;
         m.report.errors.extend(sa.errors);
         m.report.errors.extend(sb.errors);
         Ok(m)
@@ -592,7 +594,7 @@ fn fetch_contents<C: Client + Send>(
             let rb = fetch(cb);
             (ha.join().expect("fetch thread panicked"), rb)
         });
-        let (ra, rb) = (ra?, rb?);
+        let (ra, rb) = both(ra, rb)?;
         for ((&i, a), b) in group.iter().zip(ra).zip(rb) {
             let d = &mut m.report.differences[i];
             d.content = Some(match (a, b) {

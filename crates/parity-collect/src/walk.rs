@@ -9,6 +9,7 @@ use parity_proto::{Entry, ErrorKind, FileKind, HashState, Response, WalkRequest}
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::fs::{self, OpenError};
+use crate::out::Out;
 use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
@@ -16,20 +17,12 @@ pub(crate) const MAX_EXCLUDES: usize = 4096;
 pub(crate) const MAX_BATCH: u32 = 1000;
 pub(crate) const DEFAULT_BATCH: u32 = 500;
 
-pub(crate) type Sink<'a> = dyn FnMut(Response) -> io::Result<()> + 'a;
-
-// Returns only write errors and `closed`; problems with the request or the
-// file system are reported over `out`.
-pub(crate) fn walk(
-    req: &WalkRequest,
-    sensitive: &Sensitive,
-    closed: fn() -> bool,
-    out: &mut Sink<'_>,
-) -> io::Result<()> {
+// Returns only write errors and the end of the session; problems with the request or the file system are reported over `out`.
+pub(crate) fn walk(req: &WalkRequest, sensitive: &Sensitive, out: &mut Out<'_>) -> io::Result<()> {
     let excludes = match check(req) {
         Ok(x) => x,
         Err(message) => {
-            return out(Response::Error {
+            return out.send(Response::Error {
                 kind: ErrorKind::InvalidRequest,
                 message,
             });
@@ -45,12 +38,11 @@ pub(crate) fn walk(
         sensitive,
         batch: Vec::with_capacity(batch_size),
         batch_size,
-        closed,
         out,
     };
     w.walk_from(&req.path)?;
     w.flush()?;
-    (w.out)(Response::WalkEnd)
+    w.out.send(Response::WalkEnd)
 }
 
 // Checks the limits and the path of a request and returns its excludes as rules.
@@ -68,8 +60,7 @@ struct Walker<'a, 'b> {
     sensitive: &'a Sensitive,
     batch: Vec<Entry>,
     batch_size: usize,
-    closed: fn() -> bool,
-    out: &'a mut Sink<'b>,
+    out: &'a mut Out<'b>,
 }
 
 impl Walker<'_, '_> {
@@ -78,15 +69,13 @@ impl Walker<'_, '_> {
             return Ok(());
         }
         let batch = std::mem::replace(&mut self.batch, Vec::with_capacity(self.batch_size));
-        (self.out)(Response::Entries(batch))
+        self.out.send(Response::Entries(batch))
     }
 
     fn push(&mut self, e: Entry) -> io::Result<()> {
         // Without this, a walk would go on until the batch is full and its
         // write fails, which can take long on a slow disk.
-        if (self.closed)() {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "session closed"));
-        }
+        self.out.progress()?;
         self.batch.push(e);
         if self.batch.len() >= self.batch_size {
             self.flush()?;
@@ -96,7 +85,7 @@ impl Walker<'_, '_> {
 
     fn error(&mut self, p: &[u8], e: impl std::fmt::Display) -> io::Result<()> {
         self.flush()?;
-        (self.out)(Response::WalkError {
+        self.out.send(Response::WalkError {
             path: p.to_vec(),
             message: e.to_string(),
         })
@@ -133,13 +122,14 @@ impl Walker<'_, '_> {
             Err(e) => {
                 return match unless_vanished(e) {
                     Some(e) => self.error(&p, e),
-                    None => Ok(()),
+                    None => self.out.progress(),
                 };
             }
         };
         let is_dir = sys::file_kind(st.st_mode) == FileKind::Directory;
+        // A stat without an entry is progress too: many of them on a slow disk would otherwise send nothing.
         if self.excludes.decide(&p, is_dir) == Some(true) {
-            return Ok(());
+            return self.out.progress();
         }
         let e = self.entry(Some((dir, name)), p, &st);
         let p = e.path.clone();
@@ -158,7 +148,7 @@ impl Walker<'_, '_> {
     }
 
     fn descend(&mut self, fd: &OwnedFd, p: &[u8]) -> io::Result<()> {
-        let names = match sys::read_dir_names(fd) {
+        let names = match sys::read_dir_names(fd, &mut || self.out.progress())? {
             Ok(n) => n,
             Err(e) => return self.error(p, e),
         };
@@ -204,7 +194,7 @@ impl Walker<'_, '_> {
                 } else if st.st_size.cast_unsigned() > self.req.max_hash_size {
                     HashState::TooLarge
                 } else {
-                    hash_file(dir, name, self.req.max_hash_size, self.closed)
+                    hash_file(dir, name, self.req.max_hash_size, self.out)
                 }
             }
             _ => HashState::None,
@@ -243,7 +233,7 @@ fn start_error(e: io::Error) -> Option<String> {
     })
 }
 
-fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, closed: fn() -> bool) -> HashState {
+fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, out: &mut Out<'_>) -> HashState {
     let name = name.to_owned();
     let (mut file, _) = match fs::open_regular_at(dir, &name, max) {
         Ok(x) => x,
@@ -256,11 +246,11 @@ fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, closed: fn() -> bool) -> Hash
     let mut chunks = 0u32;
     match fs::read_chunks(&mut file, max, 64 * 1024, |b| {
         h.update(b);
-        // Large files take a while: stop early if the session has ended (the
-        // walk then ends at the next entry).
+        // Large files take a while: a sign of life every MiB, and an early stop if the session has ended (the walk then ends at
+        // the next entry).
         chunks = chunks.wrapping_add(1);
-        if chunks.is_multiple_of(256) && closed() {
-            return Err(io::Error::other("session closed"));
+        if chunks.is_multiple_of(16) {
+            out.progress()?;
         }
         Ok(())
     }) {

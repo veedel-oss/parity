@@ -10,6 +10,7 @@ First release.
 - Reports list each difference with its full path and the changes below it, or come as JSON with `--format json`; `compare targets` and `packages` print JSON as objects that start with `"version": 1`. Exit codes: 0 identical, 1 different, 2 error. A closed pipe, for example into `head`, ends the output quietly with the normal exit code.
 - Packages are read from the dpkg database including pending journal entries (`/var/lib/dpkg/updates`), as `dpkg-query` sees them; version, architecture and the full status (for example a package on hold) are compared.
 - Before asking for a target's password, the CLI checks that `parity-collect` on that target speaks a protocol it can use, and says what to install or upgrade otherwise.
+- A run fails with an error that names the target when a target sends nothing for 60 seconds, for example when a network mount there hangs, and stops the other target at once. Long work on the target, such as hashing a large file, does not count.
 - Before it starts `parity-collect` on a target, the CLI checks in the target's shell that only root can change the binary and the directories above it, and refuses any ACL there.
 - `parity packages <target>` lists installed Debian packages with their status as `dpkg -l` abbreviates it, `parity ping <target>` checks that collect mode starts.
 - Colours on a terminal, as in `git diff`, for the report, the package list and error messages. `--color always|never` overrides the detection, and `NO_COLOR` turns them off.

@@ -121,6 +121,7 @@ Each failure gets its own message:
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |
 | output that is not the protocol | for example from shell startup files |
+| a target that sends nothing for 60 seconds | the CLI's limit; collect mode sends a sign of life while long work progresses ([protocol.md](protocol.md#session)), and the other target of the run stops at once |
 
 ## Protocol
 

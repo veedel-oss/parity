@@ -134,19 +134,27 @@ pub(crate) fn lgetxattr(path: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-// Names in a directory, without `.` and `..`, sorted bytewise.
-pub(crate) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
+// Names in a directory, without `.` and `..`, sorted bytewise. Calls `progress` after every 1000 names and returns its error as
+// the outer one.
+pub(crate) fn read_dir_names(
+    dir: &OwnedFd,
+    progress: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<io::Result<Vec<Vec<u8>>>> {
     // SAFETY: dup of a valid fd; fdopendir takes ownership of the duplicate.
-    let dup = retry(|| unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
+    let dup = match retry(|| unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) }) {
+        Ok(fd) => fd,
+        Err(e) => return Ok(Err(e)),
+    };
     // SAFETY: dup is a valid directory fd we own.
     let d = unsafe { libc::fdopendir(dup) };
     if d.is_null() {
         let e = io::Error::last_os_error();
         // SAFETY: fdopendir failed, so dup is still ours to close.
         unsafe { libc::close(dup) };
-        return Err(e);
+        return Ok(Err(e));
     }
     let mut names = Vec::new();
+    let mut stopped = None;
     let result = loop {
         // Lets us tell the end of the directory from an error.
         set_errno(0);
@@ -167,13 +175,24 @@ pub(crate) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
         let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) }.to_bytes();
         if name != b"." && name != b".." {
             names.push(name.to_vec());
+            if names.len().is_multiple_of(1000)
+                && let Err(e) = progress()
+            {
+                stopped = Some(e);
+                break Ok(());
+            }
         }
     };
     // SAFETY: d is valid and closed exactly once.
     unsafe { libc::closedir(d) };
-    result?;
+    if let Some(e) = stopped {
+        return Err(e);
+    }
+    if let Err(e) = result {
+        return Ok(Err(e));
+    }
     names.sort();
-    Ok(names)
+    Ok(Ok(names))
 }
 
 fn set_errno(v: libc::c_int) {

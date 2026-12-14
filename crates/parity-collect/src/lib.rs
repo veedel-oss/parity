@@ -16,6 +16,7 @@ use std::os::fd::{AsFd, OwnedFd};
 mod attach;
 mod fs;
 mod hold;
+mod out;
 mod path;
 pub mod sensitive;
 pub mod session;

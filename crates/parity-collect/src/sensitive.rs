@@ -5,6 +5,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 
 use parity_proto::pattern::RuleSet;
 
+use crate::out::Out;
 use crate::{fs, path, sys};
 
 // Built in, always applied. Extra patterns from the CLI only add to it.
@@ -52,18 +53,18 @@ pub struct Sensitive {
 impl Sensitive {
     // Builds the list from the patterns that always apply and the extra patterns of a request, and looks for hard links to sensitive
     // files at and below `root`, a validated path.
-    pub fn new(
+    pub(crate) fn new(
         builtin: &[Vec<u8>],
         extra: &[Vec<u8>],
         root: &[u8],
-        closed: fn() -> bool,
+        out: &mut Out<'_>,
     ) -> Result<Self, String> {
         let mut s = Self::from_patterns(builtin, extra)?;
         let mut linked = HashSet::new();
         if s.may_cover(root)
             && let Ok(fd) = fs::open_dir(root)
         {
-            s.scan(&fd, root, closed, &mut linked)?;
+            s.scan(&fd, root, out, &mut linked)?;
         }
         s.linked = linked;
         Ok(s)
@@ -108,27 +109,27 @@ impl Sensitive {
         &self,
         fd: &OwnedFd,
         p: &[u8],
-        closed: fn() -> bool,
+        out: &mut Out<'_>,
         linked: &mut HashSet<(u64, u64)>,
     ) -> Result<(), String> {
-        let Ok(names) = sys::read_dir_names(fd) else {
-            return Ok(());
+        let names = match sys::read_dir_names(fd, &mut || out.progress()) {
+            Ok(Ok(names)) => names,
+            Ok(Err(_)) => return Ok(()),
+            Err(e) => return Err(e.to_string()),
         };
         for name in names {
             let child = path::join(p, &name);
             if path::too_long(&child) || !self.may_cover(&child) {
                 continue;
             }
-            if closed() {
-                return Err("session closed".into());
-            }
+            out.progress().map_err(|e| e.to_string())?;
             let Ok(c) = sys::cstring(&name) else { continue };
             let Ok(st) = sys::fstatat(fd.as_raw_fd(), &c) else {
                 continue;
             };
             if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
                 if let Ok(sub) = sys::openat(fd.as_raw_fd(), &c, sys::DIR_FLAGS) {
-                    self.scan(&sub, &child, closed, linked)?;
+                    self.scan(&sub, &child, out, linked)?;
                 }
             } else if self.matches(&child, false) {
                 note(&st, linked);

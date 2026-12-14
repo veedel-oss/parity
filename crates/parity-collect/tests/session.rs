@@ -5,6 +5,7 @@ use std::io::{self, Cursor, Write};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use parity_collect::session::{self, Config, End};
 use parity_proto::*;
@@ -84,7 +85,20 @@ fn config() -> Config {
         sensitive: Vec::new(),
         scan_root: b"/nonexistent/parity-test/scan-root".to_vec(),
         output_closed: || false,
+        working_interval: Duration::from_secs(3600),
     }
+}
+
+// Sends `Working` at every progress point.
+fn working(config: Config) -> Config {
+    Config {
+        working_interval: Duration::ZERO,
+        ..config
+    }
+}
+
+fn count_working(resp: &[Response]) -> usize {
+    resp.iter().filter(|r| **r == Response::Working).count()
 }
 
 // The scan for hard links starts at the fixture.
@@ -1192,12 +1206,12 @@ fn walk_hashes_files_of_many_chunks() {
 }
 
 #[test]
-fn walk_hash_checks_the_session_every_256_chunks() {
-    // One check per entry, and one per 256 chunks of 64 KiB while hashing:
-    // the path and two files, of 255 and 256 chunks.
+fn walk_hash_checks_the_session_every_16_chunks() {
+    // One check per entry, and one per 16 chunks of 64 KiB while hashing:
+    // the path and two files, of 15 and 16 chunks.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closedchecks");
-    for (name, chunks) in [("a", 255), ("b", 256)] {
+    for (name, chunks) in [("a", 15), ("b", 16)] {
         let f = std::fs::File::create(t.path(name)).unwrap();
         f.set_len(chunks << 16).unwrap();
     }
@@ -1388,4 +1402,85 @@ fn walk_skips_an_excluded_child_whose_path_is_too_long() {
     let (entries, errors, _) = walk_deep(vec![t.pattern("**/x")]);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(entries.len(), 1);
+}
+
+#[test]
+fn working_during_walk() {
+    let t = fixture("working");
+    let req = Request::Walk(WalkRequest {
+        path: t.bytes("sub"),
+        hash: true,
+        max_hash_size: 1 << 20,
+        ..Default::default()
+    });
+    let reqs = [req, Request::End];
+    let (r, _, quiet) = session_in(&config(), Some(hello()), &reqs);
+    assert_eq!(r, Ok(End::Request));
+    let (r, _, resp) = session_in(&working(config()), Some(hello()), &reqs);
+    assert_eq!(r, Ok(End::Request));
+    let end = resp.iter().position(|r| *r == Response::WalkEnd).unwrap();
+    assert!(count_working(&resp[..end]) > 0);
+    let without: Vec<Response> = resp
+        .into_iter()
+        .filter(|r| *r != Response::Working)
+        .collect();
+    assert_eq!(without, quiet);
+}
+
+#[test]
+fn working_during_hash() {
+    let t = TempDir::new("workinghash");
+    std::fs::write(t.path("f"), vec![7u8; 3 << 20]).unwrap();
+    let req = Request::Walk(WalkRequest {
+        path: t.bytes(""),
+        hash: true,
+        max_hash_size: 4 << 20,
+        ..Default::default()
+    });
+    let (r, _, resp) = session_in(&working(config()), Some(hello()), &[req, Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    // One for each of the 2 entries, and 3 from the hash, one per MiB.
+    assert_eq!(count_working(&resp), 5);
+}
+
+#[test]
+fn working_during_large_directory() {
+    let t = TempDir::new("workingdir");
+    for i in 0..2000 {
+        std::fs::write(t.path(&format!("f{i:04}")), b"").unwrap();
+    }
+    std::fs::create_dir(t.path("s")).unwrap();
+    for i in 0..3 {
+        std::fs::write(t.path(&format!("s/k{i}")), b"k").unwrap();
+    }
+    let req = Request::ReadFile(ReadFileRequest {
+        path: t.bytes("f0000"),
+        max_size: 100,
+        sensitive: SensitivePolicy {
+            extra: vec![t.pattern("s")],
+            metadata: false,
+        },
+    });
+    let (r, _, resp) = session_in(&working(scanning(&t)), Some(hello()), &[req, Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    // The scan reads 2001 names at the start, one every 1000 of them, skips the 2000 no rule reaches, and stats `s` and its 3
+    // names; reading the file sends only chunks.
+    assert_eq!(count_working(&resp), 2 + 1 + 3);
+}
+
+#[test]
+fn working_while_stats_find_only_excluded_directories() {
+    let t = TempDir::new("workingexcluded");
+    for i in 0..5 {
+        std::fs::create_dir(t.path(&format!("d{i}"))).unwrap();
+    }
+    let req = Request::Walk(WalkRequest {
+        path: t.bytes(""),
+        excludes: vec![t.pattern("*/")],
+        ..Default::default()
+    });
+    let (r, _, resp) = session_in(&working(config()), Some(hello()), &[req, Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    // One for the start, and one for each directory whose stat shows that it is excluded.
+    assert_eq!(count_working(&resp), 1 + 5);
 }

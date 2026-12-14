@@ -108,6 +108,8 @@ pub enum Response {
     WalkError { path: Vec<u8>, message: String },
     WalkEnd,
     Error { kind: ErrorKind, message: String },
+    // Sent while collect mode works on a request and has sent nothing for a while, docs/protocol.md, Session.
+    Working,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,6 +274,7 @@ impl Response {
                 e.u8(error_kind_tag(*kind));
                 e.str(message);
             }
+            Response::Working => e.u8(9),
         }
         e.finish()
     }
@@ -293,6 +296,7 @@ impl Response {
                 kind: error_kind_from_tag(d.u8()?)?,
                 message: d.str()?,
             },
+            9 => Response::Working,
             tag => {
                 return Err(Error::UnknownTag {
                     what: "response",
@@ -534,10 +538,12 @@ mod tests {
                 kind: ErrorKind::Sensitive,
                 message: "no".into(),
             },
+            Response::Working,
         ];
         for r in all {
             assert_eq!(Response::decode(&r.encode()).unwrap(), r);
         }
+        assert_eq!(Response::Working.encode(), vec![9]);
     }
 
     #[test]
