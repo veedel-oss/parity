@@ -221,7 +221,6 @@ There are no man pages: `parity <command> --help` is the reference.
 
 ## Open points
 
-- An option of the CLI that installs its own `parity-collect` on a target on request ([#15](https://github.com/veedel-oss/parity/issues/15)).
 - Further architectures (see [decisions.md](decisions.md#where-it-runs)), and how the right binary for a target is chosen once there is more than one.
 - Package state collection beyond Debian.
 - Hashing on large file systems: hashing only where the sizes match, or in a second pass. A new request for it raises only the minor of the protocol, a new field in `Walk` its major ([protocol.md](protocol.md#session)).
