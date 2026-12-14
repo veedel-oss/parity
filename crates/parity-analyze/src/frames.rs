@@ -336,21 +336,31 @@ mod tests {
     #[test]
     fn reading_stops_at_the_end() {
         static READS: AtomicUsize = AtomicUsize::new(0);
-        struct Counting(Feed);
+        // Tells the test when the reader has dropped it, so the reader has ended.
+        struct Counting(Feed, Sender<()>);
         impl Read for Counting {
             fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
                 READS.fetch_add(1, Ordering::SeqCst);
                 self.0.read(out)
             }
         }
+        impl Drop for Counting {
+            fn drop(&mut self) {
+                let _ = self.1.send(());
+            }
+        }
         let (tx, rx) = channel::<Vec<u8>>();
         drop(tx);
-        let f = Frames::start(Counting(Feed {
-            rx,
-            buf: Vec::new(),
-        }));
+        let (ended, reader_ended) = channel();
+        let f = Frames::start(Counting(
+            Feed {
+                rx,
+                buf: Vec::new(),
+            },
+            ended,
+        ));
         assert_eq!(f.next(&Stop::default()), Next::End);
-        std::thread::sleep(Duration::from_millis(50));
+        reader_ended.recv().unwrap();
         assert_eq!(READS.load(Ordering::SeqCst), 1);
     }
 

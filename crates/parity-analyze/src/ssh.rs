@@ -511,7 +511,7 @@ impl Connection {
     }
 
     // Like `kill`, without waiting for ssh's stderr to close: a proxy that outlives ssh may hold it open, and the run must end.
-    // Not unit tested: ends a real ssh process, e2e tests.
+    // Not unit tested: ends a real ssh process, e2e test safety::a_silent_target_ends_the_run.
     #[cfg_attr(test, mutants::skip)]
     fn end_now(&mut self) {
         drop(self.stdin.take());
@@ -563,13 +563,13 @@ impl Connection {
     }
 
     // Shares the stop of this connection with others: a failure of one ends the waits of all.
-    // Not unit tested: needs two real ssh processes, e2e tests.
+    // Not unit tested: needs two real ssh processes, e2e test safety::a_silent_target_ends_the_run.
     #[cfg_attr(test, mutants::skip)]
     pub fn share_stop(&mut self, s: &Stop) {
         self.stop = s.clone();
     }
 
-    // Not unit tested: talks to a real ssh process, e2e tests.
+    // Not unit tested: talks to a real ssh process, e2e test safety::a_silent_target_ends_the_run; `answer` holds its decisions.
     #[cfg_attr(test, mutants::skip)]
     fn receive(&mut self) -> Result<Response> {
         let Some(frames) = &self.frames else {

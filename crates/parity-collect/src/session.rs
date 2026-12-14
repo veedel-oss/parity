@@ -103,6 +103,7 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
                 return Err(message);
             }
         };
+        out.request();
         match req {
             Request::Ping { nonce } => out.send(Response::Pong { nonce }),
             Request::End => {

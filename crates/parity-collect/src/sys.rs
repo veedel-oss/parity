@@ -7,6 +7,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use libc::{O_CLOEXEC, O_DIRECTORY, O_NOATIME, O_NOCTTY, O_NOFOLLOW, O_NONBLOCK, O_PATH};
 
+use crate::out::NAMES_PER_PROGRESS;
+
 pub(crate) const DIR_FLAGS: libc::c_int =
     flags(&[O_DIRECTORY, O_NOFOLLOW, O_NOATIME, O_CLOEXEC, O_NOCTTY]);
 
@@ -134,8 +136,8 @@ pub(crate) fn lgetxattr(path: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-// Names in a directory, without `.` and `..`, sorted bytewise. Calls `progress` after every 1000 names and returns its error as
-// the outer one.
+// Names in a directory, without `.` and `..`, sorted bytewise. Calls `progress` after every `NAMES_PER_PROGRESS` names and after
+// the sort, and returns its error as the outer one.
 pub(crate) fn read_dir_names(
     dir: &OwnedFd,
     progress: &mut dyn FnMut() -> io::Result<()>,
@@ -175,7 +177,7 @@ pub(crate) fn read_dir_names(
         let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) }.to_bytes();
         if name != b"." && name != b".." {
             names.push(name.to_vec());
-            if names.len().is_multiple_of(1000)
+            if names.len().is_multiple_of(NAMES_PER_PROGRESS)
                 && let Err(e) = progress()
             {
                 stopped = Some(e);
@@ -191,7 +193,9 @@ pub(crate) fn read_dir_names(
     if let Err(e) = result {
         return Ok(Err(e));
     }
+    // The sort cannot call `progress`, so it comes after it.
     names.sort();
+    progress()?;
     Ok(Ok(names))
 }
 

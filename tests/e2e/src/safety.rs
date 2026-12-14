@@ -1,12 +1,13 @@
 //! What Parity must never do to a target: change access times, or leave a
-//! process behind, also after Ctrl-C. `Vms::run_test` checks for processes
-//! after every test that runs alone.
+//! process behind, also after Ctrl-C, and wait forever for a target that
+//! hangs. `Vms::run_test` checks for processes after every test that runs alone.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{scope, sleep};
 use std::time::Duration;
 
 use libtest_mimic::Failed;
+use snapbox::str;
 
 use crate::vms::{NAMES, Vms};
 use crate::{Access, Test};
@@ -22,7 +23,27 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         Access::AloneWithoutScenario,
         no_processes_left_after_ctrl_c,
     ),
+    (
+        "a_silent_target_ends_the_run",
+        Access::AloneWithoutScenario,
+        a_silent_target_ends_the_run,
+    ),
 ];
+
+// On vm1, in the background: stops the process that has /opt/big open, collect mode in the middle of its walk. Not earlier: up
+// to the hello the CLI waits without a limit.
+const STOP_HASHING: &str = r#"setsid sh -c '
+    until pid=$(find /proc/[0-9]*/fd -lname /opt/big 2>/dev/null | head -n 1 | cut -d/ -f3) && [ -n "$pid" ]; do
+        sleep 0.2
+    done
+    kill -STOP "$pid"' </dev/null >/dev/null 2>&1 &
+echo $! >/run/parity-e2e-stopper"#;
+// sudo stops itself when its command stops.
+const CONTINUE: &str = r#"kill "$(cat /run/parity-e2e-stopper)" 2>/dev/null
+rm -f /run/parity-e2e-stopper
+pkill -CONT -x parity-collect
+pkill -CONT -x sudo
+true"#;
 
 /// relatime updates access times older than a day, so they are set back
 /// first: then any read would show.
@@ -94,5 +115,28 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
     };
     // 128 + SIGINT; `Vms::run_test` checks for processes.
     out.exit(130)?;
+    Ok(())
+}
+
+/// Collect mode on vm1 stops in the middle of its walk, while vm2 hashes a sparse file of 4 TiB, which takes minutes. The CLI
+/// fails the run 60 seconds after the last byte from vm1, and stops vm2 at once: a run that waits for vm2's hash runs into the
+/// timeout.
+fn a_silent_target_ends_the_run(vms: &Vms) -> Result<(), Failed> {
+    let _big = NAMES
+        .iter()
+        .map(|vm| vms.change(vm, "truncate -s 4T /opt/big", "rm -f /opt/big"))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Dropped before `_big`: collect mode continues, sees that the session has ended and exits.
+    let _stopped = vms.change("vm1", STOP_HASHING, CONTINUE)?;
+    vms.parity("compare targets --check filesystem --max-hash-size 8192G vm1 vm2")
+        .password("testerpw")
+        .password("testerpw")
+        .timeout(Duration::from_secs(150))
+        .run()?
+        .exit(2)?
+        .own_lines(str![[r#"
+parity: no answer from vm1 for 60 seconds; parity-collect there may still be waiting for its file system, for example a network mount whose server is gone
+
+"#]])?;
     Ok(())
 }

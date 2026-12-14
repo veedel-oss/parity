@@ -120,6 +120,7 @@ impl Sensitive {
         for name in names {
             let child = path::join(p, &name);
             if path::too_long(&child) || !self.may_cover(&child) {
+                out.skipped().map_err(|e| e.to_string())?;
                 continue;
             }
             out.progress().map_err(|e| e.to_string())?;

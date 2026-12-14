@@ -1031,9 +1031,9 @@ fn the_scan_for_hard_links_enters_only_directories_a_pattern_can_reach() {
     std::fs::create_dir(t.path("other")).unwrap();
     std::fs::write(t.path("s/sub/key"), b"key").unwrap();
     std::fs::hard_link(t.path("s/sub/key"), t.path("other/copy")).unwrap();
-    // Closed at the fourth name the scan would stat.
+    // Closed at the seventh check: one after reading each of the 3 directories and one before each of the 3 names the scan stats.
     let counting = Config {
-        output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 3,
+        output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 6,
         ..scanning(&t)
     };
     assert_eq!(
@@ -1046,7 +1046,7 @@ fn the_scan_for_hard_links_enters_only_directories_a_pattern_can_reach() {
         ),
         Err(ErrorKind::Sensitive)
     );
-    assert_eq!(CHECKS.load(Ordering::SeqCst), 3);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 3 + 3);
 }
 
 // No rule can reach the start of the scan: it is not even opened.
@@ -1207,8 +1207,8 @@ fn walk_hashes_files_of_many_chunks() {
 
 #[test]
 fn walk_hash_checks_the_session_every_16_chunks() {
-    // One check per entry, and one per 16 chunks of 64 KiB while hashing:
-    // the path and two files, of 15 and 16 chunks.
+    // One check per entry, one after reading the directory, and one per 16 chunks of 64 KiB while hashing: the path and two files,
+    // of 15 and 16 chunks.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closedchecks");
     for (name, chunks) in [("a", 15), ("b", 16)] {
@@ -1234,7 +1234,7 @@ fn walk_hash_checks_the_session_every_16_chunks() {
         &[Request::Walk(req), Request::End],
     );
     assert!(r.is_ok());
-    assert_eq!(CHECKS.load(Ordering::SeqCst), 4);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 5);
 }
 
 #[test]
@@ -1439,8 +1439,8 @@ fn working_during_hash() {
     });
     let (r, _, resp) = session_in(&working(config()), Some(hello()), &[req, Request::End]);
     assert_eq!(r, Ok(End::Request));
-    // One for each of the 2 entries, and 3 from the hash, one per MiB.
-    assert_eq!(count_working(&resp), 5);
+    // One for each of the 2 entries, one after reading the directory, and 3 from the hash, one per MiB.
+    assert_eq!(count_working(&resp), 2 + 1 + 3);
 }
 
 #[test]
@@ -1463,9 +1463,9 @@ fn working_during_large_directory() {
     });
     let (r, _, resp) = session_in(&working(scanning(&t)), Some(hello()), &[req, Request::End]);
     assert_eq!(r, Ok(End::Request));
-    // The scan reads 2001 names at the start, one every 1000 of them, skips the 2000 no rule reaches, and stats `s` and its 3
-    // names; reading the file sends only chunks.
-    assert_eq!(count_working(&resp), 2 + 1 + 3);
+    // The scan reads 2001 names at the start, one every 1000 of them and one after it read them all, skips the 2000 no rule
+    // reaches, one every 1000 of them, stats `s`, reads its names and stats them; reading the file sends only chunks.
+    assert_eq!(count_working(&resp), 2 + 1 + 2 + 1 + 1 + 3);
 }
 
 #[test]
@@ -1481,6 +1481,6 @@ fn working_while_stats_find_only_excluded_directories() {
     });
     let (r, _, resp) = session_in(&working(config()), Some(hello()), &[req, Request::End]);
     assert_eq!(r, Ok(End::Request));
-    // One for the start, and one for each directory whose stat shows that it is excluded.
-    assert_eq!(count_working(&resp), 1 + 5);
+    // One for the start, one after reading the directory, and one for each directory whose stat shows that it is excluded.
+    assert_eq!(count_working(&resp), 1 + 1 + 5);
 }

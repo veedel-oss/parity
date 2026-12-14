@@ -158,6 +158,7 @@ impl Walker<'_, '_> {
             if self.excludes.decide(&child, false) == Some(true)
                 && self.excludes.decide(&child, true) == Some(true)
             {
+                self.out.skipped()?;
                 continue;
             }
             if path::too_long(&child) {
