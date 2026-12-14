@@ -24,19 +24,30 @@ pub trait Transport {
     fn hostname(&self) -> &str;
     fn send(&mut self, r: &Request) -> Result<()>;
     fn recv(&mut self) -> Result<Response>;
+    // Called when a request failed.
+    fn failed(&mut self);
 }
 
 pub trait Client: Transport {
+    // Runs one request. Its failure ends the run, so the other target must not work on to its end: also for an answer that the
+    // transport passed and the request refuses.
+    fn request<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let r = f(self);
+        if r.is_err() {
+            self.failed();
+        }
+        r
+    }
+
     fn ping(&mut self) -> Result<()> {
         let nonce = random_nonce()?;
-        self.send(&Request::Ping { nonce })?;
-        match self.recv()? {
-            Response::Pong { nonce: n } if n == nonce => Ok(()),
-            other => bail!(
-                "unexpected answer from {} to ping: {other:?}",
-                self.hostname()
-            ),
-        }
+        self.request(|c| {
+            c.send(&Request::Ping { nonce })?;
+            match c.recv()? {
+                Response::Pong { nonce: n } if n == nonce => Ok(()),
+                other => bail!("unexpected answer from {} to ping: {other:?}", c.hostname()),
+            }
+        })
     }
 
     // Collects chunks until the end marker. `Ok(Err(..))` is an error
@@ -60,7 +71,7 @@ pub trait Client: Transport {
 
     // `None` if the target has no dpkg database.
     fn dpkg_packages(&mut self) -> Result<Option<Vec<Package>>> {
-        self.dpkg_packages_up_to(MAX_DPKG_STATUS)
+        self.request(|c| c.dpkg_packages_up_to(MAX_DPKG_STATUS))
     }
 
     // dpkg_packages with the limit of the status database as an argument, so that a test can use a small one.
@@ -133,28 +144,34 @@ pub trait Client: Transport {
     fn read_file(&mut self, req: ReadFileRequest) -> Result<FileResult> {
         // Collect mode sends at most MAX_READ, whatever was asked for.
         let max = req.max_size.min(MAX_READ);
-        self.send(&Request::ReadFile(req))?;
-        self.chunks(max)
+        self.request(|c| {
+            c.send(&Request::ReadFile(req))?;
+            c.chunks(max)
+        })
     }
 
     // Streams the walk to `sink` batch by batch.
     fn walk(&mut self, req: WalkRequest, mut sink: impl FnMut(WalkItem)) -> Result<()> {
-        self.send(&Request::Walk(req))?;
-        loop {
-            match self.recv()? {
-                Response::Entries(v) => sink(WalkItem::Entries(v)),
-                Response::WalkError { path, message } => sink(WalkItem::Error { path, message }),
-                Response::WalkEnd => return Ok(()),
-                Response::Error { message, .. } => {
-                    bail!(
-                        "{} refused the request: {}",
-                        self.hostname(),
-                        files::show(message.as_bytes())
-                    )
+        self.request(|c| {
+            c.send(&Request::Walk(req))?;
+            loop {
+                match c.recv()? {
+                    Response::Entries(v) => sink(WalkItem::Entries(v)),
+                    Response::WalkError { path, message } => {
+                        sink(WalkItem::Error { path, message });
+                    }
+                    Response::WalkEnd => return Ok(()),
+                    Response::Error { message, .. } => {
+                        bail!(
+                            "{} refused the request: {}",
+                            c.hostname(),
+                            files::show(message.as_bytes())
+                        )
+                    }
+                    other => bail!("unexpected answer from {}: {other:?}", c.hostname()),
                 }
-                other => bail!("unexpected answer from {}: {other:?}", self.hostname()),
             }
-        }
+        })
     }
 }
 
@@ -178,6 +195,7 @@ pub mod fake {
         answer: Answer,
         queue: VecDeque<Response>,
         pub sent: Vec<Request>,
+        pub failed: bool,
     }
 
     impl FakeConnection {
@@ -190,6 +208,7 @@ pub mod fake {
                 answer: Box::new(answer),
                 queue: VecDeque::new(),
                 sent: Vec::new(),
+                failed: false,
             }
         }
     }
@@ -209,6 +228,10 @@ pub mod fake {
             self.queue
                 .pop_front()
                 .ok_or_else(|| Error("the fake has no answer left".into()))
+        }
+
+        fn failed(&mut self) {
+            self.failed = true;
         }
     }
 }
@@ -327,6 +350,42 @@ mod tests {
         let mut c = FakeConnection::new("a", |_| vec![not_found()]);
         let e = c.walk(WalkRequest::default(), |_| {}).unwrap_err();
         assert_eq!(e.0, "a refused the request: gone");
+    }
+
+    #[test]
+    fn a_failed_request_is_reported() {
+        let pong = |r: &Request| match r {
+            Request::Ping { nonce } => vec![Response::Pong { nonce: *nonce }],
+            _ => vec![],
+        };
+        let mut c = FakeConnection::new("a", pong);
+        c.ping().unwrap();
+        assert!(!c.failed);
+        let mut c = FakeConnection::new("a", |_| vec![Response::WalkEnd]);
+        c.ping().unwrap_err();
+        assert!(c.failed);
+
+        let mut c = FakeConnection::new("a", |_| vec![Response::WalkEnd]);
+        c.walk(WalkRequest::default(), |_| {}).unwrap();
+        assert!(!c.failed);
+        let mut c = FakeConnection::new("a", |_| vec![Response::ChunkEnd]);
+        c.walk(WalkRequest::default(), |_| {}).unwrap_err();
+        assert!(c.failed);
+
+        // An error that collect mode reports for one file does not end the run.
+        let mut c = FakeConnection::new("a", |_| vec![not_found()]);
+        assert!(c.read_file(read(1)).unwrap().is_err());
+        assert!(!c.failed);
+        let mut c = FakeConnection::new("a", |_| vec![Response::Chunk(vec![0; 2])]);
+        c.read_file(read(1)).unwrap_err();
+        assert!(c.failed);
+
+        let mut c = FakeConnection::new("a", |_| vec![not_found()]);
+        assert!(c.dpkg_packages().unwrap().is_none());
+        assert!(!c.failed);
+        let mut c = FakeConnection::new("a", |_| vec![Response::WalkEnd]);
+        c.dpkg_packages().unwrap_err();
+        assert!(c.failed);
     }
 
     #[test]

@@ -1,17 +1,19 @@
 //! Answers of collect mode, read on a thread of their own so the CLI waits for each at most a fixed time (docs/protocol.md, Session).
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parity_proto::{MAX_FRAME, Response, read_frame};
 
-// How long the CLI waits for a frame; collect mode sends `Working` well within it while it works.
-pub(crate) const LIMIT: Duration = Duration::from_secs(60);
-// How often a wait looks at its `Stop`.
-const STOP_POLL: Duration = Duration::from_millis(100);
+// How long a wait takes before it looks at its `Stop` and at what the reader has read.
+const POLL: Duration = Duration::from_millis(100);
+// How many polls in a row without a byte the CLI waits for a frame.
+const POLLS: u32 = 600;
+// What these polls add up to; collect mode sends `Working` well within it while it works.
+pub(crate) const LIMIT: Duration = POLL.saturating_mul(POLLS);
 
 // Shared by the connections of one run: set when one of them fails, so the others stop waiting.
 #[derive(Clone, Debug, Default)]
@@ -42,14 +44,39 @@ pub(crate) enum Next {
     Failed(String),
 }
 
+struct Counted<R> {
+    r: R,
+    bytes: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let n = self.r.read(out)?;
+        self.bytes.fetch_add(n as u64, Ordering::SeqCst);
+        Ok(n)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Frames {
     rx: Receiver<Next>,
-    limit: Duration,
+    // What the reader has read so far: a frame that takes long to arrive is no silence.
+    bytes: Arc<AtomicU64>,
+    poll: Duration,
+    polls: u32,
 }
 
 impl Frames {
-    pub(crate) fn start(mut r: impl Read + Send + 'static, limit: Duration) -> Frames {
+    pub(crate) fn start(r: impl Read + Send + 'static) -> Frames {
+        Frames::with(r, POLL, POLLS)
+    }
+
+    fn with(r: impl Read + Send + 'static, poll: Duration, polls: u32) -> Frames {
+        let bytes = Arc::new(AtomicU64::new(0));
+        let mut r = Counted {
+            r,
+            bytes: Arc::clone(&bytes),
+        };
         // Small, so a slow CLI still holds collect mode back and few frames of up to 16 MiB wait in memory.
         let (tx, rx) = sync_channel(4);
         std::thread::spawn(move || {
@@ -68,43 +95,60 @@ impl Frames {
                 }
             }
         });
-        Frames { rx, limit }
+        Frames {
+            rx,
+            bytes,
+            poll,
+            polls,
+        }
     }
 
-    // The next answer other than `Working`, which only restarts the wait.
+    // The next answer other than `Working`. Whatever else ends the wait sets the stop.
     pub(crate) fn next(&self, stop: &Stop) -> Next {
-        let mut deadline = Instant::now() + self.limit;
-        loop {
+        self.wait(stop, || self.rx.recv_timeout(self.poll))
+    }
+
+    // Counts polls and not time: time in which the CLI did not run, as after Ctrl-Z, is no silence of the target.
+    fn wait(&self, stop: &Stop, mut poll: impl FnMut() -> Result<Next, RecvTimeoutError>) -> Next {
+        let mut polls = 0;
+        let mut bytes = self.bytes.load(Ordering::SeqCst);
+        let next = loop {
             if stop.is_set() {
-                return Next::Stopped;
+                break Next::Stopped;
             }
-            let now = Instant::now();
-            if now >= deadline {
-                return Next::Silent;
+            match poll() {
+                Ok(Next::Response(Response::Working)) => polls = 0,
+                Ok(n) => break n,
+                Err(RecvTimeoutError::Disconnected) => break Next::End,
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = self.bytes.load(Ordering::SeqCst);
+                    if now == bytes {
+                        polls += 1;
+                        if polls >= self.polls {
+                            break Next::Silent;
+                        }
+                    } else {
+                        bytes = now;
+                        polls = 0;
+                    }
+                }
             }
-            match self.rx.recv_timeout(STOP_POLL.min(deadline - now)) {
-                Ok(Next::Response(Response::Working)) => deadline = Instant::now() + self.limit,
-                Ok(n) => return n,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Next::End,
-            }
+        };
+        if !matches!(next, Next::Response(_)) {
+            stop.set();
         }
+        next
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{Sender, channel};
-    use std::time::Instant;
 
     use parity_proto::write_frame;
 
     use super::*;
-
-    // Wide margins, so a busy machine does not turn a `Working` into `Silent`.
-    const LIMIT: Duration = Duration::from_millis(500);
 
     // A stream that blocks until the test sends bytes, and ends when the test drops the sender.
     struct Feed {
@@ -127,17 +171,15 @@ mod tests {
         }
     }
 
+    // With the limit of a real run, so no machine is slow enough to turn an answer into `Silent`.
     fn feed() -> (Sender<Vec<u8>>, Frames) {
         let (tx, rx) = channel();
         (
             tx,
-            Frames::start(
-                Feed {
-                    rx,
-                    buf: Vec::new(),
-                },
-                LIMIT,
-            ),
+            Frames::start(Feed {
+                rx,
+                buf: Vec::new(),
+            }),
         )
     }
 
@@ -147,24 +189,123 @@ mod tests {
         b
     }
 
+    // Frames without a reader, for `wait` with polls that the test scripts.
+    fn scripted(polls: u32) -> Frames {
+        Frames {
+            rx: sync_channel(1).1,
+            bytes: Arc::default(),
+            poll: POLL,
+            polls,
+        }
+    }
+
+    const TIMEOUT: Result<Next, RecvTimeoutError> = Err(RecvTimeoutError::Timeout);
+
+    #[test]
+    fn the_limit_is_a_minute() {
+        assert_eq!(LIMIT, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn silent_at_the_limit_of_polls() {
+        let f = scripted(3);
+        let stop = Stop::default();
+        let mut calls = 0;
+        let n = f.wait(&stop, || {
+            calls += 1;
+            assert!(calls <= 3, "waits past its limit");
+            TIMEOUT
+        });
+        assert_eq!((n, calls), (Next::Silent, 3));
+        assert!(stop.is_set());
+    }
+
+    #[test]
+    fn working_restarts_the_wait() {
+        let f = scripted(3);
+        let mut calls = 0;
+        let n = f.wait(&Stop::default(), || {
+            calls += 1;
+            assert!(calls <= 6, "waits past its limit");
+            if calls == 3 {
+                Ok(Next::Response(Response::Working))
+            } else {
+                TIMEOUT
+            }
+        });
+        assert_eq!((n, calls), (Next::Silent, 6));
+    }
+
+    #[test]
+    fn bytes_restart_the_wait() {
+        let f = scripted(3);
+        let mut calls = 0;
+        let n = f.wait(&Stop::default(), || {
+            calls += 1;
+            assert!(calls <= 6, "waits past its limit");
+            if calls == 3 {
+                f.bytes.fetch_add(1, Ordering::SeqCst);
+            }
+            TIMEOUT
+        });
+        assert_eq!((n, calls), (Next::Silent, 6));
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait() {
+        let f = scripted(3);
+        let stop = Stop::default();
+        let mut calls = 0;
+        let n = f.wait(&stop, || {
+            calls += 1;
+            stop.set();
+            TIMEOUT
+        });
+        assert_eq!((n, calls), (Next::Stopped, 1));
+    }
+
+    #[test]
+    fn only_an_answer_leaves_the_stop_unset() {
+        let ends = |r: Result<Next, RecvTimeoutError>| {
+            let stop = Stop::default();
+            let mut r = Some(r);
+            let n = scripted(3).wait(&stop, || r.take().expect("one poll"));
+            (n, stop.is_set())
+        };
+        let pong = || Next::Response(Response::Pong { nonce: 1 });
+        assert_eq!(ends(Ok(pong())), (pong(), false));
+        assert_eq!(ends(Ok(Next::End)), (Next::End, true));
+        assert_eq!(
+            ends(Ok(Next::Invalid("x".into()))),
+            (Next::Invalid("x".into()), true)
+        );
+        assert_eq!(
+            ends(Ok(Next::Failed("x".into()))),
+            (Next::Failed("x".into()), true)
+        );
+        assert_eq!(ends(Err(RecvTimeoutError::Disconnected)), (Next::End, true));
+    }
+
     #[test]
     fn silent_stream() {
-        let (_tx, f) = feed();
-        let start = Instant::now();
+        let (_tx, rx) = channel();
+        let f = Frames::with(
+            Feed {
+                rx,
+                buf: Vec::new(),
+            },
+            Duration::from_millis(1),
+            3,
+        );
         assert_eq!(f.next(&Stop::default()), Next::Silent);
-        assert!(start.elapsed() >= LIMIT);
     }
 
     #[test]
     fn working_is_skipped() {
         let (tx, f) = feed();
-        std::thread::spawn(move || {
-            for _ in 0..5 {
-                std::thread::sleep(Duration::from_millis(150));
-                tx.send(frame(&Response::Working)).unwrap();
-            }
-            tx.send(frame(&Response::Pong { nonce: 1 })).unwrap();
-        });
+        tx.send(frame(&Response::Working)).unwrap();
+        tx.send(frame(&Response::Working)).unwrap();
+        tx.send(frame(&Response::Pong { nonce: 1 })).unwrap();
         assert_eq!(
             f.next(&Stop::default()),
             Next::Response(Response::Pong { nonce: 1 })
@@ -173,26 +314,23 @@ mod tests {
 
     #[test]
     fn stopped() {
-        let (tx, rx) = channel();
-        // Short enough that a stop that does not work fails the test as `Silent`.
-        let f = Frames::start(
-            Feed {
-                rx,
-                buf: Vec::new(),
-            },
-            Duration::from_secs(2),
-        );
+        let (_tx, f) = feed();
         let stop = Stop::default();
-        let s = stop.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            s.set();
-        });
-        let start = Instant::now();
+        stop.set();
         assert_eq!(f.next(&stop), Next::Stopped);
-        assert!(start.elapsed() < Duration::from_secs(1));
-        assert!(stop.is_set());
-        drop(tx);
+    }
+
+    #[test]
+    fn counts_what_it_reads() {
+        let (tx, f) = feed();
+        let b = frame(&Response::Pong { nonce: 1 });
+        let len = b.len() as u64;
+        tx.send(b).unwrap();
+        assert_eq!(
+            f.next(&Stop::default()),
+            Next::Response(Response::Pong { nonce: 1 })
+        );
+        assert_eq!(f.bytes.load(Ordering::SeqCst), len);
     }
 
     #[test]
@@ -207,13 +345,10 @@ mod tests {
         }
         let (tx, rx) = channel::<Vec<u8>>();
         drop(tx);
-        let f = Frames::start(
-            Counting(Feed {
-                rx,
-                buf: Vec::new(),
-            }),
-            LIMIT,
-        );
+        let f = Frames::start(Counting(Feed {
+            rx,
+            buf: Vec::new(),
+        }));
         assert_eq!(f.next(&Stop::default()), Next::End);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(READS.load(Ordering::SeqCst), 1);

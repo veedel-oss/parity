@@ -39,6 +39,6 @@ Then the CLI sends requests, and collect mode answers each in order:
 | `ReadFile` | the content of one regular file in chunks of 256 KiB, at most 64 MiB, or an error |
 | `End` | `Bye`, and the session ends |
 
-While it works on a request, collect mode sends `Working` when 10 seconds pass without a frame. It sends it only where the work progresses (between entries of a walk, between chunks of a hash, between names of a directory and of the scan for sensitive files), never from a timer, so a target that hangs, for example in a `stat` on a network mount whose server is gone, sends nothing. The CLI fails a run after 60 seconds without a frame from a target.
+While it works on a request, collect mode sends `Working` when 10 seconds pass without a frame. It sends it only where the work progresses (between entries of a walk, between chunks of a hash, between names of a directory and of the scan for sensitive files), never from a timer, so a target that hangs, for example in a `stat` on a network mount whose server is gone, sends nothing. The CLI fails a run after 60 seconds in which no byte arrives from a target; it counts only the time in which it runs itself. When a request to one target fails, the CLI stops its wait for the other target at once.
 
 A request that cannot be decoded ends the session. The fields of every message are in [message.rs](../crates/parity-proto/src/message.rs).

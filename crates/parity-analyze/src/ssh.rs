@@ -544,7 +544,7 @@ impl Connection {
         }
         self.remote = hello;
         // From here on, the limit applies; the password prompt is over.
-        self.frames = self.stdout.take().map(|r| Frames::start(r, LIMIT));
+        self.frames = self.stdout.take().map(Frames::start);
         let ours = Hello::new(env!("CARGO_PKG_VERSION")).encode();
         self.write(&ours)
     }
@@ -575,20 +575,15 @@ impl Connection {
         let Some(frames) = &self.frames else {
             bail!("connection to {} is closed", self.hostname)
         };
-        match frames.next(&self.stop) {
-            Next::Response(r) => Ok(r),
-            Next::End => Err(self.ended_early()),
-            Next::Invalid(e) => bail!("invalid answer from {}: {e}", self.hostname),
-            Next::Failed(e) => bail!("cannot read from {}: {e}", self.hostname),
-            Next::Silent => {
-                self.stop.set();
+        // The stop is set by now, so the other target does not work on while this one waits for its ssh to end.
+        match answer(frames.next(&self.stop), &self.hostname) {
+            Ok(r) => Ok(r),
+            Err(Broken::Ended) => Err(self.ended_early()),
+            Err(Broken::Kill(e)) => {
                 self.end_now();
-                Err(silent(&self.hostname))
+                Err(e)
             }
-            Next::Stopped => {
-                self.end_now();
-                Err(Error::stopped(&self.hostname))
-            }
+            Err(Broken::Other(e)) => Err(e),
         }
     }
 
@@ -623,11 +618,11 @@ impl Transport for Connection {
     }
 
     fn recv(&mut self) -> Result<Response> {
-        let r = self.receive();
-        if r.is_err() {
-            self.stop.set();
-        }
-        r
+        self.receive()
+    }
+
+    fn failed(&mut self) {
+        self.stop.set();
     }
 }
 
@@ -672,6 +667,27 @@ pub fn escalation_failure(b: Become, hostname: &str, code: Option<i32>) -> Error
             b.name()
         )),
     }
+}
+
+// How a wait ended that brought no answer.
+#[derive(Debug)]
+enum Broken {
+    // ssh ended by itself: its exit code says why.
+    Ended,
+    // ssh must end now.
+    Kill(Error),
+    Other(Error),
+}
+
+fn answer(next: Next, hostname: &str) -> Result<Response, Broken> {
+    Err(match next {
+        Next::Response(r) => return Ok(r),
+        Next::End => Broken::Ended,
+        Next::Silent => Broken::Kill(silent(hostname)),
+        Next::Stopped => Broken::Kill(Error::stopped(hostname)),
+        Next::Invalid(e) => Broken::Other(Error(format!("invalid answer from {hostname}: {e}"))),
+        Next::Failed(e) => Broken::Other(Error(format!("cannot read from {hostname}: {e}"))),
+    })
 }
 
 // The error for a target that sent nothing within the limit; collect mode cannot leave a `stat` that hangs in the kernel.
@@ -720,6 +736,26 @@ pub fn classify_exit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_ends_a_wait() {
+        let pong = Response::Pong { nonce: 1 };
+        assert_eq!(answer(Next::Response(pong.clone()), "web1").unwrap(), pong);
+        assert!(matches!(answer(Next::End, "web1"), Err(Broken::Ended)));
+        // Only these two leave an ssh that still runs.
+        assert!(
+            matches!(answer(Next::Silent, "web1"), Err(Broken::Kill(e)) if e.0 == silent("web1").0)
+        );
+        assert!(
+            matches!(answer(Next::Stopped, "web1"), Err(Broken::Kill(e)) if e.is_stopped() && e.0.contains("web1"))
+        );
+        assert!(
+            matches!(answer(Next::Invalid("x".into()), "web1"), Err(Broken::Other(e)) if e.0 == "invalid answer from web1: x")
+        );
+        assert!(
+            matches!(answer(Next::Failed("x".into()), "web1"), Err(Broken::Other(e)) if e.0 == "cannot read from web1: x")
+        );
+    }
 
     #[test]
     fn silence_names_the_host_and_the_limit() {
