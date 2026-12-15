@@ -473,10 +473,7 @@ impl Connection {
     fn read_hold_line(&mut self) -> Result<Holder> {
         for _ in 0..200 {
             let mut line = Vec::new();
-            let Some(stdout) = self.stdout.as_mut() else {
-                bail!("connection to {} is closed", self.hostname)
-            };
-            let n = stdout
+            let n = (self.stdout.as_mut().expect("read until the hello"))
                 .take(4096)
                 .read_until(b'\n', &mut line)
                 .map_err(|e| Error(format!("cannot read from ssh: {e}")))?;
@@ -502,11 +499,7 @@ impl Connection {
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     fn kill(&mut self) {
-        // Close our end first, so nothing that still holds the session's
-        // pipes on our side (a proxy, a relay) waits for input forever.
-        drop(self.stdin.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.end_now();
         self.stderr.finish();
     }
 
@@ -514,6 +507,8 @@ impl Connection {
     // Not unit tested: ends a real ssh process, e2e test safety::a_silent_target_ends_the_run.
     #[cfg_attr(test, mutants::skip)]
     fn end_now(&mut self) {
+        // Close our end first, so nothing that still holds the session's
+        // pipes on our side (a proxy, a relay) waits for input forever.
         drop(self.stdin.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -522,10 +517,10 @@ impl Connection {
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     fn handshake(&mut self) -> Result<()> {
-        let Some(stdout) = self.stdout.as_mut() else {
-            bail!("connection to {} is closed", self.hostname)
-        };
-        let frame = match read_frame(stdout, MAX_FRAME) {
+        let frame = match read_frame(
+            self.stdout.as_mut().expect("read until the hello"),
+            MAX_FRAME,
+        ) {
             Ok(Some(f)) => f,
             Ok(None) | Err(parity_proto::Error::Truncated) => return Err(self.ended_early()),
             Err(e) => bail!("cannot read from {}: {e}", self.hostname),
@@ -572,9 +567,7 @@ impl Connection {
     // Not unit tested: talks to a real ssh process, e2e test safety::a_silent_target_ends_the_run; `answer` holds its decisions.
     #[cfg_attr(test, mutants::skip)]
     fn receive(&mut self) -> Result<Response> {
-        let Some(frames) = &self.frames else {
-            bail!("connection to {} is closed", self.hostname)
-        };
+        let frames = self.frames.as_ref().expect("started by the handshake");
         // The stop is set by now, so the other target does not work on while this one waits for its ssh to end.
         match answer(frames.next(&self.stop), &self.hostname) {
             Ok(r) => Ok(r),
@@ -633,9 +626,7 @@ impl Drop for Connection {
         if self.stdin.is_some() {
             // Not closed cleanly: closing stdin ends collect mode on the
             // target, killing ssh makes sure nothing is left behind.
-            drop(self.stdin.take());
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            self.end_now();
         }
     }
 }

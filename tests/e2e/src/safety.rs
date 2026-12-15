@@ -9,7 +9,7 @@ use std::time::Duration;
 use libtest_mimic::Failed;
 use snapbox::str;
 
-use crate::vms::{NAMES, Vms};
+use crate::vms::{Change, NAMES, Vms};
 use crate::{Access, Test};
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[
@@ -44,6 +44,20 @@ rm -f /run/parity-e2e-stopper
 pkill -CONT -x parity-collect
 pkill -CONT -x sudo
 true"#;
+
+/// A sparse file /opt/big of SIZE on every VM, for a hash that takes long.
+fn big_files<'a>(vms: &'a Vms, size: &str) -> Result<Vec<Change<'a>>, Failed> {
+    NAMES
+        .iter()
+        .map(|vm| {
+            vms.change(
+                vm,
+                &format!("truncate -s {size} /opt/big"),
+                "rm -f /opt/big",
+            )
+        })
+        .collect()
+}
 
 /// relatime updates access times older than a day, so they are set back
 /// first: then any read would show.
@@ -81,10 +95,7 @@ fn access_times_unchanged(vms: &Vms) -> Result<(), Failed> {
 /// failure.
 fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
     const TIMEOUT: Duration = Duration::from_secs(120);
-    let _big = NAMES
-        .iter()
-        .map(|vm| vms.change(vm, "truncate -s 64G /opt/big", "rm -f /opt/big"))
-        .collect::<Result<Vec<_>, _>>()?;
+    let _big = big_files(vms, "64G")?;
     let hashing = AtomicBool::new(false);
     let finished = AtomicBool::new(false);
     let outcome = scope(|s| {
@@ -122,10 +133,7 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
 /// fails the run 60 seconds after the last byte from vm1, and stops vm2 at once: a run that waits for vm2's hash runs into the
 /// timeout.
 fn a_silent_target_ends_the_run(vms: &Vms) -> Result<(), Failed> {
-    let _big = NAMES
-        .iter()
-        .map(|vm| vms.change(vm, "truncate -s 4T /opt/big", "rm -f /opt/big"))
-        .collect::<Result<Vec<_>, _>>()?;
+    let _big = big_files(vms, "4T")?;
     // Dropped before `_big`: collect mode continues, sees that the session has ended and exits.
     let _stopped = vms.change("vm1", STOP_HASHING, CONTINUE)?;
     vms.parity("compare targets --check filesystem --max-hash-size 8192G vm1 vm2")

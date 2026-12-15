@@ -251,8 +251,7 @@ fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, out: &mut Out<'_>) -> HashSta
     let mut h = Xxh3::new();
     match fs::read_chunks(&mut file, max, 64 * 1024, |b| {
         h.update(b);
-        // Each chunk may take long on a slow mount: a sign of life after every one, and an early stop if the session has ended
-        // (the walk then ends at the next entry).
+        // Each chunk may take long on a slow mount.
         out.progress()
     }) {
         Ok(Ok(())) => HashState::Xxh3(h.digest128().to_be_bytes()),

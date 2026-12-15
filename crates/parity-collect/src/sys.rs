@@ -156,19 +156,19 @@ pub(crate) fn read_dir_names(
         return Ok(Err(e));
     }
     let mut names = Vec::new();
-    let mut stopped = None;
-    let result = loop {
+    // The outer error is the one of `progress`, the inner one that of `readdir`.
+    let result: io::Result<io::Result<()>> = loop {
         // Lets us tell the end of the directory from an error.
         set_errno(0);
         // SAFETY: d is a valid DIR*.
         let ent = unsafe { libc::readdir(d) };
         if ent.is_null() {
             let e = io::Error::last_os_error();
-            break if e.raw_os_error() == Some(0) {
+            break Ok(if e.raw_os_error() == Some(0) {
                 Ok(())
             } else {
                 Err(e)
-            };
+            });
         }
         // SAFETY: readdir returned a dirent that stays valid until the next
         // readdir or closedir.
@@ -180,17 +180,13 @@ pub(crate) fn read_dir_names(
             if names.len().is_multiple_of(NAMES_PER_PROGRESS)
                 && let Err(e) = progress()
             {
-                stopped = Some(e);
-                break Ok(());
+                break Err(e);
             }
         }
     };
     // SAFETY: d is valid and closed exactly once.
     unsafe { libc::closedir(d) };
-    if let Some(e) = stopped {
-        return Err(e);
-    }
-    if let Err(e) = result {
+    if let Err(e) = result? {
         return Ok(Err(e));
     }
     // The sort cannot call `progress`, so it comes after it.

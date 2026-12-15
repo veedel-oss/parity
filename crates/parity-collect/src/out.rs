@@ -81,7 +81,7 @@ mod tests {
     }
 
     #[test]
-    fn progress_sends_working_at_the_interval() {
+    fn progress_sends_working_at_the_interval_since_a_frame_or_request() {
         let mut sent = Vec::new();
         let mut write = |r: Response| {
             sent.push(r);
@@ -95,29 +95,13 @@ mod tests {
         out.progress().unwrap();
         // The `Working` just sent starts the interval again.
         out.progress().unwrap();
-        assert_eq!(sent, [Response::Bye, Response::Working]);
-    }
-
-    #[test]
-    fn a_request_restarts_the_interval() {
-        // A clock of its own: the tests run at the same time.
-        static MS: AtomicU64 = AtomicU64::new(0);
-        fn clock() -> Instant {
-            static BASE: OnceLock<Instant> = OnceLock::new();
-            *BASE.get_or_init(Instant::now) + Duration::from_millis(MS.load(Ordering::SeqCst))
-        }
-        let mut sent = Vec::new();
-        let mut write = |r: Response| {
-            sent.push(r);
-            Ok(())
-        };
-        let mut out = Out::new(&mut write, || false, Duration::from_secs(10), clock);
-        MS.store(30_000, Ordering::SeqCst);
+        // So does a request, after a session that was idle.
+        MS.store(40_000, Ordering::SeqCst);
         out.request();
         out.progress().unwrap();
-        MS.store(40_000, Ordering::SeqCst);
+        MS.store(50_000, Ordering::SeqCst);
         out.progress().unwrap();
-        assert_eq!(sent, [Response::Working]);
+        assert_eq!(sent, [Response::Bye, Response::Working, Response::Working]);
     }
 
     #[test]

@@ -111,15 +111,19 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
                 return Ok(End::Request);
             }
             Request::DpkgStatus => send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut out),
-            Request::Walk(w) => match cache.get(config, &w.sensitive.extra, &mut out) {
-                Ok(Ok(s)) => walk::walk(&w, s, &mut out),
-                Ok(Err(e)) => out.send(error(ErrorKind::InvalidRequest, e)),
-                Err(e) => Err(e),
+            Request::Walk(w) => match cache
+                .get(config, &w.sensitive.extra, &mut out)
+                .map_err(werr)?
+            {
+                Ok(s) => walk::walk(&w, s, &mut out),
+                Err(e) => out.send(error(ErrorKind::InvalidRequest, e)),
             },
-            Request::ReadFile(r) => match cache.get(config, &r.sensitive.extra, &mut out) {
-                Ok(Ok(s)) => read_file(&r, s, &mut out),
-                Ok(Err(e)) => out.send(error(ErrorKind::InvalidRequest, e)),
-                Err(e) => Err(e),
+            Request::ReadFile(r) => match cache
+                .get(config, &r.sensitive.extra, &mut out)
+                .map_err(werr)?
+            {
+                Ok(s) => read_file(&r, s, &mut out),
+                Err(e) => out.send(error(ErrorKind::InvalidRequest, e)),
             },
         }
         .map_err(werr)?;
