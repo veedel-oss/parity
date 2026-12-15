@@ -504,16 +504,16 @@ fn walk_streams_in_batches() {
 
 #[test]
 fn walk_stops_when_the_session_has_ended() {
-    // The session ends while the 16th entry is walked: the batch of the
-    // first 10 is sent, nothing after it, and the session ends with an error
-    // instead of walking on until the next write fails.
+    // The session ends while the 16th entry is walked: the batch of the first 10 is sent, nothing after it, and the session ends
+    // with an error instead of walking on until the next write fails. One check for the start and one after reading the directory,
+    // then two per file, after its stat and for its entry: the entry of the 15th file is the 32nd check.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closed");
     for i in 0..25 {
         std::fs::write(t.path(&format!("f{i:02}")), b"").unwrap();
     }
     let closed = Config {
-        output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 15,
+        output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 31,
         ..config()
     };
     let req = WalkRequest {
@@ -1191,8 +1191,8 @@ fn walk_hashes_files_of_many_chunks() {
 
 #[test]
 fn walk_hash_checks_the_session_after_every_chunk() {
-    // One check per entry, one after reading the directory, and one per chunk of 64 KiB while hashing: the path and two files, of 1
-    // and 2 chunks.
+    // One check per entry, one after reading the directory, one after the stat and one after the open of each file, and one per
+    // chunk of 64 KiB while hashing: the path and two files, of 1 and 2 chunks.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closedchecks");
     for (name, chunks) in [("a", 1), ("b", 2)] {
@@ -1218,7 +1218,7 @@ fn walk_hash_checks_the_session_after_every_chunk() {
         &[Request::Walk(req), Request::End],
     );
     assert!(r.is_ok());
-    assert_eq!(CHECKS.load(Ordering::SeqCst), 3 + 1 + 3);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 3 + 1 + 2 + 2 + 3);
 }
 
 #[test]
@@ -1423,8 +1423,9 @@ fn working_during_hash() {
     });
     let (r, _, resp) = session_in(&working(config()), Some(hello()), &[req, Request::End]);
     assert_eq!(r, Ok(End::Request));
-    // One for each of the 2 entries, one after reading the directory, and 3 from the hash, one per chunk of 64 KiB.
-    assert_eq!(count_working(&resp), 2 + 1 + 3);
+    // One for each of the 2 entries, one after reading the directory, one after the stat and one after the open of the file, and 3
+    // from the hash, one per chunk of 64 KiB.
+    assert_eq!(count_working(&resp), 2 + 1 + 1 + 1 + 3);
 }
 
 #[test]

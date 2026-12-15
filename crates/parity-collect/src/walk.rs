@@ -126,10 +126,11 @@ impl Walker<'_, '_> {
                 };
             }
         };
+        // Before the entry, which may still open and read the file: a slow stat and a slow read add up otherwise.
+        self.out.progress()?;
         let is_dir = sys::file_kind(st.st_mode) == FileKind::Directory;
-        // A stat without an entry is progress too: many of them on a slow disk would otherwise send nothing.
         if self.excludes.decide(&p, is_dir) == Some(true) {
-            return self.out.progress();
+            return Ok(());
         }
         let e = self.entry(Some((dir, name)), p, &st);
         let p = e.path.clone();
@@ -243,6 +244,10 @@ fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, out: &mut Out<'_>) -> HashSta
         Err(OpenError::PseudoFs) => return HashState::PseudoFs,
         Err(OpenError::Io(e)) => return HashState::Error(e.to_string()),
     };
+    // Between the open and the first read; an ended session ends the walk at the next entry.
+    if let Err(e) = out.progress() {
+        return HashState::Error(e.to_string());
+    }
     let mut h = Xxh3::new();
     match fs::read_chunks(&mut file, max, 64 * 1024, |b| {
         h.update(b);
