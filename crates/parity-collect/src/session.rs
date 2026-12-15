@@ -112,12 +112,14 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             }
             Request::DpkgStatus => send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut out),
             Request::Walk(w) => match cache.get(config, &w.sensitive.extra, &mut out) {
-                Ok(s) => walk::walk(&w, s, &mut out),
-                Err(e) => out.send(error(ErrorKind::InvalidRequest, e)),
+                Ok(Ok(s)) => walk::walk(&w, s, &mut out),
+                Ok(Err(e)) => out.send(error(ErrorKind::InvalidRequest, e)),
+                Err(e) => Err(e),
             },
             Request::ReadFile(r) => match cache.get(config, &r.sensitive.extra, &mut out) {
-                Ok(s) => read_file(&r, s, &mut out),
-                Err(e) => out.send(error(ErrorKind::InvalidRequest, e)),
+                Ok(Ok(s)) => read_file(&r, s, &mut out),
+                Ok(Err(e)) => out.send(error(ErrorKind::InvalidRequest, e)),
+                Err(e) => Err(e),
             },
         }
         .map_err(werr)?;
@@ -137,12 +139,14 @@ impl SensitiveCache {
         config: &Config,
         extra: &[Vec<u8>],
         out: &mut Out<'_>,
-    ) -> Result<&Sensitive, String> {
+    ) -> io::Result<Result<&Sensitive, String>> {
         if self.current.as_ref().is_none_or(|(e, _)| e != extra) {
-            let s = Sensitive::new(&config.sensitive, extra, &config.scan_root, out)?;
-            self.current = Some((extra.to_vec(), s));
+            match Sensitive::new(&config.sensitive, extra, &config.scan_root, out)? {
+                Ok(s) => self.current = Some((extra.to_vec(), s)),
+                Err(e) => return Ok(Err(e)),
+            }
         }
-        Ok(&self.current.as_ref().expect("just set").1)
+        Ok(Ok(&self.current.as_ref().expect("just set").1))
     }
 }
 

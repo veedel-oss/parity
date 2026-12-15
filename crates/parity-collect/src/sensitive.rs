@@ -1,6 +1,7 @@
 //! Sensitive paths: `docs/collect-mode.md`, Patterns and sensitive paths.
 
 use std::collections::HashSet;
+use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
 use parity_proto::pattern::RuleSet;
@@ -52,14 +53,18 @@ pub struct Sensitive {
 
 impl Sensitive {
     // Builds the list from the patterns that always apply and the extra patterns of a request, and looks for hard links to sensitive
-    // files at and below `root`, a validated path.
+    // files at and below `root`, a validated path. The outer error is a failed write or the end of the session, the inner one an
+    // invalid pattern.
     pub(crate) fn new(
         builtin: &[Vec<u8>],
         extra: &[Vec<u8>],
         root: &[u8],
         out: &mut Out<'_>,
-    ) -> Result<Self, String> {
-        let mut s = Self::from_patterns(builtin, extra)?;
+    ) -> io::Result<Result<Self, String>> {
+        let mut s = match Self::from_patterns(builtin, extra) {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
+        };
         let mut linked = HashSet::new();
         if s.may_cover(root)
             && let Ok(fd) = fs::open_dir(root)
@@ -67,7 +72,7 @@ impl Sensitive {
             s.scan(&fd, root, out, &mut linked)?;
         }
         s.linked = linked;
-        Ok(s)
+        Ok(Ok(s))
     }
 
     // The patterns only, without looking for hard links: opens no file.
@@ -111,19 +116,17 @@ impl Sensitive {
         p: &[u8],
         out: &mut Out<'_>,
         linked: &mut HashSet<(u64, u64)>,
-    ) -> Result<(), String> {
-        let names = match sys::read_dir_names(fd, &mut || out.progress()) {
-            Ok(Ok(names)) => names,
-            Ok(Err(_)) => return Ok(()),
-            Err(e) => return Err(e.to_string()),
+    ) -> io::Result<()> {
+        let Ok(names) = sys::read_dir_names(fd, &mut || out.progress())? else {
+            return Ok(());
         };
         for name in names {
             let child = path::join(p, &name);
             if path::too_long(&child) || !self.may_cover(&child) {
-                out.skipped().map_err(|e| e.to_string())?;
+                out.skipped()?;
                 continue;
             }
-            out.progress().map_err(|e| e.to_string())?;
+            out.progress()?;
             let Ok(c) = sys::cstring(&name) else { continue };
             let Ok(st) = sys::fstatat(fd.as_raw_fd(), &c) else {
                 continue;

@@ -244,16 +244,11 @@ fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, out: &mut Out<'_>) -> HashSta
         Err(OpenError::Io(e)) => return HashState::Error(e.to_string()),
     };
     let mut h = Xxh3::new();
-    let mut chunks = 0u32;
     match fs::read_chunks(&mut file, max, 64 * 1024, |b| {
         h.update(b);
-        // Large files take a while: a sign of life every MiB, and an early stop if the session has ended (the walk then ends at
-        // the next entry).
-        chunks = chunks.wrapping_add(1);
-        if chunks.is_multiple_of(16) {
-            out.progress()?;
-        }
-        Ok(())
+        // Each chunk may take long on a slow mount: a sign of life after every one, and an early stop if the session has ended
+        // (the walk then ends at the next entry).
+        out.progress()
     }) {
         Ok(Ok(())) => HashState::Xxh3(h.digest128().to_be_bytes()),
         Ok(Err(OpenError::TooLarge(_))) => HashState::TooLarge,

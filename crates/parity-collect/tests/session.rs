@@ -1110,17 +1110,9 @@ fn the_scan_for_hard_links_stops_when_the_session_has_ended() {
             Request::End,
         ],
     );
-    assert_eq!(r, Ok(End::Request));
-    assert_eq!(
-        resp,
-        [
-            Response::Error {
-                kind: ErrorKind::InvalidRequest,
-                message: "session closed".into()
-            },
-            Response::Bye
-        ]
-    );
+    // Collect mode stops at once, without an answer to a CLI that is gone.
+    assert!(r.unwrap_err().starts_with("cannot write to stdout: "));
+    assert_eq!(resp, []);
 }
 
 // The scan checks for the end of the session at every name it stats.
@@ -1151,17 +1143,9 @@ fn the_scan_for_hard_links_stops_between_files_when_the_session_has_ended() {
             Request::End,
         ],
     );
-    assert_eq!(r, Ok(End::Request));
-    assert_eq!(
-        resp,
-        [
-            Response::Error {
-                kind: ErrorKind::InvalidRequest,
-                message: "session closed".into()
-            },
-            Response::Bye
-        ]
-    );
+    // Collect mode stops at once, without an answer to a CLI that is gone.
+    assert!(r.unwrap_err().starts_with("cannot write to stdout: "));
+    assert_eq!(resp, []);
     assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
 }
 
@@ -1206,12 +1190,12 @@ fn walk_hashes_files_of_many_chunks() {
 }
 
 #[test]
-fn walk_hash_checks_the_session_every_16_chunks() {
-    // One check per entry, one after reading the directory, and one per 16 chunks of 64 KiB while hashing: the path and two files,
-    // of 15 and 16 chunks.
+fn walk_hash_checks_the_session_after_every_chunk() {
+    // One check per entry, one after reading the directory, and one per chunk of 64 KiB while hashing: the path and two files, of 1
+    // and 2 chunks.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closedchecks");
-    for (name, chunks) in [("a", 15), ("b", 16)] {
+    for (name, chunks) in [("a", 1), ("b", 2)] {
         let f = std::fs::File::create(t.path(name)).unwrap();
         f.set_len(chunks << 16).unwrap();
     }
@@ -1234,7 +1218,7 @@ fn walk_hash_checks_the_session_every_16_chunks() {
         &[Request::Walk(req), Request::End],
     );
     assert!(r.is_ok());
-    assert_eq!(CHECKS.load(Ordering::SeqCst), 5);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 3 + 1 + 3);
 }
 
 #[test]
@@ -1430,7 +1414,7 @@ fn working_during_walk() {
 #[test]
 fn working_during_hash() {
     let t = TempDir::new("workinghash");
-    std::fs::write(t.path("f"), vec![7u8; 3 << 20]).unwrap();
+    std::fs::write(t.path("f"), vec![7u8; 3 << 16]).unwrap();
     let req = Request::Walk(WalkRequest {
         path: t.bytes(""),
         hash: true,
@@ -1439,7 +1423,7 @@ fn working_during_hash() {
     });
     let (r, _, resp) = session_in(&working(config()), Some(hello()), &[req, Request::End]);
     assert_eq!(r, Ok(End::Request));
-    // One for each of the 2 entries, one after reading the directory, and 3 from the hash, one per MiB.
+    // One for each of the 2 entries, one after reading the directory, and 3 from the hash, one per chunk of 64 KiB.
     assert_eq!(count_working(&resp), 2 + 1 + 3);
 }
 
