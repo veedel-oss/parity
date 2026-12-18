@@ -1,5 +1,7 @@
 //! Requests over an open connection.
 
+use std::collections::VecDeque;
+
 use parity_proto::{
     Entry, ErrorKind, FileKind, MAX_DPKG_STATUS, MAX_READ, ReadFileRequest, Request, Response,
     SensitivePolicy, WalkRequest,
@@ -130,6 +132,43 @@ pub(crate) trait Client {
         self.chunks(max)
     }
 
+    // Reads files in the order of `reqs`, each into `sink`, without a round trip for each: requests go out before the answers to
+    // earlier ones are read, up to `ahead` bytes of them. These must fit in the pipes to collect mode: it reads no request while it
+    // writes an answer, and nobody reads that answer while this side is stuck in a write.
+    fn read_files(
+        &mut self,
+        reqs: impl IntoIterator<Item = ReadFileRequest>,
+        ahead: usize,
+        mut sink: impl FnMut(FileResult) -> Result<()>,
+    ) -> Result<()> {
+        let mut reqs = reqs
+            .into_iter()
+            .map(|r| {
+                let limit = r.limit();
+                let req = Request::ReadFile(r);
+                (limit, req.encode().len(), req)
+            })
+            .peekable();
+        // Limit and size of each request whose answer is not read yet, and the size of all.
+        let mut open = VecDeque::new();
+        let mut bytes = 0;
+        loop {
+            // One request may always go out, whatever its size: collect mode is waiting for it.
+            while let Some((limit, size, req)) =
+                reqs.next_if(|(_, size, _)| bytes == 0 || bytes + size <= ahead)
+            {
+                self.send(&req)?;
+                open.push_back((limit, size));
+                bytes += size;
+            }
+            let Some((limit, size)) = open.pop_front() else {
+                return Ok(());
+            };
+            sink(self.chunks(limit)?)?;
+            bytes -= size;
+        }
+    }
+
     // Streams the walk to `sink` batch by batch.
     fn walk(&mut self, req: WalkRequest, mut sink: impl FnMut(WalkItem)) -> Result<()> {
         self.send(&Request::Walk(req))?;
@@ -201,6 +240,9 @@ pub(crate) mod fake {
         answer: Answer,
         queue: VecDeque<Response>,
         pub sent: Vec<Request>,
+        pub received: usize,
+        // `received` at the time of each request in `sent`.
+        pub sent_after: Vec<usize>,
     }
 
     impl FakeConnection {
@@ -213,6 +255,8 @@ pub(crate) mod fake {
                 answer: Box::new(answer),
                 queue: VecDeque::new(),
                 sent: Vec::new(),
+                received: 0,
+                sent_after: Vec::new(),
             }
         }
     }
@@ -225,10 +269,12 @@ pub(crate) mod fake {
         fn send(&mut self, r: &Request) -> Result<()> {
             self.queue.extend((self.answer)(r));
             self.sent.push(r.clone());
+            self.sent_after.push(self.received);
             Ok(())
         }
 
         fn recv(&mut self) -> Result<Response> {
+            self.received += 1;
             self.queue
                 .pop_front()
                 .ok_or_else(|| Error("the fake has no answer left".into()))
@@ -303,6 +349,63 @@ mod tests {
         });
         let e = c.read_file(read(u64::MAX)).unwrap_err();
         assert_eq!(e.0, "a sent more data than requested");
+    }
+
+    #[test]
+    fn read_files_sends_requests_ahead() {
+        let size = Request::ReadFile(read(4)).encode().len();
+        // How many messages came before each of 4 requests, with 2 messages per answer.
+        let sent_after = |ahead| {
+            let mut c = FakeConnection::new("a", |_| {
+                vec![Response::Chunk(b"ab".to_vec()), Response::ChunkEnd]
+            });
+            let mut files = Vec::new();
+            c.read_files(vec![read(4); 4], ahead, |f| {
+                files.push(f.unwrap());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(files, vec![b"ab"; 4]);
+            c.sent_after
+        };
+        assert_eq!(sent_after(2 * size), [0, 0, 2, 4]);
+        assert_eq!(sent_after(3 * size), [0, 0, 0, 2]);
+        // Larger than what may go ahead: one after the other.
+        assert_eq!(sent_after(2 * size - 1), [0, 2, 4, 6]);
+        assert_eq!(sent_after(0), [0, 2, 4, 6]);
+    }
+
+    #[test]
+    fn read_files_keeps_answers_and_limits_in_step() {
+        let reqs = [read(1), read(4), read(2)];
+        let answers = |sizes: [usize; 2]| {
+            let mut sizes = sizes.into_iter();
+            FakeConnection::new("a", move |_| match sizes.next() {
+                Some(n) => vec![Response::Chunk(vec![0; n]), Response::ChunkEnd],
+                None => vec![not_found()],
+            })
+        };
+        let mut got = Vec::new();
+        answers([1, 4])
+            .read_files(reqs.clone(), 1 << 10, |f| {
+                got.push(f.map(|d| d.len()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            got,
+            [Ok(1), Ok(4), Err((ErrorKind::NotFound, "gone".into()))]
+        );
+        let e = answers([1, 5]).read_files(reqs, 1 << 10, |_| Ok(()));
+        assert_eq!(e.unwrap_err().0, "a sent more data than requested");
+    }
+
+    #[test]
+    fn read_files_ends_when_the_sink_refuses() {
+        let mut c = FakeConnection::new("a", |_| vec![Response::ChunkEnd]);
+        let e = c.read_files(vec![read(4); 3], 1 << 10, |_| bail!("enough"));
+        assert_eq!(e.unwrap_err().0, "enough");
+        assert_eq!(c.received, 1);
     }
 
     #[test]

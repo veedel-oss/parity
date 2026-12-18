@@ -466,6 +466,8 @@ impl Connection {
 
     fn ended_early(&mut self) -> Error {
         drop(self.stdin.take());
+        // A write can fail while answers to earlier requests still come: ssh ends only when they are read.
+        let _ = std::io::copy(&mut self.stdout, &mut std::io::sink());
         let status = self.child.wait().ok();
         let lines = self.stderr.finish();
         classify_exit(&self.hostname, &self.parity_collect_path, status, &lines)

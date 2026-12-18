@@ -11,7 +11,7 @@ use parity_proto::{
 };
 use serde::Serialize;
 
-use crate::client::{Client, FileResult, WalkItem, on_both};
+use crate::client::{Client, FileResult, WalkItem};
 use crate::error::{Error, Result};
 
 // Where the walk starts.
@@ -559,46 +559,68 @@ fn add_parents(differences: Vec<FileDiff>) -> Vec<FileDiff> {
     out
 }
 
+// Requests for contents that go ahead of the answers, in bytes: half of what a pipe holds (pipe(7)), for `Client::read_files`.
+const READ_AHEAD: usize = 32 << 10;
+
+// Reads the contents of the `candidates` among `differences` from both targets at once and compares each pair as it arrives, so that
+// only a few are in memory.
 fn fetch_contents<C: Client + Send>(
     differences: &mut [FileDiff],
     candidates: &[usize],
-    mut conns: [&mut C; 2],
+    conns: [&mut C; 2],
     opts: &FileOptions,
     targets: &[String; 2],
 ) -> Result<()> {
-    for group in candidates.chunks(64) {
-        let [ra, rb] = on_both(&mut conns, |c| -> Result<Vec<FileResult>> {
-            group
-                .iter()
-                .map(|&i| {
-                    c.read_file(ReadFileRequest {
-                        path: differences[i].raw_path.clone(),
-                        max_size: opts.max_content_size,
-                        sensitive: opts.sensitive.clone(),
-                    })
-                })
-                .collect()
-        })?;
-        for ((&i, a), b) in group.iter().zip(ra).zip(rb) {
-            let d = &mut differences[i];
-            d.content = Some(match (a, b) {
-                (Ok(a), Ok(b)) => {
-                    let [la, lb] = targets
-                        .each_ref()
-                        .map(|t| show(&[t.as_bytes(), b":", &d.raw_path].concat()));
-                    content_diff([&la, &lb], &a, &b)
-                }
-                (Err((ErrorKind::Sensitive, _)), _) | (_, Err((ErrorKind::Sensitive, _))) => {
-                    Content::Sensitive
-                }
-                (Err((ErrorKind::TooLarge, _)), _) | (_, Err((ErrorKind::TooLarge, _))) => {
-                    Content::TooLarge
-                }
-                (Err((_, m)), _) | (_, Err((_, m))) => Content::Unavailable { reason: m },
+    let paths = candidates
+        .iter()
+        .map(|&i| differences[i].raw_path.as_slice());
+    let contents: Vec<Content> = std::thread::scope(|s| {
+        let [ra, rb] = conns.map(|c| {
+            let (tx, rx) = sync_channel(1);
+            let reqs = paths.clone().map(|p| ReadFileRequest {
+                path: p.to_vec(),
+                max_size: opts.max_content_size,
+                sensitive: opts.sensitive.clone(),
             });
-        }
+            s.spawn(move || {
+                let read = c.read_files(reqs, READ_AHEAD, |file| {
+                    // The receiver goes away when the other target failed.
+                    tx.send(Ok(file))
+                        .map_err(|_| Error("the comparison ended".into()))
+                });
+                if let Err(e) = read {
+                    let _ = tx.send(Err(e));
+                }
+            });
+            rx
+        });
+        let pairs = paths.clone().zip(ra).zip(rb);
+        pairs
+            .map(|((path, a), b)| Ok(compare_contents(path, a?, b?, targets)))
+            .collect::<Result<_>>()
+    })?;
+    for (&i, content) in candidates.iter().zip(contents) {
+        differences[i].content = Some(content);
     }
     Ok(())
+}
+
+fn compare_contents(path: &[u8], a: FileResult, b: FileResult, targets: &[String; 2]) -> Content {
+    match (a, b) {
+        (Ok(a), Ok(b)) => {
+            let [la, lb] = targets
+                .each_ref()
+                .map(|t| show(&[t.as_bytes(), b":", path].concat()));
+            content_diff([&la, &lb], &a, &b)
+        }
+        (Err((ErrorKind::Sensitive, _)), _) | (_, Err((ErrorKind::Sensitive, _))) => {
+            Content::Sensitive
+        }
+        (Err((ErrorKind::TooLarge, _)), _) | (_, Err((ErrorKind::TooLarge, _))) => {
+            Content::TooLarge
+        }
+        (Err((_, m)), _) | (_, Err((_, m))) => Content::Unavailable { reason: m },
+    }
 }
 
 #[cfg(test)]
@@ -1059,5 +1081,66 @@ mod tests {
             .map(|e| (e.target.as_str(), e.path.as_str(), e.message.as_str()))
             .collect();
         assert_eq!(errors, [("a", "/etc/x", "denied")]);
+    }
+
+    // A target with `n` regular files, whose hashes and contents differ from those of another `target`.
+    fn target_with_files(target: &'static str, n: usize) -> FakeConnection {
+        use parity_proto::{Request, Response};
+        FakeConnection::new(target, move |r| match r {
+            Request::Walk(_) => {
+                let files = (0..n).map(|i| {
+                    let mut e = f(&format!("/f{i:03}"));
+                    e.hash = HashState::Xxh3([target.as_bytes()[0]; 16]);
+                    e
+                });
+                vec![
+                    Response::Entries([d("/")].into_iter().chain(files).collect()),
+                    Response::WalkEnd,
+                ]
+            }
+            Request::ReadFile(r) => {
+                let text = format!("{target} {}\n", show(&r.path));
+                vec![Response::Chunk(text.into_bytes()), Response::ChunkEnd]
+            }
+            other => panic!("unexpected request {other:?}"),
+        })
+    }
+
+    #[test]
+    fn compare_fetches_ahead_and_in_order() {
+        let [mut a, mut b] = ["a", "b"].map(|t| target_with_files(t, 100));
+        let r = compare([&mut a, &mut b], &opts()).unwrap();
+        // The first is `/`, added as their parent.
+        assert_eq!(r.differences.len(), 101);
+        for d in &r.differences[1..] {
+            let p = &d.path;
+            let diff = format!("--- a:{p}\n+++ b:{p}\n@@ -1 +1 @@\n-a {p}\n+b {p}\n");
+            assert_eq!(d.content, Some(Content::Diff { diff }));
+        }
+        for c in [a, b] {
+            // The walk, then the first files in one go.
+            assert_eq!(c.sent_after[..3], [0, 2, 2]);
+        }
+    }
+
+    #[test]
+    fn compare_stops_fetching_when_a_target_failed() {
+        use parity_proto::{Request, Response};
+        for failing in [0, 1] {
+            let mut conns = ["a", "b"].map(|t| target_with_files(t, 100));
+            let mut walk = target_with_files("c", 100);
+            conns[failing] = FakeConnection::new("c", move |r| match r {
+                Request::Walk(_) => {
+                    walk.send(r).unwrap();
+                    vec![walk.recv().unwrap(), walk.recv().unwrap()]
+                }
+                _ => vec![Response::Bye],
+            });
+            let [a, b] = &mut conns;
+            let e = compare([a, b], &opts()).unwrap_err();
+            assert_eq!(e.0, "unexpected answer from c: Bye");
+            // Of 2 messages for the walk and 2 for each file.
+            assert!(conns[1 - failing].received < 20);
+        }
     }
 }

@@ -163,7 +163,7 @@ It does not resist deliberately crafted collisions: someone who can write a file
 
 ### Content diffs
 
-Only regular files get a content diff: those whose hashes differ, that are not sensitive and not larger than `--max-diff-size` on either side, and at most 64 MiB, the limit of `ReadFile`. The CLI fetches their contents from both targets in parallel, in groups of 64 files. Text, that is valid UTF-8 without NUL bytes, gets a unified diff; anything else is reported as binary.
+Only regular files get a content diff: those whose hashes differ, that are not sensitive and not larger than `--max-diff-size` on either side, and at most 64 MiB, the limit of `ReadFile`. The CLI fetches their contents from both targets in parallel. It sends up to 32 KiB of requests before it reads the answers, so a file does not cost a round trip, and compares each pair of files as soon as both arrived, so only a few are in memory. Text, that is valid UTF-8 without NUL bytes, gets a unified diff; anything else is reported as binary.
 
 ### Errors and output
 
