@@ -33,8 +33,9 @@ pub(crate) trait Client {
         match self.recv()? {
             Response::Pong { nonce: n } if n == nonce => Ok(()),
             other => bail!(
-                "unexpected answer from {} to ping: {other:?}",
-                self.hostname()
+                "unexpected answer from {} to ping: {}",
+                self.hostname(),
+                kind(&other)
             ),
         }
     }
@@ -53,7 +54,11 @@ pub(crate) trait Client {
                 }
                 Response::ChunkEnd => return Ok(Ok(data)),
                 Response::Error { kind, message } => return Ok(Err((kind, message))),
-                other => bail!("unexpected answer from {}: {other:?}", self.hostname()),
+                other => bail!(
+                    "unexpected answer from {}: {}",
+                    self.hostname(),
+                    kind(&other)
+                ),
             }
         }
     }
@@ -184,9 +189,27 @@ pub(crate) trait Client {
                         files::show(message.as_bytes())
                     )
                 }
-                other => bail!("unexpected answer from {}: {other:?}", self.hostname()),
+                other => bail!(
+                    "unexpected answer from {}: {}",
+                    self.hostname(),
+                    kind(&other)
+                ),
             }
         }
+    }
+}
+
+// What an error shows of an unexpected answer: never its content, which can be megabytes.
+pub(crate) fn kind(answer: &Response) -> &'static str {
+    match answer {
+        Response::Pong { .. } => "Pong",
+        Response::Bye => "Bye",
+        Response::Chunk(_) => "Chunk",
+        Response::ChunkEnd => "ChunkEnd",
+        Response::Entries(_) => "Entries",
+        Response::WalkError { .. } => "WalkError",
+        Response::WalkEnd => "WalkEnd",
+        Response::Error { .. } => "Error",
     }
 }
 
@@ -315,10 +338,42 @@ mod tests {
             _ => vec![],
         });
         let e = other.ping().unwrap_err();
-        assert!(
-            e.0.starts_with("unexpected answer from a to ping: Pong"),
-            "{e}"
-        );
+        assert_eq!(e.0, "unexpected answer from a to ping: Pong");
+    }
+
+    #[test]
+    fn unexpected_answers_show_their_kind_only() {
+        let text = || "content".to_string();
+        let entries = || Response::Entries(vec![entry(b"/content", FileKind::Regular)]);
+        let walk_error = Response::WalkError {
+            path: b"/content".to_vec(),
+            message: text(),
+        };
+        let error = Response::Error {
+            kind: ErrorKind::Io,
+            message: text(),
+        };
+        for (answer, kind) in [
+            (Response::Bye, "Bye"),
+            (Response::Chunk(text().into()), "Chunk"),
+            (Response::ChunkEnd, "ChunkEnd"),
+            (entries(), "Entries"),
+            (walk_error, "WalkError"),
+            (Response::WalkEnd, "WalkEnd"),
+            (error, "Error"),
+        ] {
+            let mut c = FakeConnection::new("a", move |_| vec![answer.clone()]);
+            let e = c.ping().unwrap_err();
+            assert_eq!(e.0, format!("unexpected answer from a to ping: {kind}"));
+        }
+
+        let mut c = FakeConnection::new("a", move |_| vec![entries()]);
+        let e = c.read_file(read(4)).unwrap_err();
+        assert_eq!(e.0, "unexpected answer from a: Entries");
+
+        let mut c = FakeConnection::new("a", move |_| vec![Response::Chunk(text().into())]);
+        let e = c.walk(WalkRequest::default(), |_| {}).unwrap_err();
+        assert_eq!(e.0, "unexpected answer from a: Chunk");
     }
 
     #[test]

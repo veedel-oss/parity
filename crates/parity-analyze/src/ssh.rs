@@ -18,7 +18,7 @@ use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
 
-use crate::client::Client;
+use crate::client::{Client, kind};
 use crate::error::{Error, Result, bail};
 use crate::files::show;
 
@@ -532,8 +532,9 @@ impl Connection {
         match self.recv()? {
             Response::Bye => {}
             other => bail!(
-                "unexpected answer from {} to the end request: {other:?}",
-                self.hostname
+                "unexpected answer from {} to the end request: {}",
+                self.hostname,
+                kind(&other)
             ),
         }
         drop(self.stdin.take());
