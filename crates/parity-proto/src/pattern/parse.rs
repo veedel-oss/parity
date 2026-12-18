@@ -500,25 +500,41 @@ mod tests {
         }
     }
 
+    // Each class by its name, with the bytes it matches as measured with `git check-ignore`.
     #[test]
-    fn class_names() {
+    fn posix_classes() {
         use PosixClass::{
             Alnum, Alpha, Blank, Cntrl, Digit, Graph, Lower, Print, Punct, Space, Upper, Xdigit,
         };
-        for (name, class) in [
-            ("alnum", Alnum),
-            ("alpha", Alpha),
-            ("blank", Blank),
-            ("cntrl", Cntrl),
-            ("digit", Digit),
-            ("graph", Graph),
-            ("lower", Lower),
-            ("print", Print),
-            ("punct", Punct),
-            ("space", Space),
-            ("upper", Upper),
-            ("xdigit", Xdigit),
-        ] {
+        // Name, class, the ranges of bytes it matches.
+        type Class = (&'static str, PosixClass, &'static [(u8, u8)]);
+        let classes: [Class; 12] = [
+            ("alnum", Alnum, &[(b'0', b'9'), (b'A', b'Z'), (b'a', b'z')]),
+            ("alpha", Alpha, &[(b'A', b'Z'), (b'a', b'z')]),
+            ("blank", Blank, &[(b'\t', b'\t'), (b' ', b' ')]),
+            ("cntrl", Cntrl, &[(0, 0x1f), (0x7f, 0x7f)]),
+            ("digit", Digit, &[(b'0', b'9')]),
+            ("graph", Graph, &[(b'!', b'~')]),
+            ("lower", Lower, &[(b'a', b'z')]),
+            ("print", Print, &[(b' ', b'~')]),
+            (
+                "punct",
+                Punct,
+                &[(b'!', b'/'), (b':', b'@'), (b'[', b'`'), (b'{', b'~')],
+            ),
+            (
+                "space",
+                Space,
+                &[(b'\t', b'\n'), (b'\r', b'\r'), (b' ', b' ')],
+            ),
+            ("upper", Upper, &[(b'A', b'Z')]),
+            (
+                "xdigit",
+                Xdigit,
+                &[(b'0', b'9'), (b'A', b'F'), (b'a', b'f')],
+            ),
+        ];
+        for (name, class, members) in classes {
             let p = format!("/[[:{name}:]]");
             assert_eq!(
                 Rule::parse(p.as_bytes()),
@@ -529,33 +545,6 @@ mod tests {
                 )),
                 "{p}"
             );
-        }
-    }
-
-    // Measured with `git check-ignore`.
-    #[test]
-    fn posix_classes() {
-        use PosixClass::{
-            Alnum, Alpha, Blank, Cntrl, Digit, Graph, Lower, Print, Punct, Space, Upper, Xdigit,
-        };
-        let classes: [(PosixClass, &[(u8, u8)]); 12] = [
-            (Alnum, &[(b'0', b'9'), (b'A', b'Z'), (b'a', b'z')]),
-            (Alpha, &[(b'A', b'Z'), (b'a', b'z')]),
-            (Blank, &[(b'\t', b'\t'), (b' ', b' ')]),
-            (Cntrl, &[(0, 0x1f), (0x7f, 0x7f)]),
-            (Digit, &[(b'0', b'9')]),
-            (Graph, &[(b'!', b'~')]),
-            (Lower, &[(b'a', b'z')]),
-            (Print, &[(b' ', b'~')]),
-            (
-                Punct,
-                &[(b'!', b'/'), (b':', b'@'), (b'[', b'`'), (b'{', b'~')],
-            ),
-            (Space, &[(b'\t', b'\n'), (b'\r', b'\r'), (b' ', b' ')]),
-            (Upper, &[(b'A', b'Z')]),
-            (Xdigit, &[(b'0', b'9'), (b'A', b'F'), (b'a', b'f')]),
-        ];
-        for (class, members) in classes {
             for b in 0..=u8::MAX {
                 assert_eq!(
                     class.matches(b),
