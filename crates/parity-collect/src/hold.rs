@@ -30,13 +30,10 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
         );
         return 2;
     }
-    let exe = match std::fs::read_link("/proc/self/exe") {
+    let exe = match own_binary() {
         Ok(p) => p,
         Err(e) => {
-            let _ = writeln!(
-                std::io::stderr(),
-                "parity-collect hold: cannot find own binary: {e}"
-            );
+            let _ = writeln!(std::io::stderr(), "parity-collect hold: {e}");
             return 1;
         }
     };
@@ -80,9 +77,13 @@ struct PathInfo {
 // escalation::attach_refuses_unsafe_binary for collect mode and attach.
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn check_own_binary() -> Result<(), String> {
-    let exe =
-        std::fs::read_link("/proc/self/exe").map_err(|e| format!("cannot find own binary: {e}"))?;
-    check_safe_path(&exe)
+    check_safe_path(&own_binary()?)
+}
+
+// Not unit tested: the real path of the binary, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+fn own_binary() -> Result<std::path::PathBuf, String> {
+    std::fs::read_link("/proc/self/exe").map_err(|e| format!("cannot find own binary: {e}"))
 }
 
 // Not unit tested: reads the real paths; check_chain has the rules and is tested.
