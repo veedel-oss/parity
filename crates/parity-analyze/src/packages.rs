@@ -8,7 +8,7 @@ use crate::files::show;
 
 // The `Status` field of a package: what is wanted, an error flag and the
 // current state, for example `install ok installed` or `hold ok installed`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub want: String,
     pub flag: String,
@@ -109,21 +109,19 @@ fn parse_records(data: &[u8]) -> Vec<Package> {
     let mut name = None;
     let mut arch = String::new();
     let mut version = String::new();
-    let mut status = Status::parse(b"");
+    let mut status = Status::default();
     // An empty line ends a record; the one added at the end ends the last.
     for line in data.split(|&c| c == b'\n').chain([&b""[..]]) {
         if line.is_empty() {
             let arch = std::mem::take(&mut arch);
             let version = std::mem::take(&mut version);
-            let status = std::mem::replace(&mut status, Status::parse(b""));
-            if let Some(name) = name.take() {
-                out.push(Package {
-                    name,
-                    arch,
-                    version,
-                    status,
-                });
-            }
+            let status = std::mem::take(&mut status);
+            out.extend(name.take().map(|name| Package {
+                name,
+                arch,
+                version,
+                status,
+            }));
             continue;
         }
         // A continuation line starts with a space or tab, so it never
@@ -171,27 +169,26 @@ impl PackageDiff {
 }
 
 pub fn compare(a: &[Package], b: &[Package]) -> PackageDiff {
-    let key = |p: &Package| (p.name.clone(), p.arch.clone());
-    let am: BTreeMap<_, _> = a.iter().map(|p| (key(p), p)).collect();
-    let bm: BTreeMap<_, _> = b.iter().map(|p| (key(p), p)).collect();
+    fn index(list: &[Package]) -> BTreeMap<(&str, &str), &Package> {
+        list.iter()
+            .map(|p| ((p.name.as_str(), p.arch.as_str()), p))
+            .collect()
+    }
+    let side = |p: &Package| Side {
+        version: p.version.clone(),
+        status: p.status.clone(),
+    };
+    let (am, bm) = (index(a), index(b));
     let mut d = PackageDiff::default();
     for (k, pa) in &am {
         match bm.get(k) {
             None => d.only_a.push((*pa).clone()),
-            Some(pb) if pa.version != pb.version || pa.status != pb.status => {
-                d.changed.push(PackageChange {
-                    name: pa.name.clone(),
-                    arch: pa.arch.clone(),
-                    a: Side {
-                        version: pa.version.clone(),
-                        status: pa.status.clone(),
-                    },
-                    b: Side {
-                        version: pb.version.clone(),
-                        status: pb.status.clone(),
-                    },
-                });
-            }
+            Some(pb) if pa != pb => d.changed.push(PackageChange {
+                name: pa.name.clone(),
+                arch: pa.arch.clone(),
+                a: side(pa),
+                b: side(pb),
+            }),
             Some(_) => {}
         }
     }

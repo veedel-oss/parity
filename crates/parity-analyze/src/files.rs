@@ -109,6 +109,19 @@ impl FileReport {
 }
 
 impl FileDiff {
+    pub(crate) fn new(path: &[u8], presence: Presence, kind: FileKind) -> FileDiff {
+        FileDiff {
+            path: show(path),
+            raw_path: path.to_vec(),
+            presence,
+            kind: kind_name(kind),
+            entries_below: None,
+            differences_below: None,
+            changes: Vec::new(),
+            content: None,
+        }
+    }
+
     pub(crate) fn differs(&self) -> bool {
         self.presence != Presence::Both || !self.changes.is_empty()
     }
@@ -117,9 +130,10 @@ impl FileDiff {
 // A path from a target as text, in reports, JSON and messages, quoted as git
 // quotes paths (docs/architecture.md, Errors and output).
 pub(crate) fn show(p: &[u8]) -> String {
-    if !needs_quotes(p) {
-        // Valid UTF-8, checked by `needs_quotes`.
-        return String::from_utf8_lossy(p).into_owned();
+    if let Ok(s) = std::str::from_utf8(p)
+        && !needs_quotes(s)
+    {
+        return s.to_string();
     }
     let mut s = String::with_capacity(p.len() + 2);
     s.push('"');
@@ -168,10 +182,7 @@ fn is_unsafe(c: char) -> bool {
 
 // As git, and also for a name with a space at its start or end, which would
 // not show otherwise.
-fn needs_quotes(p: &[u8]) -> bool {
-    let Ok(s) = std::str::from_utf8(p) else {
-        return true;
-    };
+fn needs_quotes(s: &str) -> bool {
     s.chars().any(|c| c == '"' || c == '\\' || is_unsafe(c))
         || s.split('/').any(|n| n.starts_with(' ') || n.ends_with(' '))
 }
@@ -179,18 +190,17 @@ fn needs_quotes(p: &[u8]) -> bool {
 // Orders paths component by component, the order of a depth-first walk with
 // sorted names.
 pub(crate) fn path_cmp(a: &[u8], b: &[u8]) -> Ordering {
-    let split = |p: &[u8]| -> Vec<Vec<u8>> {
-        p.split(|&c| c == b'/')
-            .filter(|c| !c.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
-    split(a).cmp(&split(b))
+    fn names(p: &[u8]) -> impl Iterator<Item = &[u8]> {
+        p.split(|&c| c == b'/').filter(|n| !n.is_empty())
+    }
+    names(a).cmp(names(b))
 }
 
 pub(crate) fn is_within(path: &[u8], prefix: &[u8]) -> bool {
     prefix == b"/"
-        || (path.starts_with(prefix) && (path.len() == prefix.len() || path[prefix.len()] == b'/'))
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| matches!(rest, [] | [b'/', ..]))
 }
 
 // Checks a pattern given on the command line with the parser collect mode uses; the bytes go on as given.
@@ -219,8 +229,19 @@ fn device(rdev: u64) -> String {
     format!("{major}:{minor}")
 }
 
-fn opt<T: std::fmt::Display>(v: Option<&T>) -> String {
-    v.map_or("-".into(), ToString::to_string)
+// The change of a field, if both sides have it and it differs.
+fn change<T: PartialEq>(
+    field: &'static str,
+    a: Option<T>,
+    b: Option<T>,
+    text: impl Fn(T) -> String,
+) -> Option<Change> {
+    let (a, b) = (a?, b?);
+    (a != b).then(|| Change {
+        field,
+        a: text(a),
+        b: text(b),
+    })
 }
 
 // Result of the metadata comparison, before contents are fetched.
@@ -276,21 +297,22 @@ pub(crate) fn merge(
             continue;
         }
         let idx = report.differences.len();
-        report.differences.push(FileDiff {
-            path: show(&e.path),
-            raw_path: e.path.clone(),
-            presence: side,
-            kind: kind_name(e.kind),
-            entries_below: None,
-            differences_below: None,
-            changes: Vec::new(),
-            content: None,
-        });
+        report
+            .differences
+            .push(FileDiff::new(&e.path, side, e.kind));
         collapse = (e.kind == FileKind::Directory).then_some((side, e.path, idx));
     }
     Merged {
         report,
         content_candidates: candidates,
+    }
+}
+
+// The link target to compare: `-` for another type, so that a symlink against one is shown with its target.
+fn link_target(e: &Entry) -> Option<&[u8]> {
+    match e.kind {
+        FileKind::Symlink => e.link_target.as_deref(),
+        _ => Some(b"-"),
     }
 }
 
@@ -302,44 +324,34 @@ fn compare_pair(
     report: &mut FileReport,
     candidates: &mut Vec<usize>,
 ) {
-    let mut changes = Vec::new();
-    let mut push = |field, a: String, b: String| {
-        if a != b {
-            changes.push(Change { field, a, b });
-        }
-    };
-    if x.kind != y.kind {
-        push("type", kind_name(x.kind).into(), kind_name(y.kind).into());
-    }
-    push("mode", format!("{:04o}", x.mode), format!("{:04o}", y.mode));
-    push("uid", x.uid.to_string(), y.uid.to_string());
-    push("gid", x.gid.to_string(), y.gid.to_string());
     let same_kind = x.kind == y.kind;
-    if same_kind && x.kind == FileKind::Regular && x.size.is_some() && y.size.is_some() {
-        push("size", opt(x.size.as_ref()), opt(y.size.as_ref()));
+    let files = same_kind && x.kind == FileKind::Regular;
+    let mut changes = Vec::new();
+    changes.extend(change("type", Some(x.kind), Some(y.kind), |k| {
+        kind_name(k).into()
+    }));
+    changes.extend(change("mode", Some(x.mode), Some(y.mode), |m| {
+        format!("{m:04o}")
+    }));
+    changes.extend(change("uid", Some(x.uid), Some(y.uid), |v| v.to_string()));
+    changes.extend(change("gid", Some(x.gid), Some(y.gid), |v| v.to_string()));
+    if files {
+        changes.extend(change("size", x.size, y.size, |v| v.to_string()));
     }
-    // Also against another type, so a symlink is shown with its target.
-    let target = |e: &Entry| match e.kind {
-        FileKind::Symlink => e.link_target.as_deref().map(show),
-        _ => Some("-".into()),
-    };
-    if (x.kind == FileKind::Symlink || y.kind == FileKind::Symlink)
-        && let (Some(a), Some(b)) = (target(x), target(y))
-    {
-        push("link target", a, b);
+    let size_differs = changes.iter().any(|c| c.field == "size");
+    changes.extend(change("link target", link_target(x), link_target(y), show));
+    if same_kind {
+        changes.extend(change("device", x.rdev, y.rdev, device));
     }
-    if same_kind && x.rdev.is_some() && y.rdev.is_some() {
-        let n = |v: &Option<u64>| v.map_or_default(device);
-        push("device", n(&x.rdev), n(&y.rdev));
-    }
-    if opts.compare_mtime && x.mtime.is_some() && y.mtime.is_some() && x.mtime != y.mtime {
-        let m = |v: &Option<(i64, u32)>| v.map_or_default(|(s, ns)| format!("{s}.{ns:09}"));
-        push("mtime", m(&x.mtime), m(&y.mtime));
+    if opts.compare_mtime {
+        changes.extend(change("mtime", x.mtime, y.mtime, |(s, ns)| {
+            format!("{s}.{ns:09}")
+        }));
     }
 
     let mut content_differs = false;
     let mut skip_reason = None;
-    if same_kind && x.kind == FileKind::Regular {
+    if files {
         for (e, t) in [(x, targets[0]), (y, targets[1])] {
             if let HashState::Error(m) = &e.hash {
                 report.errors.push(FileError {
@@ -373,7 +385,6 @@ fn compare_pair(
             _ => {}
         }
     }
-    let size_differs = changes.iter().any(|c| c.field == "size");
     if let Some(reason) = skip_reason
         && !size_differs
     {
@@ -399,30 +410,22 @@ fn compare_pair(
         None
     };
     report.differences.push(FileDiff {
-        path: show(&x.path),
-        raw_path: x.path.clone(),
-        presence: Presence::Both,
-        kind: kind_name(x.kind),
-        entries_below: None,
-        differences_below: None,
         changes,
         content,
+        ..FileDiff::new(&x.path, Presence::Both, x.kind)
     });
 }
 
-fn is_text(b: &[u8]) -> bool {
-    !b.contains(&0) && std::str::from_utf8(b).is_ok()
+// `None` for binary content.
+fn text(b: &[u8]) -> Option<&str> {
+    std::str::from_utf8(b).ok().filter(|s| !s.contains('\0'))
 }
 
 // A unified diff for text, otherwise a note that the files are binary.
 pub(crate) fn content_diff(labels: [&str; 2], a: &[u8], b: &[u8]) -> Content {
-    if !is_text(a) || !is_text(b) {
+    let (Some(a), Some(b)) = (text(a), text(b)) else {
         return Content::Binary;
-    }
-    let (a, b) = (
-        std::str::from_utf8(a).expect("checked"),
-        std::str::from_utf8(b).expect("checked"),
-    );
+    };
     let diff = similar::TextDiff::from_lines(a, b)
         .unified_diff()
         .context_radius(3)
@@ -544,16 +547,7 @@ fn add_parents(differences: Vec<FileDiff>) -> Vec<FileDiff> {
         for a in ancestors(&d.raw_path) {
             if a.len() > listed {
                 stack.push(out.len());
-                out.push(FileDiff {
-                    path: show(a),
-                    raw_path: a.to_vec(),
-                    presence: Presence::Both,
-                    kind: kind_name(FileKind::Directory),
-                    entries_below: None,
-                    differences_below: None,
-                    changes: Vec::new(),
-                    content: None,
-                });
+                out.push(FileDiff::new(a, Presence::Both, FileKind::Directory));
             }
         }
         for &i in &stack {
@@ -708,12 +702,7 @@ mod tests {
         x.hash = HashState::Xxh3([2; 16]);
         x.mtime = Some((2, 0));
         let m = run(vec![x], vec![f("/etc/a")], &opts());
-        let fields: Vec<_> = m.report.differences[0]
-            .changes
-            .iter()
-            .map(|c| c.field)
-            .collect();
-        assert_eq!(fields, ["mode", "uid", "size", "content"]);
+        assert_eq!(fields(&m), ["mode", "uid", "size", "content"]);
         assert_eq!(m.content_candidates, vec![0]);
 
         let mut o = opts();
