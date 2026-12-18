@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use crate::Protocol;
 
-pub const HOLD_PREFIX: &str = "PARITY-HOLD";
+const HOLD_PREFIX: &str = "PARITY-HOLD";
 
 // Its fields up to the version never change, so a collector of any protocol is recognised.
 #[derive(Debug, PartialEq, Eq)]
@@ -34,7 +34,17 @@ pub fn format_hold_line(protocol: Protocol, version: &str, pid: u32, exe: &[u8])
     )
 }
 
-pub fn parse_hold_line(line: &str) -> Option<HoldLine> {
+// The holder's line, but the fields up to the version do not parse.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unrecognised;
+
+// None for a line that is not the holder's.
+pub fn parse_hold_line(line: &str) -> Option<Result<HoldLine, Unrecognised>> {
+    line.starts_with(HOLD_PREFIX)
+        .then(|| fields(line).ok_or(Unrecognised))
+}
+
+fn fields(line: &str) -> Option<HoldLine> {
     let mut it = line.trim_end().split(' ');
     if it.next()? != HOLD_PREFIX {
         return None;
@@ -96,16 +106,20 @@ mod tests {
         let line = format_hold_line(protocol, "1.2.3-rc.1+x", u32::MAX, exe.as_bytes());
         assert_eq!(
             parse_hold_line(&line),
-            Some(HoldLine {
+            Some(Ok(HoldLine {
                 protocol,
                 version: "1.2.3-rc.1+x".into(),
                 holder: Some(Holder { pid: u32::MAX, exe }),
-            })
+            }))
         );
         // Written as they are, refused when read.
         for exe in [&b"sh"[..], b"/x\x1b", b"/\xff"] {
             let line = format_hold_line(protocol, "v", 1, exe);
-            assert_eq!(parse_hold_line(&line).unwrap().holder, None, "{line}");
+            assert_eq!(
+                parse_hold_line(&line).unwrap().unwrap().holder,
+                None,
+                "{line}"
+            );
         }
     }
 
@@ -114,14 +128,14 @@ mod tests {
         let l = "PARITY-HOLD 1 2 0.1.0 1234 2f7573722f62696e2f706172697479\n";
         assert_eq!(
             parse_hold_line(l),
-            Some(HoldLine {
+            Some(Ok(HoldLine {
                 protocol: Protocol { major: 1, minor: 2 },
                 version: "0.1.0".into(),
                 holder: Some(Holder {
                     pid: 1234,
                     exe: "/usr/bin/parity".into()
                 }),
-            })
+            }))
         );
         for l in [
             "PARITY-HOLD 1 2 0.1.0",
@@ -134,19 +148,19 @@ mod tests {
             "PARITY-HOLD 1 2 0.1.0 1 7368",
             "PARITY-HOLD 1 2 0.1.0 1 2f781b",
         ] {
-            let h = parse_hold_line(l).unwrap();
+            let h = parse_hold_line(l).unwrap().unwrap();
             assert_eq!(h.protocol, Protocol { major: 1, minor: 2 }, "{l}");
             assert_eq!(h.holder, None, "{l}");
         }
+        assert_eq!(parse_hold_line("hello"), None);
         for l in [
-            "hello",
             "PARITY-HOLD",
             "PARITY-HOLD 1 2",
             "PARITY-HOLD x 2 0.1.0 1 2f",
             "PARITY-HOLD 1 x 0.1.0 1 2f",
             "PARITY-HOLDER 1 2 0.1.0 1 2f",
         ] {
-            assert_eq!(parse_hold_line(l), None, "{l}");
+            assert_eq!(parse_hold_line(l), Some(Err(Unrecognised)), "{l}");
         }
     }
 }

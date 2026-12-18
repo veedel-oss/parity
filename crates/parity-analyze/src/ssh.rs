@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use parity_proto::{
-    HOLD_PREFIX, Hello, Holder, MAX_FRAME, PROTOCOL, Protocol, Request, Response, parse_hold_line,
-    read_frame, write_frame,
+    Hello, Holder, MAX_FRAME, PROTOCOL, Protocol, Request, Response, parse_hold_line, read_frame,
+    write_frame,
 };
 use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
@@ -275,11 +275,9 @@ pub fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
         ))
     };
     let Some(hold) = parse_hold_line(line) else {
-        if line.starts_with(HOLD_PREFIX) {
-            return Err(unrecognised());
-        }
         return Ok(None);
     };
+    let hold = hold.map_err(|_| unrecognised())?;
     check_protocol(hostname, PROTOCOL, hold.protocol, &hold.version)?;
     hold.holder.map(Some).ok_or_else(unrecognised)
 }
