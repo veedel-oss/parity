@@ -23,7 +23,7 @@ use crate::error::{Error, Result, bail};
 use crate::files::show;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Become {
+pub(crate) enum Become {
     /// sudo, asking for the SSH user's password if sudo needs one
     Sudo,
     /// su, asking for root's password
@@ -33,7 +33,7 @@ pub enum Become {
 }
 
 impl Become {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Become::Sudo => "sudo",
             Become::Su => "su",
@@ -43,7 +43,7 @@ impl Become {
 }
 
 #[derive(Debug, Args)]
-pub struct ConnArgs {
+pub(crate) struct ConnArgs {
     /// How to become root on the targets
     #[arg(long = "become", value_enum, default_value = "sudo")]
     pub become_: Become,
@@ -60,7 +60,7 @@ pub struct ConnArgs {
 
 // One starting with `-` could be read as an ssh option. That rejects no real target: no valid user name (POSIX) or host name
 // (RFC 1123) starts with `-`, and OpenSSH refuses both too, even after `--`.
-pub fn validate_target(t: &str) -> Result<()> {
+pub(crate) fn validate_target(t: &str) -> Result<()> {
     if t.is_empty() {
         bail!("empty target");
     }
@@ -81,7 +81,7 @@ pub fn validate_target(t: &str) -> Result<()> {
 
 // The target as reports and messages show it: without the user name, which
 // is the operator's login, not part of the target. See docs/decisions.md.
-pub fn hostname(target: &str) -> String {
+pub(crate) fn hostname(target: &str) -> String {
     let (scheme, rest) = match target.strip_prefix("ssh://") {
         Some(r) => ("ssh://", r),
         None => ("", target),
@@ -98,7 +98,7 @@ fn validate_parity_collect_path(p: &str) -> Result<()> {
 }
 
 // Quotes a word for a POSIX shell, the remote login shell runs the command. Without `=`, so a first word is never an assignment.
-pub fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     if !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/._-+:,@".contains(&b))
@@ -112,7 +112,7 @@ pub fn sh_quote(s: &str) -> String {
 const CHECK_BINARY: &str = include_str!("check_binary.sh");
 
 // Checks parity-collect at PATH on the target, then runs it there with ARGS.
-pub fn run_command(path: &str, args: &[&str]) -> String {
+pub(crate) fn run_command(path: &str, args: &[&str]) -> String {
     let mut c = format!(
         "sh -c {} parity run {}",
         sh_quote(CHECK_BINARY),
@@ -126,7 +126,7 @@ pub fn run_command(path: &str, args: &[&str]) -> String {
 }
 
 // Only checks the binary at EXE, the one the holder reports, before the escalation session runs it as root.
-pub fn check_command(exe: &str) -> String {
+pub(crate) fn check_command(exe: &str) -> String {
     format!(
         "sh -c {} parity check {}",
         sh_quote(CHECK_BINARY),
@@ -136,7 +136,12 @@ pub fn check_command(exe: &str) -> String {
 
 // Builds the ssh command line. Options always come before `--`, the target
 // right after it, so the target can never be read as an option.
-pub fn ssh_args(opts: &ConnArgs, extra: &[&OsStr], target: &str, remote: &str) -> Vec<OsString> {
+pub(crate) fn ssh_args(
+    opts: &ConnArgs,
+    extra: &[&OsStr],
+    target: &str,
+    remote: &str,
+) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     if let Some(f) = &opts.ssh_config {
         a.push("-F".into());
@@ -239,11 +244,11 @@ fn system_rng() -> Result<StdRng> {
         .map_err(|e| Error(format!("cannot get random numbers from the system: {e}")))
 }
 
-pub fn random_nonce() -> Result<u64> {
+pub(crate) fn random_nonce() -> Result<u64> {
     Ok(system_rng()?.random())
 }
 
-pub fn random_token(n: usize) -> Result<String> {
+pub(crate) fn random_token(n: usize) -> Result<String> {
     Ok(system_rng()?
         .sample_iter(Alphanumeric)
         .take(n)
@@ -253,7 +258,7 @@ pub fn random_token(n: usize) -> Result<String> {
 
 // A running collect mode on one target.
 #[derive(Debug)]
-pub struct Connection {
+pub(crate) struct Connection {
     pub hostname: String,
     child: Child,
     stdin: Option<BufWriter<ChildStdin>>,
@@ -266,7 +271,7 @@ pub struct Connection {
 
 // A line of the protocol session before the holder's: the holder, or None for a line that is not the holder's, which is shown and skipped (for
 // example from shell startup files).
-pub fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
+pub(crate) fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
     let unrecognised = || {
         Error(format!(
             "unrecognised answer from parity-collect on {hostname}: {}",
@@ -282,7 +287,7 @@ pub fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
 }
 
 // The command run in the escalation session.
-pub fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String {
+pub(crate) fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String {
     let inner = format!("{} attach {pid} {nonce}", sh_quote(exe));
     match b {
         Become::Sudo => format!("sudo -- {inner}"),
@@ -292,7 +297,7 @@ pub fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String
 }
 
 // Whether the collector on HOSTNAME, of PROTOCOL and VERSION, serves a CLI that needs NEEDED, this one's [`PROTOCOL`]: docs/protocol.md, Session.
-pub fn check_protocol(
+pub(crate) fn check_protocol(
     hostname: &str,
     needed: Protocol,
     protocol: Protocol,
@@ -316,7 +321,7 @@ pub fn check_protocol(
 
 impl Connection {
     // With sudo or su, the password prompt (if any) appears on the terminal.
-    pub fn open(target: &str, opts: &ConnArgs) -> Result<Connection> {
+    pub(crate) fn open(target: &str, opts: &ConnArgs) -> Result<Connection> {
         validate_target(target)?;
         validate_parity_collect_path(&opts.parity_collect_path)?;
         let hostname = hostname(target);
@@ -536,7 +541,7 @@ impl Connection {
     // Ends the session cleanly and waits for ssh to exit.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    pub fn close(mut self) -> Result<()> {
+    pub(crate) fn close(mut self) -> Result<()> {
         self.send(&Request::End)?;
         match self.recv()? {
             Response::Bye => {}
@@ -599,7 +604,7 @@ fn terminal_or_stderr() -> Stdio {
 }
 
 // The error for an escalation session that ended with CODE, None if a signal killed it.
-pub fn escalation_failure(b: Become, hostname: &str, code: Option<i32>) -> Error {
+pub(crate) fn escalation_failure(b: Become, hostname: &str, code: Option<i32>) -> Error {
     let status = code.map_or("killed by a signal".to_string(), |c| {
         format!("exit status {c}")
     });
@@ -624,7 +629,7 @@ fn unsafe_binary(hostname: &str) -> Error {
 }
 
 // The error, with a hint, for an ssh session that ended too early.
-pub fn classify_exit(
+pub(crate) fn classify_exit(
     hostname: &str,
     parity_collect_path: &str,
     status: Option<ExitStatus>,

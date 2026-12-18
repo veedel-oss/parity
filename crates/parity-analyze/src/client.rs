@@ -11,22 +11,22 @@ use crate::packages::{self, Package};
 use crate::ssh::random_nonce;
 
 // File content, or the error collect mode reported for it.
-pub type FileResult = std::result::Result<Vec<u8>, (ErrorKind, String)>;
+pub(crate) type FileResult = std::result::Result<Vec<u8>, (ErrorKind, String)>;
 
 #[derive(Debug)]
-pub enum WalkItem {
+pub(crate) enum WalkItem {
     Entries(Vec<Entry>),
     Error { path: Vec<u8>, message: String },
 }
 
 // One message at a time over a session with collect mode.
-pub trait Transport {
+pub(crate) trait Transport {
     fn hostname(&self) -> &str;
     fn send(&mut self, r: &Request) -> Result<()>;
     fn recv(&mut self) -> Result<Response>;
 }
 
-pub trait Client: Transport {
+pub(crate) trait Client: Transport {
     fn ping(&mut self) -> Result<()> {
         let nonce = random_nonce()?;
         self.send(&Request::Ping { nonce })?;
@@ -160,7 +160,7 @@ pub trait Client: Transport {
 impl<T: Transport> Client for T {}
 
 #[cfg(test)]
-pub mod fake {
+pub(crate) mod fake {
     use std::collections::VecDeque;
 
     use parity_proto::{Request, Response};
@@ -171,8 +171,7 @@ pub mod fake {
     type Answer = Box<dyn FnMut(&Request) -> Vec<Response> + Send>;
 
     // Answers each request with what `answer` returns and keeps the requests.
-    #[expect(missing_debug_implementations, reason = "holds a closure")]
-    pub struct FakeConnection {
+    pub(crate) struct FakeConnection {
         hostname: String,
         answer: Answer,
         queue: VecDeque<Response>,
@@ -180,7 +179,7 @@ pub mod fake {
     }
 
     impl FakeConnection {
-        pub fn new(
+        pub(crate) fn new(
             hostname: &str,
             answer: impl FnMut(&Request) -> Vec<Response> + Send + 'static,
         ) -> FakeConnection {

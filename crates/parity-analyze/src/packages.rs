@@ -79,8 +79,7 @@ pub struct Package {
     pub status: Status,
 }
 
-// Path of the dpkg status database and of its journal.
-pub const STATUS_PATH: &[u8] = b"/var/lib/dpkg/status";
+// Path of the journal of the dpkg status database.
 pub const UPDATES_DIR: &[u8] = b"/var/lib/dpkg/updates";
 
 // Whether a file in the journal directory is a journal entry. dpkg only

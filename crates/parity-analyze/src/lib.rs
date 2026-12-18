@@ -9,14 +9,14 @@ use std::io::{ErrorKind, Write};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use parity_proto::{Hello, SensitivePolicy};
 
-pub mod client;
-pub mod color;
+mod client;
+mod color;
 mod default;
-pub mod error;
-pub mod files;
+mod error;
+mod files;
 pub mod packages;
-pub mod report;
-pub mod ssh;
+mod report;
+mod ssh;
 
 use client::Client;
 use color::{Colors, Style, When};
@@ -25,7 +25,7 @@ use files::FileOptions;
 use report::{EXIT_ERROR, FilesystemReport, Report};
 use ssh::{ConnArgs, Connection};
 
-pub use default::DEFAULT_FS_EXCLUDES;
+use default::DEFAULT_FS_EXCLUDES;
 
 const EXIT_CODES_HELP: &str =
     "Exit codes of 'parity compare targets': 0 identical, 1 differences found, 2 error.";
@@ -164,7 +164,7 @@ struct CompareArgs {
     target_b: String,
 }
 
-pub fn parse_size(s: &str) -> std::result::Result<u64, String> {
+fn parse_size(s: &str) -> std::result::Result<u64, String> {
     let (num, mul) = match s.chars().last() {
         Some('K' | 'k') => (&s[..s.len() - 1], 1u64 << 10),
         Some('M' | 'm') => (&s[..s.len() - 1], 1 << 20),

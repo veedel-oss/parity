@@ -15,10 +15,10 @@ use crate::client::{Client, FileResult, WalkItem};
 use crate::error::{Error, Result};
 
 // Where the walk starts.
-pub const ROOT: &[u8] = b"/";
+pub(crate) const ROOT: &[u8] = b"/";
 
 #[derive(Debug, Clone)]
-pub struct FileOptions {
+pub(crate) struct FileOptions {
     pub excludes: Vec<Vec<u8>>,
     pub max_hash_size: u64,
     pub sensitive: SensitivePolicy,
@@ -29,7 +29,7 @@ pub struct FileOptions {
 }
 
 #[derive(Debug, Serialize)]
-pub struct FileReport {
+pub(crate) struct FileReport {
     pub excludes: Vec<String>,
     pub differences: Vec<FileDiff>,
     // Files whose content could not be compared on purpose.
@@ -39,14 +39,14 @@ pub struct FileReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Presence {
+pub(crate) enum Presence {
     OnlyA,
     OnlyB,
     Both,
 }
 
 #[derive(Debug, Serialize)]
-pub struct FileDiff {
+pub(crate) struct FileDiff {
     pub path: String,
     #[serde(skip)]
     pub raw_path: Vec<u8>,
@@ -67,7 +67,7 @@ pub struct FileDiff {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Change {
+pub(crate) struct Change {
     pub field: &'static str,
     pub a: String,
     pub b: String,
@@ -75,7 +75,7 @@ pub struct Change {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub enum Content {
+pub(crate) enum Content {
     Diff { diff: String },
     Binary,
     TooLarge,
@@ -84,38 +84,38 @@ pub enum Content {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Skipped {
+pub(crate) struct Skipped {
     pub path: String,
     pub reason: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct FileError {
+pub(crate) struct FileError {
     pub target: String,
     pub path: String,
     pub message: String,
 }
 
 impl FileReport {
-    pub fn has_differences(&self) -> bool {
+    pub(crate) fn has_differences(&self) -> bool {
         !self.differences.is_empty()
     }
 
     // Without the directories listed only for the differences below them.
-    pub fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.differences.iter().filter(|d| d.differs()).count()
     }
 }
 
 impl FileDiff {
-    pub fn differs(&self) -> bool {
+    pub(crate) fn differs(&self) -> bool {
         self.presence != Presence::Both || !self.changes.is_empty()
     }
 }
 
 // A path from a target as text, in reports, JSON and messages, quoted as git
 // quotes paths (docs/architecture.md, Errors and output).
-pub fn show(p: &[u8]) -> String {
+pub(crate) fn show(p: &[u8]) -> String {
     if !needs_quotes(p) {
         // Valid UTF-8, checked by `needs_quotes`.
         return String::from_utf8_lossy(p).into_owned();
@@ -177,7 +177,7 @@ fn needs_quotes(p: &[u8]) -> bool {
 
 // Orders paths component by component, the order of a depth-first walk with
 // sorted names.
-pub fn path_cmp(a: &[u8], b: &[u8]) -> Ordering {
+pub(crate) fn path_cmp(a: &[u8], b: &[u8]) -> Ordering {
     let split = |p: &[u8]| -> Vec<Vec<u8>> {
         p.split(|&c| c == b'/')
             .filter(|c| !c.is_empty())
@@ -187,13 +187,13 @@ pub fn path_cmp(a: &[u8], b: &[u8]) -> Ordering {
     split(a).cmp(&split(b))
 }
 
-pub fn is_within(path: &[u8], prefix: &[u8]) -> bool {
+pub(crate) fn is_within(path: &[u8], prefix: &[u8]) -> bool {
     prefix == b"/"
         || (path.starts_with(prefix) && (path.len() == prefix.len() || path[prefix.len()] == b'/'))
 }
 
 // Checks a pattern given on the command line with the parser collect mode uses; the bytes go on as given.
-pub fn check_pattern(p: &str) -> Result<Vec<u8>> {
+pub(crate) fn check_pattern(p: &str) -> Result<Vec<u8>> {
     Rule::parse(p.as_bytes()).map_err(|e| Error(format!("invalid pattern '{p}': {e}")))?;
     Ok(p.as_bytes().to_vec())
 }
@@ -224,14 +224,14 @@ fn opt<T: std::fmt::Display>(v: Option<&T>) -> String {
 
 // Result of the metadata comparison, before contents are fetched.
 #[derive(Debug)]
-pub struct Merged {
+pub(crate) struct Merged {
     pub report: FileReport,
     // Indexes into `report.differences` whose content should be fetched.
     pub content_candidates: Vec<usize>,
 }
 
 // Compares two ordered entry streams.
-pub fn merge(
+pub(crate) fn merge(
     a: impl Iterator<Item = Entry>,
     b: impl Iterator<Item = Entry>,
     opts: &FileOptions,
@@ -413,7 +413,7 @@ fn is_text(b: &[u8]) -> bool {
 }
 
 // A unified diff for text, otherwise a note that the files are binary.
-pub fn content_diff(labels: [&str; 2], a: &[u8], b: &[u8]) -> Content {
+pub(crate) fn content_diff(labels: [&str; 2], a: &[u8], b: &[u8]) -> Content {
     if !is_text(a) || !is_text(b) {
         return Content::Binary;
     }
@@ -458,7 +458,10 @@ impl Iterator for Stream {
 
 // Walks both targets in parallel and compares, then fetches the contents of
 // differing text files.
-pub fn compare<C: Client + Send>(conns: [&mut C; 2], opts: &FileOptions) -> Result<FileReport> {
+pub(crate) fn compare<C: Client + Send>(
+    conns: [&mut C; 2],
+    opts: &FileOptions,
+) -> Result<FileReport> {
     let req = WalkRequest {
         path: ROOT.to_vec(),
         excludes: opts.excludes.clone(),

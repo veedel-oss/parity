@@ -7,7 +7,7 @@ use clap::ValueEnum;
 
 /// When to colour the output, the value of `--color`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum When {
+pub(crate) enum When {
     /// On a terminal, unless `NO_COLOR` is set or `TERM` is dumb or unset
     Auto,
     /// Also into a pipe or a file
@@ -17,7 +17,7 @@ pub enum When {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Style {
+pub(crate) enum Style {
     Plain,
     Bold,
     Red,
@@ -31,12 +31,12 @@ pub enum Style {
 
 /// Whether one output stream gets colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Colors(pub bool);
+pub(crate) struct Colors(pub bool);
 
 impl Colors {
     // Each piece ends with a reset, so no colour carries over to the next
     // line or into the text from a target.
-    pub fn paint(self, style: Style, text: &str) -> String {
+    pub(crate) fn paint(self, style: Style, text: &str) -> String {
         let code = match style {
             Style::Plain => return text.into(),
             Style::Bold => "1",
@@ -58,7 +58,12 @@ impl Colors {
 
 // --color first, then NO_COLOR (no-color.org: set and not empty), then the
 // stream, which must be a terminal with TERM set and not dumb, as for git.
-pub fn enabled(when: When, no_color: Option<&OsStr>, term: Option<&OsStr>, terminal: bool) -> bool {
+pub(crate) fn enabled(
+    when: When,
+    no_color: Option<&OsStr>,
+    term: Option<&OsStr>,
+    terminal: bool,
+) -> bool {
     match when {
         When::Always => true,
         When::Never => false,
@@ -70,7 +75,7 @@ pub fn enabled(when: When, no_color: Option<&OsStr>, term: Option<&OsStr>, termi
 
 // Not unit tested: reads the environment and asks the stream, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-pub fn of(when: When, stream: &impl IsTerminal) -> Colors {
+pub(crate) fn of(when: When, stream: &impl IsTerminal) -> Colors {
     Colors(enabled(
         when,
         std::env::var_os("NO_COLOR").as_deref(),

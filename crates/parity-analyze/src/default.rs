@@ -2,7 +2,7 @@
 
 // Excluded by default when comparing the whole file system: virtual and
 // runtime file systems, temporary files, caches and logs.
-pub const DEFAULT_FS_EXCLUDES: &[&str] = &[
+pub(crate) const DEFAULT_FS_EXCLUDES: &[&str] = &[
     //// Runtime and ephemeral
     // device files, dynamically created
     "/dev",

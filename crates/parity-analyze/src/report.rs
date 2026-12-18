@@ -9,10 +9,10 @@ use crate::files::{Content, FileReport, Presence, show};
 use crate::packages::{Package, PackageDiff};
 
 // Version of both JSON outputs, see docs/decisions.md, Versions and releases.
-pub const JSON_VERSION: u32 = 1;
+pub(crate) const JSON_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize)]
-pub struct Report {
+pub(crate) struct Report {
     pub version: u32,
     pub targets: [String; 2],
     // `identical`, `different` or `error` (see the exit codes).
@@ -27,18 +27,18 @@ pub struct Report {
 
 // The files of `--check filesystem`.
 #[derive(Debug, Serialize)]
-pub struct FilesystemReport {
+pub(crate) struct FilesystemReport {
     pub filesystem_root: String,
     #[serde(flatten)]
     pub files: FileReport,
 }
 
-pub const EXIT_IDENTICAL: i32 = 0;
-pub const EXIT_DIFFERENT: i32 = 1;
-pub const EXIT_ERROR: i32 = 2;
+pub(crate) const EXIT_IDENTICAL: i32 = 0;
+pub(crate) const EXIT_DIFFERENT: i32 = 1;
+pub(crate) const EXIT_ERROR: i32 = 2;
 
 impl Report {
-    pub fn new(
+    pub(crate) fn new(
         targets: [String; 2],
         packages: Option<PackageDiff>,
         filesystem: Option<FilesystemReport>,
@@ -62,7 +62,7 @@ impl Report {
 
     // 0 identical, 1 different, 2 if the comparison was incomplete. Files
     // skipped on purpose do not count.
-    pub fn exit_code(&self) -> i32 {
+    pub(crate) fn exit_code(&self) -> i32 {
         let files = self.filesystem.as_ref().map(|f| &f.files);
         if files.is_some_and(|f| !f.errors.is_empty()) {
             return EXIT_ERROR;
@@ -75,11 +75,11 @@ impl Report {
         }
     }
 
-    pub fn json(&self) -> String {
+    pub(crate) fn json(&self) -> String {
         serde_json::to_string_pretty(self).expect("report serialises") + "\n"
     }
 
-    pub fn text(&self, colors: Colors) -> String {
+    pub(crate) fn text(&self, colors: Colors) -> String {
         let [a, b] = &self.targets;
         let mut o = String::new();
         let heading = format!("Comparing {a} (a) with {b} (b)");
@@ -328,7 +328,7 @@ fn text_files(out: &mut String, colors: Colors, below: &str, f: &FileReport, a: 
 }
 
 // Package list of one target as JSON, named as in reports.
-pub fn packages_json(target: &str, list: &[Package]) -> String {
+pub(crate) fn packages_json(target: &str, list: &[Package]) -> String {
     #[derive(Serialize)]
     struct PackageList<'a> {
         version: u32,
@@ -345,7 +345,7 @@ pub fn packages_json(target: &str, list: &[Package]) -> String {
 
 // Package list of one target, with the status abbreviated as `dpkg -l`
 // shows it.
-pub fn packages_text(list: &[Package], colors: Colors) -> String {
+pub(crate) fn packages_text(list: &[Package], colors: Colors) -> String {
     let mut rows = vec![header(&["STATUS", "PACKAGE", "ARCH", "VERSION"])];
     rows.extend(list.iter().map(|p| {
         [
