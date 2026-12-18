@@ -2,10 +2,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::process::exit;
+use std::process::ExitCode;
 
 // Not unit tested: the exit code of a real process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-fn main() {
-    exit(parity_analyze::main(std::env::args_os().skip(1).collect()));
+fn main() -> ExitCode {
+    ExitCode::from(parity_analyze::main(std::env::args_os().skip(1)))
 }

@@ -230,13 +230,13 @@ fn write_out(out: &mut impl Write, what: &str, text: &[u8]) -> Result<()> {
 
 // Not unit tested: the exit code of a real process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-pub fn main(args: Vec<OsString>) -> i32 {
+pub fn main(args: impl Iterator<Item = OsString>) -> u8 {
     let cli = match Cli::try_parse_from(std::iter::once(OsString::from("parity")).chain(args)) {
         Ok(c) => c,
         Err(e) => {
             let _ = e.print();
             return if e.use_stderr() {
-                Outcome::Error as i32
+                Outcome::Error as u8
             } else {
                 0
             };
@@ -251,14 +251,14 @@ pub fn main(args: Vec<OsString>) -> i32 {
                 "{}",
                 error_line(&e, color::of(color, &std::io::stderr()))
             );
-            Outcome::Error as i32
+            Outcome::Error as u8
         }
     }
 }
 
 // Not unit tested: runs the commands over real ssh, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-fn run(cli: Cli) -> Result<i32> {
+fn run(cli: Cli) -> Result<u8> {
     match cli.cmd {
         Cmd::Ping { conn, target } => {
             let mut c = Connection::open(&target, &conn)?;
@@ -336,7 +336,7 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
     }))
 }
 
-fn compare_targets(a: &CompareArgs) -> Result<i32> {
+fn compare_targets(a: &CompareArgs) -> Result<u8> {
     let file_opts = file_options(a)?;
     let opts = &a.conn;
     for t in [&a.target_a, &a.target_b] {
@@ -382,7 +382,7 @@ fn compare_targets(a: &CompareArgs) -> Result<i32> {
         Format::Json => report.json(),
     };
     write_out(&mut std::io::stdout().lock(), "the report", text.as_bytes())?;
-    Ok(report.result as i32)
+    Ok(report.result as u8)
 }
 
 #[cfg(test)]

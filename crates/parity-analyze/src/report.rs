@@ -382,8 +382,8 @@ mod tests {
     }
 
     // The exit code and the name in the JSON report.
-    fn outcome(r: &Report) -> (i32, serde_json::Value) {
-        (r.result as i32, serde_json::to_value(r.result).unwrap())
+    fn outcome(r: &Report) -> (u8, serde_json::Value) {
+        (r.result as u8, serde_json::to_value(r.result).unwrap())
     }
 
     #[test]
