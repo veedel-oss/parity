@@ -9,7 +9,7 @@ use parity_proto::pattern::RuleSet;
 use crate::{fs, path, sys};
 
 // Built in, always applied. Extra patterns from the CLI only add to it.
-pub const BUILTIN: &[&str] = &[
+const BUILTIN: &[&str] = &[
     "/etc/shadow",
     "/etc/shadow-",
     "/etc/gshadow",
@@ -34,15 +34,15 @@ pub const BUILTIN: &[&str] = &[
     "/var/lib/systemd/random-seed",
 ];
 
-pub const MAX_EXTRA: usize = 256;
+const MAX_EXTRA: usize = 256;
 
 // The built-in patterns, as [`Sensitive::from_patterns`] takes them.
-pub fn builtin() -> Vec<Vec<u8>> {
+pub(crate) fn builtin() -> Vec<Vec<u8>> {
     BUILTIN.iter().map(|p| p.as_bytes().to_vec()).collect()
 }
 
 #[derive(Debug)]
-pub struct Sensitive {
+pub(crate) struct Sensitive {
     builtin: RuleSet,
     // A `!` here lifts only these rules.
     user: RuleSet,
@@ -83,7 +83,7 @@ impl Sensitive {
         Ok(())
     }
 
-    pub fn matches(&self, p: &[u8], is_dir: bool) -> bool {
+    pub(crate) fn matches(&self, p: &[u8], is_dir: bool) -> bool {
         self.builtin.covers(p, is_dir) || self.user.covers(p, is_dir)
     }
 
@@ -95,7 +95,7 @@ impl Sensitive {
     }
 
     // Whether a file is a hard link of a sensitive file.
-    pub fn is_link_of_sensitive(&self, st: &libc::stat) -> bool {
+    pub(crate) fn is_link_of_sensitive(&self, st: &libc::stat) -> bool {
         st.st_nlink > 1 && self.linked.contains(&(st.st_dev, st.st_ino))
     }
 

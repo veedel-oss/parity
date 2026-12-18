@@ -123,7 +123,7 @@ impl Walker<'_, '_> {
         };
         self.start_fs = Some(KnownFs::of(st.st_dev));
         let covered = self.sensitive.matches(start, true);
-        let e = self.entry(None, start.to_vec(), &st, covered);
+        let e = self.entry(start.to_vec(), &st, covered);
         self.push(e)?;
         self.descend(fd, start, covered)
     }
@@ -154,7 +154,14 @@ impl Walker<'_, '_> {
             return Ok(());
         }
         let covered = self.sensitive.matches_below(parent_covered, &p, is_dir);
-        let e = self.entry(Some((dir, name)), p, &st, covered);
+        let mut e = self.entry(p, &st, covered);
+        match e.kind {
+            FileKind::Symlink if self.reveals(e.sensitive) => {
+                e.link_target = sys::readlinkat(dir, name).ok();
+            }
+            FileKind::Regular if self.req.hash => e.hash = self.hash(dir, name, &st, e.sensitive),
+            _ => {}
+        }
         if !is_dir {
             return self.push(e);
         }
@@ -188,43 +195,16 @@ impl Walker<'_, '_> {
         Ok(())
     }
 
-    // `at` is the parent directory and name, `None` for the start. `covered`: whether a sensitive pattern covers `p`.
-    fn entry(
-        &mut self,
-        at: Option<(RawFd, &CStr)>,
-        p: Vec<u8>,
-        st: &libc::stat,
-        covered: bool,
-    ) -> Entry {
+    // Whether an entry shows more than its kind, owner and mode.
+    fn reveals(&self, sensitive: bool) -> bool {
+        !sensitive || self.req.sensitive.metadata
+    }
+
+    // Without link target and hash, which need the parent directory (`visit`). `covered`: whether a sensitive pattern covers `p`.
+    fn entry(&self, p: Vec<u8>, st: &libc::stat, covered: bool) -> Entry {
         let kind = sys::file_kind(st.st_mode);
         let sensitive = covered || self.sensitive.is_link_of_sensitive(st);
-        let reveal = !sensitive || self.req.sensitive.metadata;
-        let link_target = match (kind, at, reveal) {
-            (FileKind::Symlink, Some((dir, name)), true) => sys::readlinkat(dir, name).ok(),
-            _ => None,
-        };
-        let hash = match (kind, at) {
-            (FileKind::Regular, Some((dir, name))) if self.req.hash => {
-                // Never for sensitive paths, not even with the metadata
-                // opt-in: XXH3 is not built to be hard to reverse, so the
-                // hash of a short secret could give the secret away.
-                if sensitive {
-                    HashState::Withheld
-                } else if st.st_size.cast_unsigned() > self.req.max_hash_size {
-                    HashState::TooLarge
-                } else {
-                    hash_file(
-                        dir,
-                        name,
-                        self.req.max_hash_size,
-                        self.closed,
-                        &mut self.hash_buf,
-                        self.start_fs.as_mut(),
-                    )
-                }
-            }
-            _ => HashState::None,
-        };
+        let reveal = self.reveals(sensitive);
         Entry {
             kind,
             mode: st.st_mode & 0o7777,
@@ -232,12 +212,44 @@ impl Walker<'_, '_> {
             gid: st.st_gid,
             size: reveal.then_some(st.st_size.cast_unsigned()),
             mtime: reveal.then_some((st.st_mtime, u32::try_from(st.st_mtime_nsec).unwrap_or(0))),
-            link_target,
+            link_target: None,
             rdev: (reveal && matches!(kind, FileKind::CharDevice | FileKind::BlockDevice))
                 .then_some(st.st_rdev),
-            hash,
+            hash: HashState::None,
             sensitive,
             path: p,
+        }
+    }
+
+    // The hash of the regular file `name` in `dir`.
+    fn hash(&mut self, dir: RawFd, name: &CStr, st: &libc::stat, sensitive: bool) -> HashState {
+        // Never for sensitive paths, not even with the metadata opt-in: XXH3 is not built to be hard to reverse, so the hash of a
+        // short secret could give the secret away.
+        if sensitive {
+            return HashState::Withheld;
+        }
+        let (max, closed) = (self.req.max_hash_size, self.closed);
+        if st.st_size.cast_unsigned() > max {
+            return HashState::TooLarge;
+        }
+        let (mut file, _) = match fs::open_regular_at(dir, name, max, self.start_fs.as_mut()) {
+            Ok(x) => x,
+            Err(e) => return hash_error(e),
+        };
+        let mut h = Xxh3::new();
+        let mut chunks = 0u32;
+        match fs::read_chunks(&mut file, max, &mut self.hash_buf, |b| {
+            h.update(b);
+            // Large files take a while: stop early if the session has ended (the walk then ends at the next entry).
+            chunks = chunks.wrapping_add(1);
+            if chunks.is_multiple_of(256) && closed() {
+                return Err(io::Error::other("session closed"));
+            }
+            Ok(())
+        }) {
+            Ok(Ok(())) => HashState::Xxh3(h.digest128().to_be_bytes()),
+            Ok(Err(e)) => hash_error(e),
+            Err(e) => HashState::Error(e.to_string()),
         }
     }
 }
@@ -265,36 +277,6 @@ fn hash_error(e: OpenError) -> HashState {
         OpenError::NotRegular => HashState::Error("not a regular file".into()),
         OpenError::PseudoFs => HashState::PseudoFs,
         OpenError::Io(e) => HashState::Error(e.to_string()),
-    }
-}
-
-fn hash_file(
-    dir: RawFd,
-    name: &CStr,
-    max: u64,
-    closed: fn() -> bool,
-    buf: &mut [u8],
-    known: Option<&mut KnownFs>,
-) -> HashState {
-    let (mut file, _) = match fs::open_regular_at(dir, name, max, known) {
-        Ok(x) => x,
-        Err(e) => return hash_error(e),
-    };
-    let mut h = Xxh3::new();
-    let mut chunks = 0u32;
-    match fs::read_chunks(&mut file, max, buf, |b| {
-        h.update(b);
-        // Large files take a while: stop early if the session has ended (the
-        // walk then ends at the next entry).
-        chunks = chunks.wrapping_add(1);
-        if chunks.is_multiple_of(256) && closed() {
-            return Err(io::Error::other("session closed"));
-        }
-        Ok(())
-    }) {
-        Ok(Ok(())) => HashState::Xxh3(h.digest128().to_be_bytes()),
-        Ok(Err(e)) => hash_error(e),
-        Err(e) => HashState::Error(e.to_string()),
     }
 }
 

@@ -101,22 +101,11 @@ fn scanning(t: &TempDir) -> Config {
 
 // Runs a session and returns its result, the collect hello and the responses.
 fn session(reqs: &[Request]) -> (Result<End, String>, Hello, Vec<Response>) {
-    session_in(&config(), Some(hello()), reqs)
+    session_in(&config(), reqs)
 }
 
-fn session_with(
-    hello: Option<Hello>,
-    reqs: &[Request],
-) -> (Result<End, String>, Hello, Vec<Response>) {
-    session_in(&config(), hello, reqs)
-}
-
-fn session_in(
-    config: &Config,
-    hello: Option<Hello>,
-    reqs: &[Request],
-) -> (Result<End, String>, Hello, Vec<Response>) {
-    run(config, &mut Cursor::new(frames(hello, reqs)))
+fn session_in(config: &Config, reqs: &[Request]) -> (Result<End, String>, Hello, Vec<Response>) {
+    run(config, &mut Cursor::new(frames(Some(hello()), reqs)))
 }
 
 // As `session_in`, for an input that is not a list of requests.
@@ -149,7 +138,7 @@ fn end_of_input_ends_session() {
     let (r, _, resp) = session(&[Request::Ping { nonce: 1 }]);
     assert_eq!(r, Ok(End::Eof));
     assert_eq!(resp, vec![Response::Pong { nonce: 1 }]);
-    let (r, _, resp) = session_with(None, &[]);
+    let (r, _, resp) = run(&config(), &mut Cursor::new(frames(None, &[])));
     assert_eq!(r, Ok(End::Eof));
     assert_eq!(resp, Vec::<Response>::new());
 }
@@ -165,7 +154,8 @@ fn version_mismatch() {
         (PROTOCOL.major - 1, PROTOCOL.minor),
         (PROTOCOL.major, PROTOCOL.minor + 1),
     ] {
-        let (r, _, resp) = session_with(Some(h(major, minor)), &[Request::Ping { nonce: 1 }]);
+        let input = frames(Some(h(major, minor)), &[Request::Ping { nonce: 1 }]);
+        let (r, _, resp) = run(&config(), &mut Cursor::new(input));
         assert_eq!(
             r.unwrap_err(),
             format!(
@@ -197,8 +187,7 @@ fn invalid_request_ends_session() {
 fn oversized_request_is_rejected() {
     let mut buf = frames(Some(hello()), &[]);
     buf.extend_from_slice(&(u32::try_from(MAX_REQUEST_FRAME).unwrap() + 1).to_be_bytes());
-    let mut output = Vec::new();
-    assert!(session::run(&mut Cursor::new(buf), &mut output, &config()).is_err());
+    assert!(run(&config(), &mut Cursor::new(buf)).0.is_err());
 }
 
 struct Broken;
@@ -224,7 +213,7 @@ fn walk(req: WalkRequest) -> (Vec<Entry>, WalkErrors, usize) {
 }
 
 fn walk_in(config: &Config, req: WalkRequest) -> (Vec<Entry>, WalkErrors, usize) {
-    let (r, _, resp) = session_in(config, Some(hello()), &[Request::Walk(req), Request::End]);
+    let (r, _, resp) = session_in(config, &[Request::Walk(req), Request::End]);
     assert_eq!(r, Ok(End::Request));
     let mut entries = Vec::new();
     let mut errors = Vec::new();
@@ -272,6 +261,7 @@ fn fixture(name: &str) -> TempDir {
 fn walk_reports_metadata_hashes_and_links() {
     use std::os::unix::fs::MetadataExt;
     let t = fixture("walk");
+    symlink("key", t.path("secret/to-key")).unwrap();
     let (entries, errors, _) = walk(WalkRequest {
         path: t.bytes(""),
         excludes: vec![t.pattern("skip")],
@@ -324,10 +314,14 @@ fn walk_reports_metadata_hashes_and_links() {
         "excluded"
     );
 
-    for p in ["secret", "secret/key"] {
+    for p in ["secret", "secret/key", "secret/to-key"] {
         let s = find(&entries, &t.bytes(p));
         assert!(s.sensitive);
-        assert_eq!((s.size, s.mtime, &s.link_target), (None, None, &None));
+        assert_eq!(
+            (s.size, s.mtime, &s.link_target),
+            (None, None, &None),
+            "{p}"
+        );
     }
     assert_eq!(
         find(&entries, &t.bytes("secret/key")).hash,
@@ -507,7 +501,7 @@ fn walk_stops_when_the_session_has_ended() {
         batch_size: 10,
         ..Default::default()
     };
-    let (r, _, resp) = session_in(&closed, Some(hello()), &[Request::Walk(req), Request::End]);
+    let (r, _, resp) = session_in(&closed, &[Request::Walk(req), Request::End]);
     assert!(r.is_err());
     assert_eq!(resp.len(), 6);
     for r in &resp {
@@ -693,7 +687,7 @@ fn read_request(path: Vec<u8>, max_size: u64, extra: Vec<Vec<u8>>, metadata: boo
 // A read whose scan for hard links ends because the session has ended.
 fn assert_scan_closed(config: &Config, path: Vec<u8>, extra: Vec<Vec<u8>>) {
     let reqs = [read_request(path, 100, extra, false), Request::End];
-    let (r, _, resp) = session_in(config, Some(hello()), &reqs);
+    let (r, _, resp) = session_in(config, &reqs);
     assert_eq!(r, Ok(End::Request));
     assert_eq!(
         resp,
@@ -715,7 +709,7 @@ fn read_in(
     metadata: bool,
 ) -> Result<Vec<u8>, ErrorKind> {
     let reqs = [read_request(p, max, extra, metadata)];
-    let (_, _, resp) = session_in(config, Some(hello()), &reqs);
+    let (_, _, resp) = session_in(config, &reqs);
     let mut data = Vec::new();
     for r in resp {
         match r {
@@ -828,7 +822,7 @@ fn dpkg_status() {
         dpkg_status: t.bytes("status"),
         ..config()
     };
-    let (_, _, resp) = session_in(&present, Some(hello()), &[Request::DpkgStatus]);
+    let (_, _, resp) = session_in(&present, &[Request::DpkgStatus]);
     let mut data = Vec::new();
     for r in &resp[..resp.len() - 1] {
         let Response::Chunk(b) = r else {
@@ -844,7 +838,7 @@ fn dpkg_status() {
         dpkg_status: t.bytes("missing"),
         ..config()
     };
-    let (_, _, resp) = session_in(&missing, Some(hello()), &[Request::DpkgStatus]);
+    let (_, _, resp) = session_in(&missing, &[Request::DpkgStatus]);
     assert!(matches!(
         resp[..],
         [Response::Error {
@@ -886,6 +880,20 @@ fn access_times_never_change() {
     assert_eq!(atimes(), before);
 }
 
+// A walk that hashes, with extra sensitive patterns and without the metadata opt-in.
+fn hashed_walk(path: Vec<u8>, extra: Vec<Vec<u8>>) -> WalkRequest {
+    WalkRequest {
+        path,
+        hash: true,
+        max_hash_size: 100,
+        sensitive: SensitivePolicy {
+            extra,
+            metadata: false,
+        },
+        ..Default::default()
+    }
+}
+
 #[test]
 fn hard_links_to_sensitive_files_are_sensitive() {
     let t = fixture("hardlink");
@@ -896,19 +904,7 @@ fn hard_links_to_sensitive_files_are_sensitive() {
         read_in(&c, t.bytes("innocent"), 100, extra.clone(), true),
         Err(ErrorKind::Sensitive)
     );
-    let (entries, _, _) = walk_in(
-        &c,
-        WalkRequest {
-            path: t.bytes(""),
-            hash: true,
-            max_hash_size: 100,
-            sensitive: SensitivePolicy {
-                extra,
-                metadata: false,
-            },
-            ..Default::default()
-        },
-    );
+    let (entries, _, _) = walk_in(&c, hashed_walk(t.bytes(""), extra));
     let e = find(&entries, &t.bytes("innocent"));
     assert!(e.sensitive);
     assert_eq!(e.hash, HashState::Withheld);
@@ -934,19 +930,7 @@ fn hard_links_to_sensitive_files_are_sensitive() {
             Err(ErrorKind::Sensitive),
             "{pattern}"
         );
-        let (entries, _, _) = walk_in(
-            &c,
-            WalkRequest {
-                path: t.bytes("sub"),
-                hash: true,
-                max_hash_size: 100,
-                sensitive: SensitivePolicy {
-                    extra,
-                    metadata: false,
-                },
-                ..Default::default()
-            },
-        );
+        let (entries, _, _) = walk_in(&c, hashed_walk(t.bytes("sub"), extra));
         let e = find(&entries, &t.bytes("sub/copy"));
         assert!(e.sensitive, "{pattern}");
         assert_eq!((&e.hash, e.size), (&HashState::Withheld, None), "{pattern}");
@@ -982,16 +966,7 @@ fn a_hard_link_made_after_the_scan_is_sensitive() {
     let t = fixture("link-after-scan");
     let extra = vec![t.pattern("secret")];
     let read = |p: &str| read_request(t.bytes(p), 100, extra.clone(), false);
-    let walk = WalkRequest {
-        path: t.bytes(""),
-        hash: true,
-        max_hash_size: 100,
-        sensitive: SensitivePolicy {
-            extra: extra.clone(),
-            metadata: false,
-        },
-        ..Default::default()
-    };
+    let walk = hashed_walk(t.bytes(""), extra.clone());
     let mut input = Then {
         first: Cursor::new(frames(Some(hello()), &[read("secret/key")])),
         between: Some(|| std::fs::hard_link(t.path("secret/key"), t.path("innocent")).unwrap()),
@@ -1139,7 +1114,7 @@ fn an_invalid_request_starts_no_scan() {
         // The sensitive patterns are checked first.
         read_request(b"relative".to_vec(), 100, vec![b"relative".to_vec()], false),
     ];
-    let (_, _, resp) = session_in(&closed, Some(hello()), &reqs);
+    let (_, _, resp) = session_in(&closed, &reqs);
     let messages: Vec<&str> = resp
         .iter()
         .map(|r| match r {
@@ -1241,11 +1216,7 @@ fn walk_hash_checks_the_session_every_256_chunks() {
         max_hash_size: u64::MAX,
         ..Default::default()
     };
-    let (r, _, _) = session_in(
-        &counting,
-        Some(hello()),
-        &[Request::Walk(req), Request::End],
-    );
+    let (r, _, _) = session_in(&counting, &[Request::Walk(req), Request::End]);
     assert!(r.is_ok());
     assert_eq!(CHECKS.load(Ordering::SeqCst), 4);
 }

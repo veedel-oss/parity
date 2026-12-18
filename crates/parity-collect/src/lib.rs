@@ -17,14 +17,14 @@ mod attach;
 mod fs;
 mod hold;
 mod path;
-pub mod sensitive;
+mod sensitive;
 pub mod session;
 mod sys;
 mod walk;
 
 // Takes the effective UID, so tests can check both outcomes. Messages name
 // no UID: output gets passed on, and CodeQL counts UIDs as account data.
-pub fn require_root(euid: u32) -> Result<(), String> {
+fn require_root(euid: u32) -> Result<(), String> {
     if euid == 0 {
         Ok(())
     } else {
@@ -63,16 +63,7 @@ fn version_line() -> String {
 pub fn main(args: &[OsString]) -> u8 {
     let attach = match command(args) {
         Command::Hold(rest) => return hold::main(rest),
-        Command::Version => {
-            let mut out = std::io::stdout().lock();
-            return match out
-                .write_all(version_line().as_bytes())
-                .and_then(|()| out.flush())
-            {
-                Ok(()) => 0,
-                Err(_) => 1,
-            };
-        }
+        Command::Version => return u8::from(write_stdout(&version_line()).is_err()),
         Command::Unknown => {
             let _ = writeln!(
                 std::io::stderr(),
@@ -92,6 +83,14 @@ pub fn main(args: &[OsString]) -> u8 {
             code
         }
     }
+}
+
+// Not unit tested: writes to the real stdout, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+fn write_stdout(line: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(line.as_bytes())?;
+    out.flush()
 }
 
 // What runs before collect mode or attach, with the exit code of a refusal: 3 for the binary, as in the holder.

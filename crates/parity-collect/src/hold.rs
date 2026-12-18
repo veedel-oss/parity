@@ -42,16 +42,9 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
         return 3;
     }
     let exe = std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str());
-    let line = hold_line(std::process::id(), exe);
-    let mut out = std::io::stdout().lock();
-    if out
-        .write_all(line.as_bytes())
-        .and_then(|()| out.flush())
-        .is_err()
-    {
+    if crate::write_stdout(&hold_line(std::process::id(), exe)).is_err() {
         return 1;
     }
-    drop(out);
     wait_for_hangup();
     0
 }
@@ -176,16 +169,8 @@ fn wait_for_hangup() {
             revents: 0,
         },
     ];
-    loop {
-        // SAFETY: fds is a valid array of pollfd.
-        let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
-        if r > 0 {
-            return;
-        }
-        if r < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return;
-        }
-    }
+    // SAFETY: fds is a valid array of pollfd.
+    let _ = sys::retry(|| unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) });
 }
 
 #[cfg(test)]

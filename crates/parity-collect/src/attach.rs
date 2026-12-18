@@ -73,23 +73,18 @@ fn invoking_uid() -> Result<u32, String> {
     Err("cannot tell which user escalated (no SUDO_UID and no terminal)".into())
 }
 
-struct Ids {
-    uid: u32,
-    gid: u32,
-}
-
 // As the holder's user, real and effective IDs: root may lack
 // `CAP_SYS_PTRACE`, and before Linux 4.5 `/proc/<pid>/fd` checks the real
 // IDs.
 // Not unit tested: needs root and the holder process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-fn open_as(ids: &Ids, pid: u32) -> Result<[OwnedFd; 3], String> {
+fn open_as(uid: u32, gid: u32, pid: u32) -> Result<[OwnedFd; 3], String> {
     // SAFETY: a plain system call.
-    if unsafe { libc::setresgid(ids.gid, ids.gid, 0) } != 0 {
+    if unsafe { libc::setresgid(gid, gid, 0) } != 0 {
         return Err(format!("setresgid: {}", io::Error::last_os_error()));
     }
     // SAFETY: a plain system call.
-    if unsafe { libc::setresuid(ids.uid, ids.uid, 0) } != 0 {
+    if unsafe { libc::setresuid(uid, uid, 0) } != 0 {
         let e = io::Error::last_os_error();
         // SAFETY: a plain system call; we are root, so switching back
         // succeeds.
@@ -145,7 +140,7 @@ pub(crate) fn attach(args: &[OsString]) -> Result<(), String> {
     let nonce = nonce.filter(|n| valid_nonce(n)).ok_or("invalid nonce")?;
 
     let expected = invoking_uid()?;
-    let check = || -> Result<Ids, String> {
+    let check = || -> Result<(u32, u32), String> {
         let (uid, gid) = holder_ids(pid)?;
         if uid != expected {
             return Err(format!(
@@ -153,10 +148,10 @@ pub(crate) fn attach(args: &[OsString]) -> Result<(), String> {
             ));
         }
         check_cmdline(pid, nonce)?;
-        Ok(Ids { uid, gid })
+        Ok((uid, gid))
     };
-    let ids = check()?;
-    let fds = open_as(&ids, pid)?;
+    let (uid, gid) = check()?;
+    let fds = open_as(uid, gid, pid)?;
     for fd in &fds {
         let st = sys::fstat(fd.as_raw_fd()).map_err(|e| e.to_string())?;
         if sys::file_kind(st.st_mode) != parity_proto::FileKind::Fifo {

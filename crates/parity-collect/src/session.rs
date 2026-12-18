@@ -11,7 +11,7 @@ use crate::fs::{self, OpenError};
 use crate::sensitive::{self, Sensitive};
 use crate::{path, sys, walk};
 
-pub const DPKG_STATUS: &[u8] = b"/var/lib/dpkg/status";
+const DPKG_STATUS: &[u8] = b"/var/lib/dpkg/status";
 
 // What collect mode reads that no request names. Fixed on a target
 // ([`Config::target`]); tests pass their own.

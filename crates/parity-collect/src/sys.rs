@@ -44,7 +44,7 @@ pub(crate) fn cstring(name: &[u8]) -> io::Result<CString> {
 
 // Calls `f` until it does not fail with EINTR. A negative result is a
 // failure, as for every call here.
-fn retry<T: PartialOrd + Default>(mut f: impl FnMut() -> T) -> io::Result<T> {
+pub(crate) fn retry<T: PartialOrd + Default>(mut f: impl FnMut() -> T) -> io::Result<T> {
     loop {
         let r = f();
         if r >= T::default() {
@@ -58,10 +58,7 @@ fn retry<T: PartialOrd + Default>(mut f: impl FnMut() -> T) -> io::Result<T> {
 }
 
 pub(crate) fn open(path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
-    // SAFETY: path is a valid C string; the returned fd is owned by us.
-    let fd = retry(|| unsafe { libc::open(path.as_ptr(), flags) })?;
-    // SAFETY: fd is a freshly opened descriptor.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    openat(libc::AT_FDCWD, path, flags)
 }
 
 pub(crate) fn openat(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
@@ -183,7 +180,8 @@ impl Dir {
             }
         };
         result?;
-        names.sort();
+        // Names are unique, so the order is that of a stable sort.
+        names.sort_unstable();
         Ok(names)
     }
 }
