@@ -51,8 +51,8 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
     let werr = |e: io::Error| format!("cannot write to stdout: {e}");
     write_frame(output, &Hello::new(env!("CARGO_PKG_VERSION")).encode())
         .map_err(|e| format!("cannot write to stdout: {e}"))?;
-    let mut send = |r: Response| -> io::Result<()> {
-        write_frame(output, &r.encode()).map_err(|e| match e {
+    let mut write = |payload: &[u8]| -> io::Result<()> {
+        write_frame(output, payload).map_err(|e| match e {
             parity_proto::Error::Io(e) => e,
             e => io::Error::other(e.to_string()),
         })
@@ -82,28 +82,33 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             Ok(r) => r,
             Err(e) => {
                 let message = format!("invalid request: {e}");
-                send(Response::Error {
-                    kind: ErrorKind::InvalidRequest,
-                    message: message.clone(),
-                })
+                send(
+                    &mut write,
+                    &Response::Error {
+                        kind: ErrorKind::InvalidRequest,
+                        message: message.clone(),
+                    },
+                )
                 .map_err(werr)?;
                 return Err(message);
             }
         };
         match req {
-            Request::Ping { nonce } => send(Response::Pong { nonce }),
+            Request::Ping { nonce } => send(&mut write, &Response::Pong { nonce }),
             Request::End => {
-                send(Response::Bye).map_err(werr)?;
+                send(&mut write, &Response::Bye).map_err(werr)?;
                 return Ok(End::Request);
             }
-            Request::DpkgStatus => send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut send),
+            Request::DpkgStatus => {
+                send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut write)
+            }
             Request::Walk(w) => match cache.get(config, &w.sensitive.extra) {
-                Ok(s) => walk::walk(&w, s, config.output_closed, &mut send),
-                Err(e) => send(error(ErrorKind::InvalidRequest, e)),
+                Ok(s) => walk::walk(&w, s, config.output_closed, &mut |r| send(&mut write, &r)),
+                Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
             },
             Request::ReadFile(r) => match cache.get(config, &r.sensitive.extra) {
-                Ok(s) => read_file(&r, s, &mut send),
-                Err(e) => send(error(ErrorKind::InvalidRequest, e)),
+                Ok(s) => read_file(&r, s, &mut write),
+                Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
             },
         }
         .map_err(werr)?;
@@ -132,6 +137,13 @@ impl SensitiveCache {
     }
 }
 
+// Writes one payload as a frame.
+type Payloads<'a> = dyn FnMut(&[u8]) -> io::Result<()> + 'a;
+
+fn send(write: &mut Payloads<'_>, r: &Response) -> io::Result<()> {
+    write(&r.encode())
+}
+
 fn error(kind: ErrorKind, message: impl Into<String>) -> Response {
     Response::Error {
         kind,
@@ -144,35 +156,35 @@ const SENSITIVE: &str = "the content of sensitive paths is never sent";
 fn read_file(
     r: &ReadFileRequest,
     sensitive: &Sensitive,
-    send: &mut dyn FnMut(Response) -> io::Result<()>,
+    write: &mut Payloads<'_>,
 ) -> io::Result<()> {
     if let Err(e) = path::validate(&r.path) {
-        return send(error(ErrorKind::InvalidRequest, e));
+        return send(write, &error(ErrorKind::InvalidRequest, e));
     }
     if sensitive.matches(&r.path, false) {
-        return send(error(ErrorKind::Sensitive, SENSITIVE));
+        return send(write, &error(ErrorKind::Sensitive, SENSITIVE));
     }
-    send_file(&r.path, r.limit(), Some(sensitive), send)
+    send_file(&r.path, r.limit(), Some(sensitive), write)
 }
 
 fn send_file(
     p: &[u8],
     max: u64,
     sensitive: Option<&Sensitive>,
-    send: &mut dyn FnMut(Response) -> io::Result<()>,
+    write: &mut Payloads<'_>,
 ) -> io::Result<()> {
     let (mut file, st) = match fs::open_regular(p, max) {
         Ok(x) => x,
-        Err(e) => return send(open_error(e)),
+        Err(e) => return send(write, &open_error(e)),
     };
     if sensitive.is_some_and(|s| s.is_link_of_sensitive(&st)) {
-        return send(error(ErrorKind::Sensitive, SENSITIVE));
+        return send(write, &error(ErrorKind::Sensitive, SENSITIVE));
     }
     match fs::read_chunks(&mut file, max, parity_proto::CHUNK_SIZE, |b| {
-        send(Response::Chunk(b.to_vec()))
+        write(&Response::encode_chunk(b))
     })? {
-        Ok(()) => send(Response::ChunkEnd),
-        Err(e) => send(open_error(e)),
+        Ok(()) => send(write, &Response::ChunkEnd),
+        Err(e) => send(write, &open_error(e)),
     }
 }
 

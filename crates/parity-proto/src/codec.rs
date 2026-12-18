@@ -11,6 +11,11 @@ impl Encoder {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(n),
+        }
+    }
     pub fn finish(self) -> Vec<u8> {
         self.buf
     }
@@ -174,6 +179,11 @@ mod tests {
         assert_eq!(d.opt(Decoder::u32).unwrap(), None);
         assert_eq!(d.list(Decoder::u64).unwrap(), vec![1, 2]);
         d.finish().unwrap();
+    }
+
+    #[test]
+    fn with_capacity_reserves() {
+        assert!(Encoder::with_capacity(100).finish().capacity() >= 100);
     }
 
     #[test]

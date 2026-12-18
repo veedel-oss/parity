@@ -253,6 +253,14 @@ fn decode_policy(d: &mut Decoder<'_>) -> Result<SensitivePolicy, Error> {
 }
 
 impl Response {
+    // `Chunk(data.to_vec()).encode()` without the copy into a `Response`, in one allocation.
+    pub fn encode_chunk(data: &[u8]) -> Vec<u8> {
+        let mut e = Encoder::with_capacity(5 + data.len());
+        e.u8(3);
+        e.bytes(data);
+        e.finish()
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Encoder::new();
         match self {
@@ -261,10 +269,7 @@ impl Response {
                 e.u64(*nonce);
             }
             Response::Bye => e.u8(2),
-            Response::Chunk(b) => {
-                e.u8(3);
-                e.bytes(b);
-            }
+            Response::Chunk(b) => return Self::encode_chunk(b),
             Response::ChunkEnd => e.u8(4),
             Response::Entries(v) => {
                 e.u8(5);
@@ -523,6 +528,16 @@ mod tests {
         for r in all {
             assert_eq!(Response::decode(&r.encode()).unwrap(), r);
         }
+    }
+
+    #[test]
+    fn chunk_is_encoded_in_one_allocation() {
+        let payload = Response::encode_chunk(&[7; 10]);
+        assert_eq!(
+            Response::decode(&payload).unwrap(),
+            Response::Chunk(vec![7; 10])
+        );
+        assert_eq!(payload.capacity(), payload.len());
     }
 
     #[test]
