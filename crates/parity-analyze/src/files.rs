@@ -7,8 +7,8 @@ use std::sync::mpsc::{Receiver, sync_channel};
 
 use parity_proto::pattern::Rule;
 use parity_proto::{
-    Entry, ErrorKind, FileKind, FileState, HashFilesRequest, HashResult, ReadFileRequest,
-    SensitivePolicy, WalkRequest, hex,
+    Entry, ErrorKind, FileKind, FileState, HashFilesRequest, HashResult, MAX_REQUEST_FRAME,
+    ReadFileRequest, Request, SensitivePolicy, WalkRequest, hex,
 };
 use serde::Serialize;
 
@@ -663,19 +663,20 @@ fn read_pairs<C: Client + Send, I, T: Send, R>(
     })
 }
 
-// Bytes of paths in one request for hashes, so that a request costs few round trips and fits in a frame (docs/protocol.md, Framing).
+// Bytes of encoded paths in one request for hashes, so that the paths cost few round trips.
 const HASH_BATCH: usize = 512 << 10;
 
 // Hashes that one target may be ahead of the other, so that a slow file on one does not stop the other.
 const HASHES_AHEAD: usize = 16_384;
 
-// The paths of `pairs` in requests of at most `max` bytes of paths, but at least one path.
+// The paths of `pairs` in requests of at most `max` bytes of encoded paths, but at least one path.
 fn batches(pairs: &[Pair], max: usize) -> impl Iterator<Item = &[Pair]> {
     let mut rest = pairs;
     std::iter::from_fn(move || {
         let mut bytes = 0;
         let fitting = rest.iter().take_while(|p| {
-            bytes += p.path.len();
+            // With its length in front (docs/protocol.md, Encoding).
+            bytes += 4 + p.path.len();
             bytes <= max
         });
         let n = fitting.count().max(1);
@@ -694,14 +695,18 @@ fn hash_pairs<C: Client + Send>(
     opts: &FileOptions,
     targets: &[String; 2],
 ) -> Result<()> {
+    let request = |paths| HashFilesRequest {
+        paths,
+        max_size: opts.max_hash_size,
+        sensitive: opts.sensitive.clone(),
+    };
+    // Every request holds the sensitive patterns too.
+    let empty = Request::HashFiles(request(vec![])).encode().len();
+    let max = HASH_BATCH.min(MAX_REQUEST_FRAME.saturating_sub(empty));
     let hash = |c: &mut C, sink: &mut dyn FnMut(HashResult) -> Result<()>| {
-        batches(pairs, HASH_BATCH).try_for_each(|batch| {
-            let req = HashFilesRequest {
-                paths: batch.iter().map(|p| p.path.clone()).collect(),
-                max_size: opts.max_hash_size,
-                sensitive: opts.sensitive.clone(),
-            };
-            c.hash_files(req, &mut *sink)
+        batches(pairs, max).try_for_each(|batch| {
+            let paths = batch.iter().map(|p| p.path.clone()).collect();
+            c.hash_files(request(paths), &mut *sink)
         })
     };
     read_pairs(conns, HASHES_AHEAD, hash, pairs.iter(), |pair, a, b| {
@@ -770,8 +775,8 @@ fn compare_contents(path: &[u8], a: FileResult, b: FileResult, targets: &[String
 mod tests {
     use super::*;
     use crate::client::fake::{FakeConnection, entry};
+    use parity_proto::Response;
     use parity_proto::pattern::PatternError;
-    use parity_proto::{Request, Response};
 
     fn opts() -> FileOptions {
         FileOptions {
@@ -1180,8 +1185,8 @@ mod tests {
             })
             .into();
         let sizes = |max| batches(&pairs, max).map(<[Pair]>::len).collect::<Vec<_>>();
-        assert_eq!(sizes(5), [1, 1, 1, 2]);
-        assert_eq!(sizes(6), [2, 1, 2]);
+        assert_eq!(sizes(12), [1, 1, 1, 2]);
+        assert_eq!(sizes(14), [2, 1, 2]);
         assert_eq!(sizes(100), [5]);
         assert_eq!(batches(&[], 100).count(), 0);
     }
@@ -1538,6 +1543,27 @@ mod tests {
         for c in [a, b] {
             // The walk, the hashes in one request, then the first files in one go.
             assert_eq!(c.sent_after[..4], [0, 2, 3, 3]);
+        }
+    }
+
+    // The sensitive patterns leave 1 KiB of a request for the paths.
+    #[test]
+    fn requests_for_hashes_fit_in_a_frame() {
+        let pattern = [b"/".as_slice(), &[b'a'; 4087]].concat();
+        let o = FileOptions {
+            sensitive: SensitivePolicy {
+                extra: vec![pattern; 256],
+                metadata: false,
+            },
+            content: false,
+            ..opts()
+        };
+        let [mut a, mut b] = ["a", "b"].map(|t| target_with_files(t, 300));
+        compare([&mut a, &mut b], &o).unwrap();
+        for c in [a, b] {
+            assert_eq!(asked(&c)[0].len(), 300);
+            let sizes: Vec<_> = c.sent.iter().map(|r| r.encode().len()).collect();
+            assert!(sizes.iter().all(|&n| n <= MAX_REQUEST_FRAME), "{sizes:?}");
         }
     }
 

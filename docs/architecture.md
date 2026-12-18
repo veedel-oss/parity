@@ -163,7 +163,7 @@ A directory present on one side only is reported once, with the number of entrie
 
 Only a regular file that has the same size on both targets is hashed: of any other file the walk already shows that it differs. So a file on one target only is never read, however large it is. The same size alone never counts as the same content.
 
-The CLI sends the paths in lists of up to 512 KiB, so a file does not cost a round trip, and both targets hash at the same time.
+The CLI sends the paths in lists of up to 512 KiB, or less if long sensitive patterns leave less room in a request, so a file does not cost a round trip, and both targets hash at the same time.
 
 The content hash is XXH3-128 (`xxhash-rust`), which is not a cryptographic hash. Parity compares the same path on two targets whose root it trusts anyway: whoever can change `/etc` or `/usr` can also change what collect mode reports. The chance that two different files at one path get the same 128-bit hash by accident is about 2⁻¹²⁸. XXH3 is much faster than SHA-256 and needs no further crates on the root side.
 
