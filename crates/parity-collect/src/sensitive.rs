@@ -107,9 +107,9 @@ impl Sensitive {
         })
     }
 
-    // Whether a file is a hard link of a sensitive file.
+    // Whether a file is a hard link of a sensitive file. With one link too: the sensitive name may be gone since the scan.
     pub(crate) fn is_link_of_sensitive(&self, st: &libc::stat) -> bool {
-        st.st_nlink > 1 && self.linked.contains(&(st.st_dev, st.st_ino))
+        self.linked.contains(&(st.st_dev, st.st_ino))
     }
 
     fn may_cover(&self, p: &[u8]) -> bool {
@@ -295,18 +295,6 @@ mod tests {
             "invalid sensitive pattern: '!' is not allowed in the built-in list"
         );
         assert!(Sensitive::from_patterns(&builtin[..1], &[]).is_ok());
-    }
-
-    #[test]
-    fn hard_links_need_a_second_name() {
-        let mut s = Sensitive::from_patterns(&[], &[]).unwrap();
-        s.linked.insert((1, 2));
-        // SAFETY: stat is plain data, all zeroes is a valid value.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        (st.st_dev, st.st_ino, st.st_nlink) = (1, 2, 2);
-        assert!(s.is_link_of_sensitive(&st));
-        st.st_nlink = 1;
-        assert!(!s.is_link_of_sensitive(&st));
     }
 
     #[test]

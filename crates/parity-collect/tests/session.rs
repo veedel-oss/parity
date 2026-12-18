@@ -1018,6 +1018,39 @@ fn a_hard_link_made_after_the_scan_is_sensitive() {
     assert_eq!(e.hash, HashState::Withheld);
 }
 
+// As when `passwd` replaces `/etc/shadow`, which a backup of `/etc` made of hard links still holds.
+#[test]
+fn a_hard_link_stays_sensitive_when_the_sensitive_name_is_gone() {
+    let t = fixture("last-link");
+    std::fs::hard_link(t.path("secret/key"), t.path("backup")).unwrap();
+    std::fs::write(t.path("new"), "new").unwrap();
+    let extra = vec![t.pattern("secret")];
+    let read = |p: &str| read_request(t.bytes(p), 100, extra.clone(), false);
+    let walk = hashed_walk(t.bytes(""), extra.clone());
+    let mut input = Then {
+        first: Cursor::new(frames(Some(hello()), &[read("secret/key")])),
+        between: Some(|| std::fs::rename(t.path("new"), t.path("secret/key")).unwrap()),
+        rest: Cursor::new(frames(
+            None,
+            &[read("backup"), Request::Walk(walk), Request::End],
+        )),
+    };
+    let (r, _, resp) = run(&scanning(&t), &mut input);
+    assert_eq!(r, Ok(End::Request));
+    let (mut kinds, mut entries) = (Vec::new(), Vec::new());
+    for r in resp {
+        match r {
+            Response::Error { kind, .. } => kinds.push(kind),
+            Response::Entries(v) => entries.extend(v),
+            _ => {}
+        }
+    }
+    assert_eq!(kinds, [ErrorKind::Sensitive, ErrorKind::Sensitive]);
+    let e = find(&entries, &t.bytes("backup"));
+    assert!(e.sensitive);
+    assert_eq!(e.hash, HashState::Withheld);
+}
+
 #[test]
 fn a_lifted_file_is_not_sensitive() {
     let t = TempDir::new("lifted");
