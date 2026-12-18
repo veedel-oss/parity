@@ -185,7 +185,7 @@ The report lists a file under "Changed during the run", and JSON in `changed_dur
 | vanished | it no longer exists |
 | became another type | it is no longer a regular file |
 
-A file whose hashes are equal is not listed, nor is one that vanished from both targets. A listed file counts as a difference, never as an error: the exit code is 1.
+A file whose hashes are equal is not listed, nor is one that vanished from both targets. Files that are not hashed, such as those with different sizes, are never listed: nothing shows that they changed. A listed file counts as a difference, never as an error: the exit code is 1.
 
 ### Errors and output
 
