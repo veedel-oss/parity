@@ -159,7 +159,7 @@ pub(crate) fn attach(args: &[OsString]) -> Result<(), String> {
     let fds = open_as(&ids, pid)?;
     for fd in &fds {
         let st = sys::fstat(fd.as_raw_fd()).map_err(|e| e.to_string())?;
-        if st.st_mode & libc::S_IFMT != libc::S_IFIFO {
+        if sys::file_kind(st.st_mode) != parity_proto::FileKind::Fifo {
             return Err("the holder's descriptors are not pipes".into());
         }
     }

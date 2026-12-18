@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::os::fd::{AsRawFd, OwnedFd};
 
+use parity_proto::FileKind;
 use parity_proto::pattern::RuleSet;
 
 use crate::{fs, path, sys};
@@ -115,19 +116,18 @@ impl Sensitive {
             return Ok(());
         };
         for name in names {
-            let child = path::join(p, &name);
+            let child = path::join(p, name.as_bytes());
             if path::too_long(&child) || !self.may_cover(&child) {
                 continue;
             }
             if closed() {
                 return Err("session closed".into());
             }
-            let Ok(c) = sys::cstring(&name) else { continue };
-            let Ok(st) = sys::fstatat(fd.as_raw_fd(), &c) else {
+            let Ok(st) = sys::fstatat(fd.as_raw_fd(), &name) else {
                 continue;
             };
-            if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-                if let Ok(sub) = sys::openat(fd.as_raw_fd(), &c, sys::DIR_FLAGS) {
+            if sys::file_kind(st.st_mode) == FileKind::Directory {
+                if let Ok(sub) = sys::openat(fd.as_raw_fd(), &name, sys::DIR_FLAGS) {
                     self.scan(&sub, &child, closed, linked)?;
                 }
             } else if self.matches(&child, false) {
@@ -139,7 +139,7 @@ impl Sensitive {
 }
 
 fn note(st: &libc::stat, linked: &mut HashSet<(u64, u64)>) {
-    if st.st_mode & libc::S_IFMT == libc::S_IFREG {
+    if sys::file_kind(st.st_mode) == FileKind::Regular {
         linked.insert((st.st_dev, st.st_ino));
     }
 }

@@ -2,9 +2,11 @@
 //! symlink anywhere in the path is never followed (no `openat2`, which needs
 //! Linux 5.6).
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
+
+use parity_proto::FileKind;
 
 use crate::{path, sys};
 
@@ -56,7 +58,7 @@ impl From<io::Error> for OpenError {
 // reading them can block (`/proc/kmsg`) or have side effects.
 pub(crate) fn open_regular_at(
     dir: &OwnedFd,
-    name: &CString,
+    name: &CStr,
     max: u64,
 ) -> Result<(std::fs::File, libc::stat), OpenError> {
     let fd = match sys::openat(dir.as_raw_fd(), name, sys::FILE_FLAGS) {
@@ -65,7 +67,7 @@ pub(crate) fn open_regular_at(
         Err(e) => return Err(e.into()),
     };
     let st = sys::fstat(fd.as_raw_fd())?;
-    if st.st_mode & libc::S_IFMT != libc::S_IFREG {
+    if sys::file_kind(st.st_mode) != FileKind::Regular {
         return Err(OpenError::NotRegular);
     }
     if sys::is_pseudo_fs_type(sys::fs_type(fd.as_raw_fd())?) {
@@ -90,19 +92,18 @@ pub(crate) fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::s
     open_regular_at(&dir, &name, max)
 }
 
-// Reads a file in chunks, stopping with an error if it grows beyond `max`
-// while being read. The outer error comes from `sink`, the inner one from
-// reading the file.
+// Reads a file in chunks of at most `buf`, stopping with an error if it grows
+// beyond `max` while being read. The outer error comes from `sink`, the inner
+// one from reading the file.
 pub(crate) fn read_chunks(
     file: &mut impl Read,
     max: u64,
-    chunk: usize,
+    buf: &mut [u8],
     mut sink: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<Result<(), OpenError>> {
-    let mut buf = vec![0u8; chunk];
     let mut total = 0u64;
     loop {
-        let n = match file.read(&mut buf) {
+        let n = match file.read(buf) {
             Ok(0) => return Ok(Ok(())),
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -139,7 +140,7 @@ mod tests {
         max: u64,
     ) -> (Vec<u8>, Result<(), OpenError>) {
         let mut got = Vec::new();
-        let r = read_chunks(&mut Reads(reads), max, 8, |b| {
+        let r = read_chunks(&mut Reads(reads), max, &mut [0; 8], |b| {
             got.extend_from_slice(b);
             Ok(())
         });

@@ -49,14 +49,13 @@ pub enum End {
 
 pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Result<End, String> {
     let werr = |e: io::Error| format!("cannot write to stdout: {e}");
-    write_frame(output, &Hello::new(env!("CARGO_PKG_VERSION")).encode())
-        .map_err(|e| format!("cannot write to stdout: {e}"))?;
     let mut write = |payload: &[u8]| -> io::Result<()> {
         write_frame(output, payload).map_err(|e| match e {
             parity_proto::Error::Io(e) => e,
             e => io::Error::other(e.to_string()),
         })
     };
+    write(&Hello::new(env!("CARGO_PKG_VERSION")).encode()).map_err(werr)?;
     let hello = match read_frame(input, MAX_REQUEST_FRAME) {
         Ok(Some(f)) => Hello::decode(&f).map_err(|e| format!("invalid hello: {e}"))?,
         Ok(None) => return Ok(End::Eof),
@@ -84,10 +83,7 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
                 let message = format!("invalid request: {e}");
                 send(
                     &mut write,
-                    &Response::Error {
-                        kind: ErrorKind::InvalidRequest,
-                        message: message.clone(),
-                    },
+                    &error(ErrorKind::InvalidRequest, message.clone()),
                 )
                 .map_err(werr)?;
                 return Err(message);
@@ -180,7 +176,8 @@ fn send_file(
     if sensitive.is_some_and(|s| s.is_link_of_sensitive(&st)) {
         return send(write, &error(ErrorKind::Sensitive, SENSITIVE));
     }
-    match fs::read_chunks(&mut file, max, parity_proto::CHUNK_SIZE, |b| {
+    let mut buf = vec![0u8; parity_proto::CHUNK_SIZE];
+    match fs::read_chunks(&mut file, max, &mut buf, |b| {
         write(&Response::encode_chunk(b))
     })? {
         Ok(()) => send(write, &Response::ChunkEnd),

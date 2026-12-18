@@ -3,7 +3,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
 use libc::{O_CLOEXEC, O_DIRECTORY, O_NOATIME, O_NOCTTY, O_NOFOLLOW, O_NONBLOCK, O_PATH};
 
@@ -97,7 +97,7 @@ pub(crate) fn fstat(fd: RawFd) -> io::Result<libc::stat> {
 pub(crate) fn readlinkat(dir: RawFd, name: &CStr) -> io::Result<Vec<u8>> {
     // Linux limits link targets to PATH_MAX; a longer one is refused so a
     // batch of entries always fits in a frame.
-    let mut buf = vec![0u8; 4097];
+    let mut buf = [0u8; 4097];
     // SAFETY: buf is writable for buf.len() bytes.
     let n = retry(|| unsafe {
         libc::readlinkat(dir, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
@@ -107,8 +107,7 @@ pub(crate) fn readlinkat(dir: RawFd, name: &CStr) -> io::Result<Vec<u8>> {
     if n == buf.len() {
         return Err(io::Error::other("link target too long"));
     }
-    buf.truncate(n);
-    Ok(buf)
+    Ok(buf[..n].to_vec())
 }
 
 // XATTR_SIZE_MAX of linux/limits.h, the largest value of an extended attribute; libc lacks it.
@@ -135,17 +134,15 @@ pub(crate) fn lgetxattr(path: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
 }
 
 // Names in a directory, without `.` and `..`, sorted bytewise.
-pub(crate) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
-    // SAFETY: dup of a valid fd; fdopendir takes ownership of the duplicate.
-    let dup = retry(|| unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
+pub(crate) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<CString>> {
+    let dup = dir.try_clone()?;
     // SAFETY: dup is a valid directory fd we own.
-    let d = unsafe { libc::fdopendir(dup) };
+    let d = unsafe { libc::fdopendir(dup.as_raw_fd()) };
     if d.is_null() {
-        let e = io::Error::last_os_error();
-        // SAFETY: fdopendir failed, so dup is still ours to close.
-        unsafe { libc::close(dup) };
-        return Err(e);
+        return Err(io::Error::last_os_error());
     }
+    // The DIR owns the duplicate now: closedir closes it.
+    let _ = dup.into_raw_fd();
     let mut names = Vec::new();
     let result = loop {
         // Lets us tell the end of the directory from an error.
@@ -164,9 +161,9 @@ pub(crate) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
         // readdir or closedir.
         let ent = unsafe { &*ent };
         // SAFETY: d_name is a NUL-terminated string inside the dirent.
-        let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) }.to_bytes();
-        if name != b"." && name != b".." {
-            names.push(name.to_vec());
+        let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) };
+        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+            names.push(name.to_owned());
         }
     };
     // SAFETY: d is valid and closed exactly once.

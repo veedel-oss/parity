@@ -23,8 +23,13 @@ impl TempDir {
         // the path.
         TempDir(p.canonicalize().unwrap())
     }
+    // The fixture itself for an empty `rel`, without a `/` at the end.
     fn path(&self, rel: &str) -> PathBuf {
-        self.0.join(rel)
+        if rel.is_empty() {
+            self.0.clone()
+        } else {
+            self.0.join(rel)
+        }
     }
     // A pattern for `rel` below the fixture, whose own path is escaped: a `*`, `?`, `[`, `\` or space in it is literal.
     fn pattern(&self, rel: &str) -> Vec<u8> {
@@ -33,14 +38,13 @@ impl TempDir {
         p.extend_from_slice(rel.as_bytes());
         p
     }
+    // `pattern`, lifted with a `!`.
+    fn negated(&self, rel: &str) -> Vec<u8> {
+        [b"!".as_slice(), &self.pattern(rel)].concat()
+    }
     fn bytes(&self, rel: &str) -> Vec<u8> {
-        use std::os::unix::ffi::OsStrExt;
-        let p = if rel.is_empty() {
-            self.0.clone()
-        } else {
-            self.path(rel)
-        };
-        p.as_os_str().as_bytes().to_vec()
+        use std::os::unix::ffi::OsStringExt;
+        self.path(rel).into_os_string().into_vec()
     }
 }
 
@@ -112,9 +116,13 @@ fn session_in(
     hello: Option<Hello>,
     reqs: &[Request],
 ) -> (Result<End, String>, Hello, Vec<Response>) {
-    let mut input = Cursor::new(frames(hello, reqs));
+    run(config, &mut Cursor::new(frames(hello, reqs)))
+}
+
+// As `session_in`, for an input that is not a list of requests.
+fn run(config: &Config, input: &mut dyn io::Read) -> (Result<End, String>, Hello, Vec<Response>) {
     let mut output = Vec::new();
-    let r = session::run(&mut input, &mut output, config);
+    let r = session::run(input, &mut output, config);
     let mut out = &output[..];
     let h = Hello::decode(&read_frame(&mut out, MAX_FRAME).unwrap().unwrap()).unwrap();
     let mut resp = Vec::new();
@@ -174,19 +182,15 @@ fn invalid_request_ends_session() {
     let mut buf = frames(Some(hello()), &[]);
     write_frame(&mut buf, &[200]).unwrap();
     write_frame(&mut buf, &Request::Ping { nonce: 1 }.encode()).unwrap();
-    let mut output = Vec::new();
-    assert!(session::run(&mut Cursor::new(buf), &mut output, &config()).is_err());
-    let mut out = &output[..];
-    read_frame(&mut out, MAX_FRAME).unwrap();
-    let r = Response::decode(&read_frame(&mut out, MAX_FRAME).unwrap().unwrap()).unwrap();
+    let (r, _, resp) = run(&config(), &mut Cursor::new(buf));
+    assert!(r.is_err());
     assert!(matches!(
-        r,
-        Response::Error {
+        resp[..],
+        [Response::Error {
             kind: ErrorKind::InvalidRequest,
             ..
-        }
+        }]
     ));
-    assert!(read_frame(&mut out, MAX_FRAME).unwrap().is_none());
 }
 
 #[test]
@@ -338,14 +342,12 @@ fn walk_excludes_patterns() {
         std::fs::create_dir_all(t.path(d)).unwrap();
         std::fs::write(t.path(&format!("{d}/f")), b"").unwrap();
     }
-    let (entries, errors, _) = walk(WalkRequest {
-        path: t.bytes(""),
-        excludes: vec![t.pattern("lib/*/tmp"), t.pattern("lib/d*/data/f")],
-        ..Default::default()
-    });
-    assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
-        rel_paths(&t, &entries),
+        walk_with(
+            &t,
+            "",
+            vec![t.pattern("lib/*/tmp"), t.pattern("lib/d*/data/f")]
+        ),
         [
             "",
             "/lib",
@@ -414,10 +416,8 @@ fn walk_lifts_an_exclude_below_a_directory_that_is_not_excluded() {
     std::fs::write(t.path("lib/keep/f"), b"").unwrap();
     std::fs::create_dir_all(t.path("lib/drop")).unwrap();
     std::fs::write(t.path("lib/drop/f"), b"").unwrap();
-    let mut negated = b"!".to_vec();
-    negated.extend(t.pattern("lib/keep"));
     assert_eq!(
-        walk_with(&t, "", vec![t.pattern("lib/*"), negated]),
+        walk_with(&t, "", vec![t.pattern("lib/*"), t.negated("lib/keep")]),
         ["", "/lib", "/lib/keep", "/lib/keep/f"]
     );
 }
@@ -427,9 +427,10 @@ fn walk_lifts_nothing_below_an_excluded_directory() {
     let t = TempDir::new("exclude-not-lifted");
     std::fs::create_dir_all(t.path("lib/keep")).unwrap();
     std::fs::write(t.path("lib/keep/f"), b"").unwrap();
-    let mut negated = b"!".to_vec();
-    negated.extend(t.pattern("lib/keep"));
-    assert_eq!(walk_with(&t, "", vec![t.pattern("lib"), negated]), [""]);
+    assert_eq!(
+        walk_with(&t, "", vec![t.pattern("lib"), t.negated("lib/keep")]),
+        [""]
+    );
 }
 
 #[test]
@@ -653,6 +654,31 @@ fn read(p: Vec<u8>, max: u64, extra: Vec<Vec<u8>>, metadata: bool) -> Result<Vec
     read_in(&config(), p, max, extra, metadata)
 }
 
+fn read_request(path: Vec<u8>, max_size: u64, extra: Vec<Vec<u8>>, metadata: bool) -> Request {
+    Request::ReadFile(ReadFileRequest {
+        path,
+        max_size,
+        sensitive: SensitivePolicy { extra, metadata },
+    })
+}
+
+// A read whose scan for hard links ends because the session has ended.
+fn assert_scan_closed(config: &Config, path: Vec<u8>, extra: Vec<Vec<u8>>) {
+    let reqs = [read_request(path, 100, extra, false), Request::End];
+    let (r, _, resp) = session_in(config, Some(hello()), &reqs);
+    assert_eq!(r, Ok(End::Request));
+    assert_eq!(
+        resp,
+        [
+            Response::Error {
+                kind: ErrorKind::InvalidRequest,
+                message: "session closed".into()
+            },
+            Response::Bye
+        ]
+    );
+}
+
 fn read_in(
     config: &Config,
     p: Vec<u8>,
@@ -660,15 +686,8 @@ fn read_in(
     extra: Vec<Vec<u8>>,
     metadata: bool,
 ) -> Result<Vec<u8>, ErrorKind> {
-    let (_, _, resp) = session_in(
-        config,
-        Some(hello()),
-        &[Request::ReadFile(ReadFileRequest {
-            path: p,
-            max_size: max,
-            sensitive: SensitivePolicy { extra, metadata },
-        })],
-    );
+    let reqs = [read_request(p, max, extra, metadata)];
+    let (_, _, resp) = session_in(config, Some(hello()), &reqs);
     let mut data = Vec::new();
     for r in resp {
         match r {
@@ -817,18 +836,14 @@ fn access_times_never_change() {
     let old = SystemTime::now() - Duration::from_hours(8760);
     let paths = ["", "sub", "sub/a.conf", "big", "secret/key"];
     for p in paths {
-        let f = std::fs::File::open(if p.is_empty() { t.0.clone() } else { t.path(p) }).unwrap();
+        let f = std::fs::File::open(t.path(p)).unwrap();
         f.set_times(std::fs::FileTimes::new().set_accessed(old))
             .unwrap();
     }
     let atimes = || -> Vec<i64> {
         paths
             .iter()
-            .map(|p| {
-                std::fs::symlink_metadata(if p.is_empty() { t.0.clone() } else { t.path(p) })
-                    .unwrap()
-                    .atime()
-            })
+            .map(|p| std::fs::symlink_metadata(t.path(p)).unwrap().atime())
             .collect()
     };
     let before = atimes();
@@ -938,16 +953,7 @@ impl<F: FnOnce()> io::Read for Then<F> {
 fn a_hard_link_made_after_the_scan_is_sensitive() {
     let t = fixture("link-after-scan");
     let extra = vec![t.pattern("secret")];
-    let read = |p: &str| {
-        Request::ReadFile(ReadFileRequest {
-            path: t.bytes(p),
-            max_size: 100,
-            sensitive: SensitivePolicy {
-                extra: extra.clone(),
-                metadata: false,
-            },
-        })
-    };
+    let read = |p: &str| read_request(t.bytes(p), 100, extra.clone(), false);
     let walk = WalkRequest {
         path: t.bytes(""),
         hash: true,
@@ -966,16 +972,11 @@ fn a_hard_link_made_after_the_scan_is_sensitive() {
             &[read("innocent"), Request::Walk(walk), Request::End],
         )),
     };
-    let mut output = Vec::new();
-    assert_eq!(
-        session::run(&mut input, &mut output, &scanning(&t)),
-        Ok(End::Request)
-    );
-    let mut out = &output[..];
-    read_frame(&mut out, MAX_FRAME).unwrap();
+    let (r, _, resp) = run(&scanning(&t), &mut input);
+    assert_eq!(r, Ok(End::Request));
     let (mut kinds, mut entries) = (Vec::new(), Vec::new());
-    while let Some(f) = read_frame(&mut out, MAX_FRAME).unwrap() {
-        match Response::decode(&f).unwrap() {
+    for r in resp {
+        match r {
             Response::Error { kind, .. } => kinds.push(kind),
             Response::Entries(v) => entries.extend(v),
             _ => {}
@@ -996,8 +997,7 @@ fn a_lifted_file_is_not_sensitive() {
         std::fs::write(t.path(&format!("s/{name}")), name).unwrap();
         std::fs::hard_link(t.path(&format!("s/{name}")), t.path(name)).unwrap();
     }
-    let lifted = [b"!".as_slice(), &t.pattern("s/open")].concat();
-    let extra = vec![t.pattern("s/*"), lifted];
+    let extra = vec![t.pattern("s/*"), t.negated("s/open")];
     assert_eq!(
         read_in(&c, t.bytes("open"), 100, extra.clone(), false),
         Ok(b"open".to_vec())
@@ -1064,7 +1064,7 @@ fn a_negation_never_lifts_a_builtin_pattern() {
         sensitive: vec![t.pattern("secret/key")],
         ..scanning(&t)
     };
-    let lift = vec![[b"!".as_slice(), &t.pattern("secret/key")].concat()];
+    let lift = vec![t.negated("secret/key")];
     for p in ["secret/key", "innocent"] {
         assert_eq!(
             read_in(&builtin, t.bytes(p), 100, lift.clone(), false),
@@ -1081,32 +1081,7 @@ fn the_scan_for_hard_links_stops_when_the_session_has_ended() {
         output_closed: || true,
         ..scanning(&t)
     };
-    let (r, _, resp) = session_in(
-        &closed,
-        Some(hello()),
-        &[
-            Request::ReadFile(ReadFileRequest {
-                path: t.bytes("sub/a.conf"),
-                max_size: 100,
-                sensitive: SensitivePolicy {
-                    extra: vec![t.pattern("secret")],
-                    metadata: false,
-                },
-            }),
-            Request::End,
-        ],
-    );
-    assert_eq!(r, Ok(End::Request));
-    assert_eq!(
-        resp,
-        [
-            Response::Error {
-                kind: ErrorKind::InvalidRequest,
-                message: "session closed".into()
-            },
-            Response::Bye
-        ]
-    );
+    assert_scan_closed(&closed, t.bytes("sub/a.conf"), vec![t.pattern("secret")]);
 }
 
 // The scan checks for the end of the session at every name it stats.
@@ -1122,32 +1097,7 @@ fn the_scan_for_hard_links_stops_between_files_when_the_session_has_ended() {
         output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 1,
         ..scanning(&t)
     };
-    let (r, _, resp) = session_in(
-        &counting,
-        Some(hello()),
-        &[
-            Request::ReadFile(ReadFileRequest {
-                path: t.bytes("plain"),
-                max_size: 100,
-                sensitive: SensitivePolicy {
-                    extra: vec![t.pattern("f*")],
-                    metadata: false,
-                },
-            }),
-            Request::End,
-        ],
-    );
-    assert_eq!(r, Ok(End::Request));
-    assert_eq!(
-        resp,
-        [
-            Response::Error {
-                kind: ErrorKind::InvalidRequest,
-                message: "session closed".into()
-            },
-            Response::Bye
-        ]
-    );
+    assert_scan_closed(&counting, t.bytes("plain"), vec![t.pattern("f*")]);
     assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
 }
 
@@ -1245,16 +1195,7 @@ fn read_file_limits_and_errors() {
 #[test]
 fn sensitive_patterns_apply_per_request() {
     let t = fixture("perrequest");
-    let req = |extra: Vec<Vec<u8>>| {
-        Request::ReadFile(ReadFileRequest {
-            path: t.bytes("sub/a.conf"),
-            max_size: 100,
-            sensitive: SensitivePolicy {
-                extra,
-                metadata: false,
-            },
-        })
-    };
+    let req = |extra| read_request(t.bytes("sub/a.conf"), 100, extra, false);
     let (_, _, resp) = session(&[req(vec![]), req(vec![t.pattern("sub")]), Request::End]);
     assert!(matches!(
         &resp[..2],
@@ -1339,11 +1280,9 @@ fn walk_reports_an_entry_that_only_the_stat_could_exclude() {
         // Readable but not searchable: the stat fails unless the test runs as root.
         std::fs::set_permissions(t.path("d"), std::fs::Permissions::from_mode(0o600)).unwrap();
         let stated = std::fs::symlink_metadata(t.path("d/f")).is_ok();
-        let mut lift = b"!".to_vec();
-        lift.extend(t.pattern("d/f/"));
         let (entries, errors, _) = walk(WalkRequest {
             path: t.bytes(""),
-            excludes: vec![t.pattern("d/f"), lift],
+            excludes: vec![t.pattern("d/f"), t.negated("d/f/")],
             ..Default::default()
         });
         let error_paths: Vec<_> = errors.iter().map(|(p, _)| p.clone()).collect();

@@ -45,6 +45,7 @@ pub(crate) fn walk(
         sensitive,
         batch: Vec::with_capacity(batch_size),
         batch_size,
+        hash_buf: vec![0; 64 * 1024],
         closed,
         out,
     };
@@ -68,6 +69,8 @@ struct Walker<'a, 'b> {
     sensitive: &'a Sensitive,
     batch: Vec<Entry>,
     batch_size: usize,
+    // Reused for every file that is hashed.
+    hash_buf: Vec<u8>,
     closed: fn() -> bool,
     out: &'a mut Sink<'b>,
 }
@@ -108,7 +111,7 @@ impl Walker<'_, '_> {
         }
         let fd = match fs::open_dir(start) {
             Ok(fd) => fd,
-            Err(e) => return self.start_error(start, e),
+            Err(e) => return self.report(start, start_error(e)),
         };
         let st = match sys::fstat(fd.as_raw_fd()) {
             Ok(st) => st,
@@ -119,9 +122,10 @@ impl Walker<'_, '_> {
         self.descend(&fd, start)
     }
 
-    fn start_error(&mut self, start: &[u8], e: io::Error) -> io::Result<()> {
-        match start_error(e) {
-            Some(m) => self.error(start, m),
+    // Nothing for a path that vanished or a missing start.
+    fn report(&mut self, p: &[u8], e: Option<impl std::fmt::Display>) -> io::Result<()> {
+        match e {
+            Some(e) => self.error(p, e),
             None => Ok(()),
         }
     }
@@ -136,31 +140,22 @@ impl Walker<'_, '_> {
         let st = match sys::fstatat(dir.as_raw_fd(), name) {
             Ok(st) => st,
             // Of unknown kind: excluded as a file and as a directory, it is skipped before the stat (`descend`).
-            Err(e) => {
-                return match unless_vanished(e) {
-                    Some(e) => self.error(&p, e),
-                    None => Ok(()),
-                };
-            }
+            Err(e) => return self.report(&p, unless_vanished(e)),
         };
         let is_dir = sys::file_kind(st.st_mode) == FileKind::Directory;
         if excluded.of(is_dir) == Some(true) {
             return Ok(());
         }
         let e = self.entry(Some((dir, name)), p, &st);
+        if !is_dir {
+            return self.push(e);
+        }
         let p = e.path.clone();
         self.push(e)?;
-        if is_dir {
-            match sys::openat(dir.as_raw_fd(), name, sys::DIR_FLAGS) {
-                Ok(fd) => self.descend(&fd, &p)?,
-                Err(e) => {
-                    if let Some(e) = unless_vanished(e) {
-                        self.error(&p, e)?;
-                    }
-                }
-            }
+        match sys::openat(dir.as_raw_fd(), name, sys::DIR_FLAGS) {
+            Ok(fd) => self.descend(&fd, &p),
+            Err(e) => self.report(&p, unless_vanished(e)),
         }
-        Ok(())
     }
 
     fn descend(&mut self, fd: &OwnedFd, p: &[u8]) -> io::Result<()> {
@@ -169,7 +164,7 @@ impl Walker<'_, '_> {
             Err(e) => return self.error(p, e),
         };
         for name in names {
-            let child = path::join(p, &name);
+            let child = path::join(p, name.as_bytes());
             // Excluded as a file and as a directory, the kind does not matter: skip it unstat'ed, as a mount point whose server is gone would hang.
             let excluded = self.excludes.decide_kinds(&child);
             if excluded.file == Some(true) && excluded.dir == Some(true) {
@@ -179,10 +174,7 @@ impl Walker<'_, '_> {
                 self.error(&child, "path too long")?;
                 continue;
             }
-            match sys::cstring(&name) {
-                Ok(c) => self.visit(fd, &c, child, excluded)?,
-                Err(e) => self.error(&child, e)?,
-            }
+            self.visit(fd, &name, child, excluded)?;
         }
         Ok(())
     }
@@ -209,7 +201,13 @@ impl Walker<'_, '_> {
                 } else if st.st_size.cast_unsigned() > self.req.max_hash_size {
                     HashState::TooLarge
                 } else {
-                    hash_file(dir, name, self.req.max_hash_size, self.closed)
+                    hash_file(
+                        dir,
+                        name,
+                        self.req.max_hash_size,
+                        self.closed,
+                        &mut self.hash_buf,
+                    )
                 }
             }
             _ => HashState::None,
@@ -248,18 +246,29 @@ fn start_error(e: io::Error) -> Option<String> {
     })
 }
 
-fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, closed: fn() -> bool) -> HashState {
-    let name = name.to_owned();
-    let (mut file, _) = match fs::open_regular_at(dir, &name, max) {
+fn hash_error(e: OpenError) -> HashState {
+    match e {
+        OpenError::TooLarge(_) => HashState::TooLarge,
+        OpenError::NotRegular => HashState::Error("not a regular file".into()),
+        OpenError::PseudoFs => HashState::PseudoFs,
+        OpenError::Io(e) => HashState::Error(e.to_string()),
+    }
+}
+
+fn hash_file(
+    dir: &OwnedFd,
+    name: &CStr,
+    max: u64,
+    closed: fn() -> bool,
+    buf: &mut [u8],
+) -> HashState {
+    let (mut file, _) = match fs::open_regular_at(dir, name, max) {
         Ok(x) => x,
-        Err(OpenError::TooLarge(_)) => return HashState::TooLarge,
-        Err(OpenError::NotRegular) => return HashState::Error("not a regular file".into()),
-        Err(OpenError::PseudoFs) => return HashState::PseudoFs,
-        Err(OpenError::Io(e)) => return HashState::Error(e.to_string()),
+        Err(e) => return hash_error(e),
     };
     let mut h = Xxh3::new();
     let mut chunks = 0u32;
-    match fs::read_chunks(&mut file, max, 64 * 1024, |b| {
+    match fs::read_chunks(&mut file, max, buf, |b| {
         h.update(b);
         // Large files take a while: stop early if the session has ended (the
         // walk then ends at the next entry).
@@ -270,10 +279,8 @@ fn hash_file(dir: &OwnedFd, name: &CStr, max: u64, closed: fn() -> bool) -> Hash
         Ok(())
     }) {
         Ok(Ok(())) => HashState::Xxh3(h.digest128().to_be_bytes()),
-        Ok(Err(OpenError::TooLarge(_))) => HashState::TooLarge,
-        Ok(Err(OpenError::NotRegular)) => HashState::Error("not a regular file".into()),
-        Ok(Err(OpenError::PseudoFs)) => HashState::PseudoFs,
-        Ok(Err(OpenError::Io(e))) | Err(e) => HashState::Error(e.to_string()),
+        Ok(Err(e)) => hash_error(e),
+        Err(e) => HashState::Error(e.to_string()),
     }
 }
 
