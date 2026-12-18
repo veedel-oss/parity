@@ -4,9 +4,9 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write as _};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use clap::{Args, ValueEnum};
@@ -161,39 +161,32 @@ pub(crate) fn ssh_args(
 // Keeps the last lines of the remote stderr for error messages while
 // forwarding all of it to the local stderr.
 #[derive(Debug)]
-struct StderrForward {
-    lines: Arc<Mutex<Vec<String>>>,
-    thread: Option<JoinHandle<()>>,
-}
+struct StderrForward(Option<JoinHandle<Vec<String>>>);
 
 impl StderrForward {
     fn start(hostname: &str, r: impl Read + Send + 'static) -> Self {
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let keep = lines.clone();
         let hostname = hostname.to_string();
-        let thread = std::thread::spawn(move || {
+        StderrForward(Some(std::thread::spawn(move || {
+            let mut last = Vec::new();
             for line in BufReader::new(r).split(b'\n') {
                 let Ok(line) = line else { break };
                 let line = String::from_utf8_lossy(&line).trim_end().to_string();
                 let _ = writeln!(std::io::stderr(), "[{hostname}] {line}");
-                let mut k = keep.lock().unwrap();
-                k.push(line);
-                if k.len() > 20 {
-                    k.remove(0);
+                last.push(line);
+                if last.len() > 20 {
+                    last.remove(0);
                 }
             }
-        });
-        StderrForward {
-            lines,
-            thread: Some(thread),
-        }
+            last
+        })))
     }
 
+    // The lines kept, none from the second call on.
     fn finish(&mut self) -> Vec<String> {
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-        self.lines.lock().unwrap().clone()
+        self.0
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default()
     }
 }
 
@@ -225,8 +218,6 @@ impl ControlPath {
         })
     }
 }
-
-use std::os::unix::fs::DirBuilderExt;
 
 // Not unit tested: removes a socket in the real XDG_RUNTIME_DIR or /tmp.
 #[cfg_attr(test, mutants::skip)]
@@ -325,10 +316,12 @@ impl Connection {
         validate_target(target)?;
         validate_parity_collect_path(&opts.parity_collect_path)?;
         let hostname = hostname(target);
-        match opts.become_ {
+        let mut c = match opts.become_ {
             Become::None => Self::open_direct(target, &hostname, opts),
             Become::Sudo | Become::Su => Self::open_escalated(target, &hostname, opts),
-        }
+        }?;
+        c.handshake()?;
+        Ok(c)
     }
 
     fn spawn(hostname: &str, args: Vec<OsString>) -> Result<Child> {
@@ -373,9 +366,7 @@ impl Connection {
         let remote = run_command(&opts.parity_collect_path, &[]);
         let args = ssh_args(opts, &[OsStr::new("-T")], target, &remote);
         let child = Self::spawn(hostname, args)?;
-        let mut c = Self::from_child(hostname, opts, child, None);
-        c.handshake()?;
-        Ok(c)
+        Ok(Self::from_child(hostname, opts, child, None))
     }
 
     // Not unit tested: talks to a real ssh process, e2e tests.
@@ -395,18 +386,9 @@ impl Connection {
         ];
         let child = Self::spawn(hostname, ssh_args(opts, &extra, target, &remote))?;
         let mut c = Self::from_child(hostname, opts, child, Some(control));
-        let holder = match c.read_hold_line() {
-            Ok(h) => h,
-            Err(e) => {
-                c.kill();
-                return Err(e);
-            }
-        };
-
-        if let Err(e) = Self::check_holder_binary(target, hostname, opts, &ctl, &holder.exe) {
-            c.kill();
-            return Err(e);
-        }
+        let holder = c.read_hold_line().inspect_err(|_| c.kill())?;
+        Self::check_holder_binary(target, hostname, opts, &ctl, &holder.exe)
+            .inspect_err(|_| c.kill())?;
 
         let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
         let extra: [&OsStr; 3] = [OsStr::new("-tt"), OsStr::new("-S"), &ctl];
@@ -421,7 +403,6 @@ impl Connection {
             c.kill();
             return Err(escalation_failure(opts.become_, hostname, status.code()));
         }
-        c.handshake()?;
         Ok(c)
     }
 
@@ -474,7 +455,7 @@ impl Connection {
             if n == 0 {
                 return Err(self.ended_early());
             }
-            let line = String::from_utf8_lossy(&line).to_string();
+            let line = String::from_utf8_lossy(&line);
             if let Some(h) = hold_line(&self.hostname, &line)? {
                 return Ok(h);
             }
@@ -504,12 +485,7 @@ impl Connection {
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     fn handshake(&mut self) -> Result<()> {
-        let frame = match read_frame(&mut self.stdout, MAX_FRAME) {
-            Ok(Some(f)) => f,
-            Ok(None) | Err(parity_proto::Error::Truncated) => return Err(self.ended_early()),
-            Err(e) => bail!("cannot read from {}: {e}", self.hostname),
-        };
-        let hello = match Hello::decode(&frame) {
+        let hello = match Hello::decode(&self.read()?) {
             Ok(h) => h,
             Err(parity_proto::Error::BadMagic) => bail!(
                 "unexpected output from {} instead of the Parity protocol; do shell startup files on the target print text?",
@@ -517,13 +493,21 @@ impl Connection {
             ),
             Err(e) => bail!("invalid hello from {}: {e}", self.hostname),
         };
-        if let Err(e) = check_protocol(&self.hostname, PROTOCOL, hello.protocol, &hello.version) {
-            self.kill();
-            return Err(e);
-        }
+        check_protocol(&self.hostname, PROTOCOL, hello.protocol, &hello.version)
+            .inspect_err(|_| self.kill())?;
         self.remote = hello;
         let ours = Hello::new(env!("CARGO_PKG_VERSION")).encode();
         self.write(&ours)
+    }
+
+    // Not unit tested: talks to a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    fn read(&mut self) -> Result<Vec<u8>> {
+        match read_frame(&mut self.stdout, MAX_FRAME) {
+            Ok(Some(f)) => Ok(f),
+            Ok(None) | Err(parity_proto::Error::Truncated) => Err(self.ended_early()),
+            Err(e) => bail!("cannot read from {}: {e}", self.hostname),
+        }
     }
 
     // Not unit tested: talks to a real ssh process, e2e tests.
@@ -569,12 +553,9 @@ impl Transport for Connection {
     }
 
     fn recv(&mut self) -> Result<Response> {
-        match read_frame(&mut self.stdout, MAX_FRAME) {
-            Ok(Some(f)) => Response::decode(&f)
-                .map_err(|e| Error(format!("invalid answer from {}: {e}", self.hostname))),
-            Ok(None) | Err(parity_proto::Error::Truncated) => Err(self.ended_early()),
-            Err(e) => bail!("cannot read from {}: {e}", self.hostname),
-        }
+        let frame = self.read()?;
+        Response::decode(&frame)
+            .map_err(|e| Error(format!("invalid answer from {}: {e}", self.hostname)))
     }
 }
 
@@ -883,17 +864,11 @@ mod tests {
         let t = random_token(32).unwrap();
         assert_eq!(t.len(), 32);
         assert!(t.bytes().all(|b| b.is_ascii_alphanumeric()));
-        assert!(parity_collect_nonce_rules(&t));
     }
 
     #[test]
     fn nonces_differ() {
         assert_ne!(random_nonce().unwrap(), random_nonce().unwrap());
-    }
-
-    // Same rule as collect mode (16 to 64 alphanumeric characters).
-    fn parity_collect_nonce_rules(n: &str) -> bool {
-        (16..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric())
     }
 
     #[test]
