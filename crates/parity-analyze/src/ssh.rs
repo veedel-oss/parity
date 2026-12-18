@@ -9,6 +9,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use clap::{Args, ValueEnum};
 use parity_proto::{
     Hello, Holder, MAX_FRAME, PROTOCOL, Protocol, Request, Response, parse_hold_line, read_frame,
     write_frame,
@@ -21,10 +22,13 @@ use crate::client::Transport;
 use crate::error::{Error, Result, bail};
 use crate::files::show;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Become {
+    /// sudo, asking for the SSH user's password if sudo needs one
     Sudo,
+    /// su, asking for root's password
     Su,
+    /// No escalation, the SSH user is root
     None,
 }
 
@@ -38,25 +42,20 @@ impl Become {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct SshOptions {
+#[derive(Debug, Args)]
+pub struct ConnArgs {
+    /// How to become root on the targets
+    #[arg(long = "become", value_enum, default_value = "sudo")]
     pub become_: Become,
+    /// Path of parity-collect on the targets, or a command name looked up in the SSH user's PATH
+    #[arg(long, value_name = "PATH", default_value = "parity-collect")]
     pub parity_collect_path: String,
+    /// ssh configuration file (passed to ssh as -F)
+    #[arg(long, value_name = "FILE")]
     pub ssh_config: Option<PathBuf>,
+    /// ssh option (passed to ssh as -o), may be repeated
+    #[arg(long = "ssh-option", value_name = "OPTION")]
     pub ssh_options: Vec<String>,
-    pub ssh_program: OsString,
-}
-
-impl Default for SshOptions {
-    fn default() -> Self {
-        SshOptions {
-            become_: Become::Sudo,
-            parity_collect_path: "parity-collect".into(),
-            ssh_config: None,
-            ssh_options: Vec::new(),
-            ssh_program: "ssh".into(),
-        }
-    }
 }
 
 // One starting with `-` could be read as an ssh option. That rejects no real target: no valid user name (POSIX) or host name
@@ -137,7 +136,7 @@ pub fn check_command(exe: &str) -> String {
 
 // Builds the ssh command line. Options always come before `--`, the target
 // right after it, so the target can never be read as an option.
-pub fn ssh_args(opts: &SshOptions, extra: &[&OsStr], target: &str, remote: &str) -> Vec<OsString> {
+pub fn ssh_args(opts: &ConnArgs, extra: &[&OsStr], target: &str, remote: &str) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     if let Some(f) = &opts.ssh_config {
         a.push("-F".into());
@@ -262,7 +261,7 @@ pub struct Connection {
     stderr: StderrForward,
     _control: Option<ControlPath>,
     pub remote: Hello,
-    opts: SshOptions,
+    parity_collect_path: String,
 }
 
 // A line of the protocol session before the holder's: the holder, or None for a line that is not the holder's, which is shown and skipped (for
@@ -317,18 +316,18 @@ pub fn check_protocol(
 
 impl Connection {
     // With sudo or su, the password prompt (if any) appears on the terminal.
-    pub fn open(target: &str, opts: &SshOptions) -> Result<Connection> {
+    pub fn open(target: &str, opts: &ConnArgs) -> Result<Connection> {
         validate_target(target)?;
         validate_parity_collect_path(&opts.parity_collect_path)?;
         let hostname = hostname(target);
         match opts.become_ {
             Become::None => Self::open_direct(target, &hostname, opts),
-            b => Self::open_escalated(target, &hostname, opts, b),
+            Become::Sudo | Become::Su => Self::open_escalated(target, &hostname, opts),
         }
     }
 
-    fn spawn(hostname: &str, opts: &SshOptions, args: Vec<OsString>) -> Result<Child> {
-        Command::new(&opts.ssh_program)
+    fn spawn(hostname: &str, args: Vec<OsString>) -> Result<Child> {
+        Command::new("ssh")
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -336,15 +335,14 @@ impl Connection {
             .spawn()
             .map_err(|e| {
                 Error(format!(
-                    "cannot run {}: {e}; Parity needs the ssh client to reach {hostname}",
-                    opts.ssh_program.to_string_lossy()
+                    "cannot run ssh: {e}; Parity needs the ssh client to reach {hostname}"
                 ))
             })
     }
 
     fn from_child(
         hostname: &str,
-        opts: &SshOptions,
+        opts: &ConnArgs,
         mut child: Child,
         control: Option<ControlPath>,
     ) -> Connection {
@@ -362,14 +360,14 @@ impl Connection {
                 protocol: Protocol { major: 0, minor: 0 },
                 version: String::new(),
             },
-            opts: opts.clone(),
+            parity_collect_path: opts.parity_collect_path.clone(),
         }
     }
 
-    fn open_direct(target: &str, hostname: &str, opts: &SshOptions) -> Result<Connection> {
+    fn open_direct(target: &str, hostname: &str, opts: &ConnArgs) -> Result<Connection> {
         let remote = run_command(&opts.parity_collect_path, &[]);
         let args = ssh_args(opts, &[OsStr::new("-T")], target, &remote);
-        let child = Self::spawn(hostname, opts, args)?;
+        let child = Self::spawn(hostname, args)?;
         let mut c = Self::from_child(hostname, opts, child, None);
         c.handshake()?;
         Ok(c)
@@ -377,12 +375,7 @@ impl Connection {
 
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    fn open_escalated(
-        target: &str,
-        hostname: &str,
-        opts: &SshOptions,
-        b: Become,
-    ) -> Result<Connection> {
+    fn open_escalated(target: &str, hostname: &str, opts: &ConnArgs) -> Result<Connection> {
         let control = ControlPath::new()?;
         let nonce = random_token(32)?;
         let remote = run_command(&opts.parity_collect_path, &["hold", &nonce]);
@@ -395,7 +388,7 @@ impl Connection {
             OsStr::new("-o"),
             OsStr::new("ControlPersist=no"),
         ];
-        let child = Self::spawn(hostname, opts, ssh_args(opts, &extra, target, &remote))?;
+        let child = Self::spawn(hostname, ssh_args(opts, &extra, target, &remote))?;
         let mut c = Self::from_child(hostname, opts, child, Some(control));
         let holder = match c.read_hold_line() {
             Ok(h) => h,
@@ -410,9 +403,9 @@ impl Connection {
             return Err(e);
         }
 
-        let cmd = escalation_command(b, &holder.exe, holder.pid, &nonce);
+        let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
         let extra: [&OsStr; 3] = [OsStr::new("-tt"), OsStr::new("-S"), &ctl];
-        let status = Command::new(&opts.ssh_program)
+        let status = Command::new("ssh")
             .args(ssh_args(opts, &extra, target, &cmd))
             .stdin(Stdio::inherit())
             .stdout(terminal_or_stderr())
@@ -421,7 +414,7 @@ impl Connection {
             .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
         if !status.success() {
             c.kill();
-            return Err(escalation_failure(b, hostname, status.code()));
+            return Err(escalation_failure(opts.become_, hostname, status.code()));
         }
         c.handshake()?;
         Ok(c)
@@ -434,12 +427,12 @@ impl Connection {
     fn check_holder_binary(
         target: &str,
         hostname: &str,
-        opts: &SshOptions,
+        opts: &ConnArgs,
         ctl: &OsStr,
         exe: &str,
     ) -> Result<()> {
         let extra: [&OsStr; 3] = [OsStr::new("-T"), OsStr::new("-S"), ctl];
-        let mut child = Command::new(&opts.ssh_program)
+        let mut child = Command::new("ssh")
             .args(ssh_args(opts, &extra, target, &check_command(exe)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -454,7 +447,12 @@ impl Connection {
         if status.success() {
             return Ok(());
         }
-        Err(classify_exit(hostname, opts, Some(status), &lines))
+        Err(classify_exit(
+            hostname,
+            &opts.parity_collect_path,
+            Some(status),
+            &lines,
+        ))
     }
 
     // Reads lines until the holder's line. Other lines (for example from
@@ -484,7 +482,7 @@ impl Connection {
         drop(self.stdin.take());
         let status = self.child.wait().ok();
         let lines = self.stderr.finish();
-        classify_exit(&self.hostname, &self.opts, status, &lines)
+        classify_exit(&self.hostname, &self.parity_collect_path, status, &lines)
     }
 
     // Not unit tested: talks to a real ssh process, e2e tests.
@@ -628,21 +626,19 @@ fn unsafe_binary(hostname: &str) -> Error {
 // The error, with a hint, for an ssh session that ended too early.
 pub fn classify_exit(
     hostname: &str,
-    opts: &SshOptions,
+    parity_collect_path: &str,
     status: Option<ExitStatus>,
     stderr: &[String],
 ) -> Error {
-    let text = stderr.join("\n");
     match status.and_then(|s| s.code()) {
         Some(255) => Error(format!(
             "ssh to {hostname} failed (exit status 255); see ssh's message above"
         )),
         Some(126 | 127) => Error(format!(
-            "parity-collect not found or not executable on {hostname} as '{}'; install the parity-collect package there, or point to it with --parity-collect-path",
-            opts.parity_collect_path
+            "parity-collect not found or not executable on {hostname} as '{parity_collect_path}'; install the parity-collect package there, or point to it with --parity-collect-path"
         )),
         Some(3) => unsafe_binary(hostname),
-        Some(1) if text.contains("must run as root") => Error(format!(
+        Some(1) if stderr.iter().any(|l| l.contains("must run as root")) => Error(format!(
             "collect mode on {hostname} is not running as root; use --become sudo or --become su, or log in as root"
         )),
         Some(code) => Error(format!(
@@ -721,10 +717,11 @@ mod tests {
 
     #[test]
     fn target_comes_after_double_dash() {
-        let opts = SshOptions {
+        let opts = ConnArgs {
+            become_: Become::Sudo,
+            parity_collect_path: "parity-collect".into(),
             ssh_config: Some("/x/config".into()),
             ssh_options: vec!["BatchMode=yes".into()],
-            ..Default::default()
         };
         let a = ssh_args(&opts, &[OsStr::new("-T")], "user@host", "parity-collect");
         let a: Vec<_> = a.iter().map(|x| x.to_str().unwrap()).collect();
@@ -935,26 +932,28 @@ mod tests {
     #[test]
     fn exit_classification() {
         use std::os::unix::process::ExitStatusExt;
-        let o = SshOptions::default();
-        let st = |c: i32| Some(ExitStatus::from_raw(c << 8));
+        let classify = |code: i32, stderr: &[String]| {
+            classify_exit(
+                "h",
+                "parity-collect",
+                Some(ExitStatus::from_raw(code << 8)),
+                stderr,
+            )
+        };
         assert_eq!(
-            classify_exit("h", &o, st(127), &[]).to_string(),
+            classify(127, &[]).to_string(),
             "parity-collect not found or not executable on h as 'parity-collect'; install the parity-collect package there, or point to it with --parity-collect-path"
         );
-        assert!(
-            classify_exit("h", &o, st(255), &[])
-                .0
-                .contains("ssh to h failed")
-        );
+        assert!(classify(255, &[]).0.contains("ssh to h failed"));
         let root = vec!["parity-collect: must run as root".to_string()];
-        assert!(classify_exit("h", &o, st(1), &root).0.contains("--become"));
+        assert!(classify(1, &root).0.contains("--become"));
         assert_eq!(
-            classify_exit("h", &o, st(3), &[]).to_string(),
+            classify(3, &[]).to_string(),
             "parity-collect on h is not safe to run as root; see the messages above"
         );
         let other = vec!["parity-collect: something else".to_string()];
         assert_eq!(
-            classify_exit("h", &o, st(1), &other).to_string(),
+            classify(1, &other).to_string(),
             "parity-collect on h ended with exit status 1; see the messages above"
         );
     }

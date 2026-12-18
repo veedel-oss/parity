@@ -5,7 +5,6 @@
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use parity_proto::{Hello, SensitivePolicy};
@@ -24,7 +23,7 @@ use color::{Colors, Style, When};
 use error::{Error, Result};
 use files::FileOptions;
 use report::{EXIT_ERROR, FilesystemReport, Report};
-use ssh::{Become, Connection, SshOptions};
+use ssh::{ConnArgs, Connection};
 
 pub use default::DEFAULT_FS_EXCLUDES;
 
@@ -104,32 +103,6 @@ enum Shell {
     Zsh,
 }
 
-#[derive(Args)]
-struct ConnArgs {
-    /// How to become root on the targets
-    #[arg(long = "become", value_enum, default_value = "sudo")]
-    become_: BecomeArg,
-    /// Path of parity-collect on the targets, or a command name looked up in the SSH user's PATH
-    #[arg(long, value_name = "PATH", default_value = "parity-collect")]
-    parity_collect_path: String,
-    /// ssh configuration file (passed to ssh as -F)
-    #[arg(long, value_name = "FILE")]
-    ssh_config: Option<PathBuf>,
-    /// ssh option (passed to ssh as -o), may be repeated
-    #[arg(long = "ssh-option", value_name = "OPTION")]
-    ssh_options: Vec<String>,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum BecomeArg {
-    /// sudo, asking for the SSH user's password if sudo needs one
-    Sudo,
-    /// su, asking for root's password
-    Su,
-    /// No escalation, the SSH user is root
-    None,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Format {
     /// Report for people
@@ -202,22 +175,6 @@ pub fn parse_size(s: &str) -> std::result::Result<u64, String> {
         .ok()
         .and_then(|n| n.checked_mul(mul))
         .ok_or_else(|| format!("invalid size '{s}'"))
-}
-
-impl ConnArgs {
-    fn options(&self) -> SshOptions {
-        SshOptions {
-            become_: match self.become_ {
-                BecomeArg::Sudo => Become::Sudo,
-                BecomeArg::Su => Become::Su,
-                BecomeArg::None => Become::None,
-            },
-            parity_collect_path: self.parity_collect_path.clone(),
-            ssh_config: self.ssh_config.clone(),
-            ssh_options: self.ssh_options.clone(),
-            ssh_program: "ssh".into(),
-        }
-    }
 }
 
 impl Cmd {
@@ -300,7 +257,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
 fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Cmd::Ping { conn, target } => {
-            let mut c = Connection::open(&target, &conn.options())?;
+            let mut c = Connection::open(&target, &conn)?;
             c.ping()?;
             let line = ping_line(&c.hostname, &c.remote) + "\n";
             write_out(&mut std::io::stdout().lock(), "the result", line.as_bytes())?;
@@ -313,7 +270,7 @@ fn run(cli: Cli) -> Result<i32> {
             color,
             target,
         } => {
-            let mut c = Connection::open(&target, &conn.options())?;
+            let mut c = Connection::open(&target, &conn)?;
             let list = c.dpkg_packages()?;
             let hostname = c.hostname.clone();
             c.close()?;
@@ -351,13 +308,12 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
     if !a.check.contains(&Check::Filesystem) {
         return Ok(None);
     }
-    let mut excludes: Vec<Vec<u8>> = DEFAULT_FS_EXCLUDES
+    let excludes = DEFAULT_FS_EXCLUDES
         .iter()
-        .map(|r| r.as_bytes().to_vec())
-        .collect();
-    for r in &a.excludes {
-        excludes.push(files::check_pattern(r)?);
-    }
+        .copied()
+        .chain(a.excludes.iter().map(String::as_str))
+        .map(files::check_pattern)
+        .collect::<Result<_>>()?;
     let extra = a
         .sensitive
         .iter()
@@ -378,13 +334,13 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
 
 fn compare_targets(a: &CompareArgs) -> Result<i32> {
     let file_opts = file_options(a)?;
-    let opts = a.conn.options();
+    let opts = &a.conn;
     for t in [&a.target_a, &a.target_b] {
         ssh::validate_target(t)?;
     }
     // One after the other, so password prompts do not mix.
-    let mut ca = Connection::open(&a.target_a, &opts)?;
-    let mut cb = Connection::open(&a.target_b, &opts)?;
+    let mut ca = Connection::open(&a.target_a, opts)?;
+    let mut cb = Connection::open(&a.target_b, opts)?;
     let targets = [ca.hostname.clone(), cb.hostname.clone()];
     let mut notes = Vec::new();
 
@@ -435,6 +391,7 @@ fn compare_targets(a: &CompareArgs) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ssh::Become;
 
     #[test]
     fn sizes() {
@@ -513,19 +470,24 @@ mod tests {
         Cli::try_parse_from(std::iter::once("parity").chain(args.iter().copied()))
     }
 
+    // The arguments of `parity compare targets`.
+    fn compare_args(args: &[&str]) -> CompareArgs {
+        let args = [&["compare", "targets"], args].concat();
+        let Cmd::Compare {
+            cmd: CompareCmd::Targets(a),
+        } = parse(&args).unwrap().cmd
+        else {
+            panic!()
+        };
+        a
+    }
+
     #[test]
     fn option_like_targets_are_rejected() {
         // clap treats it as an unknown option ...
         assert!(parse(&["compare", "targets", "-oProxyCommand=x", "b"]).is_err());
         // ... and after `--` the target check rejects it.
-        let Cmd::Compare {
-            cmd: CompareCmd::Targets(a),
-        } = parse(&["compare", "targets", "--", "-oProxyCommand=x", "b"])
-            .unwrap()
-            .cmd
-        else {
-            panic!()
-        };
+        let a = compare_args(&["--", "-oProxyCommand=x", "b"]);
         assert!(
             compare_targets(&a)
                 .unwrap_err()
@@ -535,17 +497,7 @@ mod tests {
     }
 
     fn options(args: &[&str]) -> Option<FileOptions> {
-        let args: Vec<&str> = std::iter::once("compare")
-            .chain(["targets"])
-            .chain(args.iter().copied())
-            .chain(["a", "b"])
-            .collect();
-        let Cmd::Compare {
-            cmd: CompareCmd::Targets(a),
-        } = parse(&args).unwrap().cmd
-        else {
-            panic!()
-        };
+        let a = compare_args(&[args, &["a", "b"]].concat());
         file_options(&a).unwrap()
     }
 
@@ -572,12 +524,7 @@ mod tests {
 
     #[test]
     fn checks_by_default() {
-        let Cmd::Compare {
-            cmd: CompareCmd::Targets(a),
-        } = parse(&["compare", "targets", "a", "b"]).unwrap().cmd
-        else {
-            panic!()
-        };
+        let a = compare_args(&["a", "b"]);
         assert!(a.check == [Check::Packages, Check::Filesystem]);
     }
 
@@ -753,11 +700,7 @@ mod tests {
 
     #[test]
     fn connection_options() {
-        let Cmd::Compare {
-            cmd: CompareCmd::Targets(a),
-        } = parse(&[
-            "compare",
-            "targets",
+        let a = compare_args(&[
             "--become",
             "su",
             "--parity-collect-path",
@@ -769,27 +712,15 @@ mod tests {
             "--no-diff",
             "a",
             "b",
-        ])
-        .unwrap()
-        .cmd
-        else {
-            panic!()
-        };
-        let o = a.conn.options();
+        ]);
+        let o = &a.conn;
         assert_eq!(o.become_, Become::Su);
         assert_eq!(o.parity_collect_path, "/opt/parity-collect");
         assert_eq!(o.ssh_config, Some("/c".into()));
         assert_eq!(o.ssh_options, ["A=b"]);
         assert!(!file_options(&a).unwrap().unwrap().content);
-        let Cmd::Compare {
-            cmd: CompareCmd::Targets(a),
-        } = parse(&["compare", "targets", "--become", "none", "a", "b"])
-            .unwrap()
-            .cmd
-        else {
-            panic!()
-        };
-        assert_eq!(a.conn.options().become_, Become::None);
+        let a = compare_args(&["--become", "none", "a", "b"]);
+        assert_eq!(a.conn.become_, Become::None);
         assert!(file_options(&a).unwrap().unwrap().content);
     }
 }
