@@ -24,7 +24,7 @@ Paths are opened step by step from `/` with `openat` and `O_NOFOLLOW`, so a syml
 
 Files are opened with `O_NONBLOCK` and checked with `fstat` after opening, so a FIFO swapped in after the `stat` cannot block the walk.
 
-Files on pseudo file systems are never read, since reading them can block (`/proc/kmsg`) or have side effects: proc, sysfs, debugfs, tracefs, securityfs, cgroup, bpf, pstore, configfs, efivarfs, devpts and similar, detected with `fstatfs`. The walk still lists them, with the hash state "pseudo file system".
+Files on pseudo file systems are never read, since reading them can block (`/proc/kmsg`) or have side effects: proc, sysfs, debugfs, tracefs, securityfs, cgroup, bpf, pstore, configfs, efivarfs, devpts and similar, detected with `fstatfs`: once for the file system of the start of a walk, which stays open so that its device number names no other file system meanwhile, and for every file on another one. The walk still lists them, with the hash state "pseudo file system".
 
 ## Walk
 

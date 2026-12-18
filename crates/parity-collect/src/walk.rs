@@ -8,7 +8,7 @@ use parity_proto::pattern::{Decision, RuleSet};
 use parity_proto::{Entry, FileKind, HashState, Response, WalkRequest};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::fs::{self, OpenError};
+use crate::fs::{self, KnownFs, OpenError};
 use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
@@ -40,6 +40,7 @@ pub(crate) fn walk(
         batch: Vec::with_capacity(batch_size),
         batch_size,
         hash_buf: vec![0; 64 * 1024],
+        start_fs: None,
         unchecked: 0,
         closed,
         out,
@@ -66,6 +67,8 @@ struct Walker<'a, 'b> {
     batch_size: usize,
     // Reused for every file that is hashed.
     hash_buf: Vec<u8>,
+    // The file system of the start, which stays open for the whole walk.
+    start_fs: Option<KnownFs>,
     // Entries since the last check for the end of the session.
     unchecked: u32,
     closed: fn() -> bool,
@@ -118,6 +121,7 @@ impl Walker<'_, '_> {
             Ok(st) => st,
             Err(e) => return self.error(start, e),
         };
+        self.start_fs = Some(KnownFs::of(st.st_dev));
         let covered = self.sensitive.matches(start, true);
         let e = self.entry(None, start.to_vec(), &st, covered);
         self.push(e)?;
@@ -217,6 +221,7 @@ impl Walker<'_, '_> {
                         self.req.max_hash_size,
                         self.closed,
                         &mut self.hash_buf,
+                        self.start_fs.as_mut(),
                     )
                 }
             }
@@ -271,8 +276,9 @@ fn hash_file(
     max: u64,
     closed: fn() -> bool,
     buf: &mut [u8],
+    known: Option<&mut KnownFs>,
 ) -> HashState {
-    let (mut file, _) = match fs::open_regular_at(dir, name, max) {
+    let (mut file, _) = match fs::open_regular_at(dir, name, max, known) {
         Ok(x) => x,
         Err(e) => return hash_error(e),
     };

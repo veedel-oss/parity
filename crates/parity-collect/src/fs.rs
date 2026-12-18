@@ -53,6 +53,38 @@ impl From<io::Error> for OpenError {
     }
 }
 
+// The file system of a directory that stays open, and whether it is a pseudo file system, once that was asked. While the directory
+// is open, its device number belongs to no other file system, so a file with that number is on the same one.
+pub(crate) struct KnownFs {
+    dev: libc::dev_t,
+    pseudo: Option<bool>,
+}
+
+impl KnownFs {
+    // `dev` is what `fstat` gave for the open directory.
+    pub(crate) fn of(dev: libc::dev_t) -> Self {
+        KnownFs { dev, pseudo: None }
+    }
+}
+
+// Whether a file with the device `dev` is on a pseudo file system: what `known` holds if the file is on its file system, else what
+// `ask` says.
+fn is_pseudo(
+    known: Option<&mut KnownFs>,
+    dev: libc::dev_t,
+    ask: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let Some(k) = known.filter(|k| k.dev == dev) else {
+        return ask();
+    };
+    if let Some(pseudo) = k.pseudo {
+        return Ok(pseudo);
+    }
+    let pseudo = ask()?;
+    k.pseudo = Some(pseudo);
+    Ok(pseudo)
+}
+
 // Opens a regular file relative to `dir` without following symlinks and
 // checks its size against `max`. Files on pseudo file systems are refused:
 // reading them can block (`/proc/kmsg`) or have side effects.
@@ -60,6 +92,7 @@ pub(crate) fn open_regular_at(
     dir: &OwnedFd,
     name: &CStr,
     max: u64,
+    known: Option<&mut KnownFs>,
 ) -> Result<(std::fs::File, libc::stat), OpenError> {
     let fd = match sys::openat(dir.as_raw_fd(), name, sys::FILE_FLAGS) {
         Ok(fd) => fd,
@@ -70,7 +103,9 @@ pub(crate) fn open_regular_at(
     if sys::file_kind(st.st_mode) != FileKind::Regular {
         return Err(OpenError::NotRegular);
     }
-    if sys::is_pseudo_fs_type(sys::fs_type(fd.as_raw_fd())?) {
+    if is_pseudo(known, st.st_dev, || {
+        Ok(sys::is_pseudo_fs_type(sys::fs_type(fd.as_raw_fd())?))
+    })? {
         return Err(OpenError::PseudoFs);
     }
     let size = st.st_size.cast_unsigned();
@@ -89,7 +124,7 @@ pub(crate) fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::s
         }
         Err(e) => return Err(e.into()),
     };
-    open_regular_at(&dir, &name, max)
+    open_regular_at(&dir, &name, max, None)
 }
 
 // Reads a file in chunks of at most `buf`, stopping with an error if it grows
@@ -120,6 +155,42 @@ pub(crate) fn read_chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_known_file_system_is_asked_once() {
+        let asked = std::cell::Cell::new(0);
+        let ask = |pseudo| {
+            asked.set(asked.get() + 1);
+            Ok(pseudo)
+        };
+        for pseudo in [true, false] {
+            asked.set(0);
+            let mut known = KnownFs::of(7);
+            // Another file system: asked every time, and not remembered.
+            assert_eq!(
+                is_pseudo(Some(&mut known), 8, || ask(!pseudo)).unwrap(),
+                !pseudo
+            );
+            assert_eq!(
+                is_pseudo(Some(&mut known), 7, || ask(pseudo)).unwrap(),
+                pseudo
+            );
+            assert_eq!(
+                is_pseudo(Some(&mut known), 7, || ask(!pseudo)).unwrap(),
+                pseudo
+            );
+            assert_eq!(
+                is_pseudo(Some(&mut known), 8, || ask(!pseudo)).unwrap(),
+                !pseudo
+            );
+            assert_eq!(asked.get(), 3);
+            assert_eq!(is_pseudo(None, 7, || ask(!pseudo)).unwrap(), !pseudo);
+        }
+        // An answer that failed is not remembered.
+        let mut known = KnownFs::of(7);
+        assert!(is_pseudo(Some(&mut known), 7, || Err(io::Error::other("x"))).is_err());
+        assert!(is_pseudo(Some(&mut known), 7, || Ok(true)).unwrap());
+    }
 
     // Hands out its reads one by one, then the end of the file.
     struct Reads(Vec<io::Result<&'static [u8]>>);
