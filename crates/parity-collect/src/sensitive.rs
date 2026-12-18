@@ -87,6 +87,13 @@ impl Sensitive {
         self.builtin.covers(p, is_dir) || self.user.covers(p, is_dir)
     }
 
+    // `matches` for a path in a directory, from what `matches` gave for the directory: only the path itself is still decided.
+    pub(crate) fn matches_below(&self, parent: bool, p: &[u8], is_dir: bool) -> bool {
+        parent
+            || self.builtin.decide(p, is_dir) == Some(true)
+            || self.user.decide(p, is_dir) == Some(true)
+    }
+
     // Whether a file is a hard link of a sensitive file.
     pub fn is_link_of_sensitive(&self, st: &libc::stat) -> bool {
         st.st_nlink > 1 && self.linked.contains(&(st.st_dev, st.st_ino))
@@ -166,6 +173,48 @@ mod tests {
             (b"/", true),
         ] {
             assert!(!s.matches(p, is_dir), "{}", String::from_utf8_lossy(p));
+        }
+    }
+
+    #[test]
+    fn matches_below_the_parent() {
+        let patterns = |p: &[&[u8]]| p.iter().map(|p| p.to_vec()).collect::<Vec<_>>();
+        let s = Sensitive::from_patterns(
+            &patterns(&[b"/s"]),
+            &patterns(&[b"/u/*", b"!/u/open", b"/d/"]),
+        )
+        .unwrap();
+        for (parent, p, is_dir, expected) in [
+            (false, &b"/s"[..], true, true),
+            (false, b"/u/x", false, true),
+            (false, b"/u/open", false, false),
+            (false, b"/other", false, false),
+            (false, b"/d", true, true),
+            (false, b"/d", false, false),
+            (true, b"/s/x", false, true),
+        ] {
+            assert_eq!(
+                s.matches_below(parent, p, is_dir),
+                expected,
+                "{}",
+                p.escape_ascii()
+            );
+        }
+        // As `matches` from the root down.
+        for (p, is_dir) in [
+            (&b"/s/a/b"[..], false),
+            (b"/u/open/x", false),
+            (b"/d/x", true),
+            (b"/other/x", false),
+        ] {
+            let cut = p.iter().rposition(|&b| b == b'/').unwrap();
+            let parent = s.matches(&p[..cut], true);
+            assert_eq!(
+                s.matches_below(parent, p, is_dir),
+                s.matches(p, is_dir),
+                "{}",
+                p.escape_ascii()
+            );
         }
     }
 

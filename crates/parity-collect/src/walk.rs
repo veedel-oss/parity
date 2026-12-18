@@ -109,9 +109,10 @@ impl Walker<'_, '_> {
             Ok(st) => st,
             Err(e) => return self.error(start, e),
         };
-        let e = self.entry(None, start.to_vec(), &st);
+        let covered = self.sensitive.matches(start, true);
+        let e = self.entry(None, start.to_vec(), &st, covered);
         self.push(e)?;
-        self.descend(&fd, start)
+        self.descend(&fd, start, covered)
     }
 
     // Nothing for a path that vanished or a missing start.
@@ -128,6 +129,7 @@ impl Walker<'_, '_> {
         name: &CStr,
         p: Vec<u8>,
         excluded: Decision,
+        parent_covered: bool,
     ) -> io::Result<()> {
         let st = match sys::fstatat(dir.as_raw_fd(), name) {
             Ok(st) => st,
@@ -138,19 +140,21 @@ impl Walker<'_, '_> {
         if excluded.of(is_dir) == Some(true) {
             return Ok(());
         }
-        let e = self.entry(Some((dir, name)), p, &st);
+        let covered = self.sensitive.matches_below(parent_covered, &p, is_dir);
+        let e = self.entry(Some((dir, name)), p, &st, covered);
         if !is_dir {
             return self.push(e);
         }
         let p = e.path.clone();
         self.push(e)?;
         match sys::openat(dir.as_raw_fd(), name, sys::DIR_FLAGS) {
-            Ok(fd) => self.descend(&fd, &p),
+            Ok(fd) => self.descend(&fd, &p, covered),
             Err(e) => self.report(&p, unless_vanished(e)),
         }
     }
 
-    fn descend(&mut self, fd: &OwnedFd, p: &[u8]) -> io::Result<()> {
+    // `covered`: whether a sensitive pattern covers the directory `p`.
+    fn descend(&mut self, fd: &OwnedFd, p: &[u8], covered: bool) -> io::Result<()> {
         let names = match sys::read_dir_names(fd) {
             Ok(n) => n,
             Err(e) => return self.error(p, e),
@@ -166,16 +170,21 @@ impl Walker<'_, '_> {
                 self.error(&child, "path too long")?;
                 continue;
             }
-            self.visit(fd, &name, child, excluded)?;
+            self.visit(fd, &name, child, excluded, covered)?;
         }
         Ok(())
     }
 
-    // `at` is the parent directory and name, `None` for the start.
-    fn entry(&mut self, at: Option<(&OwnedFd, &CStr)>, p: Vec<u8>, st: &libc::stat) -> Entry {
+    // `at` is the parent directory and name, `None` for the start. `covered`: whether a sensitive pattern covers `p`.
+    fn entry(
+        &mut self,
+        at: Option<(&OwnedFd, &CStr)>,
+        p: Vec<u8>,
+        st: &libc::stat,
+        covered: bool,
+    ) -> Entry {
         let kind = sys::file_kind(st.st_mode);
-        let sensitive = self.sensitive.matches(&p, kind == FileKind::Directory)
-            || self.sensitive.is_link_of_sensitive(st);
+        let sensitive = covered || self.sensitive.is_link_of_sensitive(st);
         let reveal = !sensitive || self.req.sensitive.metadata;
         let link_target = match (kind, at, reveal) {
             (FileKind::Symlink, Some((dir, name)), true) => {
