@@ -217,7 +217,7 @@ impl Request {
             3 => Request::DpkgStatus,
             4 => Request::Walk(WalkRequest {
                 path: d.bytes()?,
-                excludes: d.list(4, Decoder::bytes)?,
+                excludes: d.list(Decoder::bytes)?,
                 hash: d.bool()?,
                 max_hash_size: d.u64()?,
                 sensitive: decode_policy(&mut d)?,
@@ -247,7 +247,7 @@ fn encode_policy(e: &mut Encoder, p: &SensitivePolicy) {
 
 fn decode_policy(d: &mut Decoder<'_>) -> Result<SensitivePolicy, Error> {
     Ok(SensitivePolicy {
-        extra: d.list(4, Decoder::bytes)?,
+        extra: d.list(Decoder::bytes)?,
         metadata: d.bool()?,
     })
 }
@@ -292,7 +292,7 @@ impl Response {
             2 => Response::Bye,
             3 => Response::Chunk(d.bytes()?),
             4 => Response::ChunkEnd,
-            5 => Response::Entries(d.list(16, decode_entry)?),
+            5 => Response::Entries(d.list(decode_entry)?),
             6 => Response::WalkError {
                 path: d.bytes()?,
                 message: d.str()?,

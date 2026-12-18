@@ -105,17 +105,8 @@ impl<'a> Decoder<'a> {
     pub fn i64(&mut self) -> Result<i64, Error> {
         Ok(i64::from_be_bytes(self.array()?))
     }
-    // Reads a length and checks that at least `min_item` bytes per item are
-    // left, so a forged length cannot make the reader allocate a huge vector.
-    pub fn len(&mut self, min_item: usize) -> Result<usize, Error> {
-        let n = self.u32()? as usize;
-        if n.saturating_mul(min_item.max(1)) > self.buf.len() {
-            return Err(Error::ShortMessage);
-        }
-        Ok(n)
-    }
     pub fn bytes(&mut self) -> Result<Vec<u8>, Error> {
-        let n = self.len(1)?;
+        let n = self.u32()? as usize;
         Ok(self.raw(n)?.to_vec())
     }
     pub fn str(&mut self) -> Result<String, Error> {
@@ -136,10 +127,9 @@ impl<'a> Decoder<'a> {
     }
     pub fn list<T>(
         &mut self,
-        min_item: usize,
         mut f: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
-        let n = self.len(min_item)?;
+        let n = self.u32()? as usize;
         let mut v = Vec::with_capacity(preallocate::<T>(n, self.buf.len()));
         for _ in 0..n {
             v.push(f(self)?);
@@ -182,7 +172,7 @@ mod tests {
         assert_eq!(d.str().unwrap(), "grüß");
         assert_eq!(d.opt(Decoder::u32).unwrap(), Some(3));
         assert_eq!(d.opt(Decoder::u32).unwrap(), None);
-        assert_eq!(d.list(8, Decoder::u64).unwrap(), vec![1, 2]);
+        assert_eq!(d.list(Decoder::u64).unwrap(), vec![1, 2]);
         d.finish().unwrap();
     }
 
@@ -191,7 +181,7 @@ mod tests {
         let mut d = Decoder::new(&[0xff, 0xff, 0xff, 0xff, 1, 2]);
         assert!(matches!(d.bytes(), Err(Error::ShortMessage)));
         let mut d = Decoder::new(&[0, 0, 0, 2, 1, 2, 3, 4]);
-        assert!(matches!(d.list(8, Decoder::u64), Err(Error::ShortMessage)));
+        assert!(matches!(d.list(Decoder::u64), Err(Error::ShortMessage)));
     }
 
     #[test]
