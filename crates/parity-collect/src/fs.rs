@@ -65,6 +65,11 @@ impl KnownFs {
     pub(crate) fn of(dev: libc::dev_t) -> Self {
         KnownFs { dev, pseudo: None }
     }
+
+    // Whether a file or directory with the device `dev` is on this file system.
+    pub(crate) fn holds(&self, dev: libc::dev_t) -> bool {
+        self.dev == dev
+    }
 }
 
 // Whether a file with the device `dev` is on a pseudo file system: what `known` holds if the file is on its file system, else what
@@ -74,7 +79,7 @@ fn is_pseudo(
     dev: libc::dev_t,
     ask: impl FnOnce() -> io::Result<bool>,
 ) -> io::Result<bool> {
-    let Some(k) = known.filter(|k| k.dev == dev) else {
+    let Some(k) = known.filter(|k| k.holds(dev)) else {
         return ask();
     };
     if let Some(pseudo) = k.pseudo {

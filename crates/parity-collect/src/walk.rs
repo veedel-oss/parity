@@ -40,7 +40,6 @@ pub(crate) fn walk(
         batch: Vec::with_capacity(batch_size),
         batch_size,
         hash_buf: vec![0; 64 * 1024],
-        start_fs: None,
         unchecked: 0,
         closed,
         out,
@@ -67,8 +66,6 @@ struct Walker<'a, 'b> {
     batch_size: usize,
     // Reused for every file that is hashed.
     hash_buf: Vec<u8>,
-    // The file system of the start, which stays open for the whole walk.
-    start_fs: Option<KnownFs>,
     // Entries since the last check for the end of the session.
     unchecked: u32,
     closed: fn() -> bool,
@@ -121,11 +118,10 @@ impl Walker<'_, '_> {
             Ok(st) => st,
             Err(e) => return self.error(start, e),
         };
-        self.start_fs = Some(KnownFs::of(st.st_dev));
         let covered = self.sensitive.matches(start, true);
         let e = self.entry(start.to_vec(), &st, covered);
         self.push(e)?;
-        self.descend(fd, start, covered)
+        self.descend(fd, start, covered, &mut KnownFs::of(st.st_dev))
     }
 
     // Nothing for a path that vanished or a missing start.
@@ -143,6 +139,7 @@ impl Walker<'_, '_> {
         p: Vec<u8>,
         excluded: Decision,
         parent: Option<bool>,
+        known: &mut KnownFs,
     ) -> io::Result<()> {
         let st = match sys::fstatat(dir, name) {
             Ok(st) => st,
@@ -159,7 +156,9 @@ impl Walker<'_, '_> {
             FileKind::Symlink if self.reveals(e.sensitive) => {
                 e.link_target = sys::readlinkat(dir, name).ok();
             }
-            FileKind::Regular if self.req.hash => e.hash = self.hash(dir, name, &st, e.sensitive),
+            FileKind::Regular if self.req.hash => {
+                e.hash = self.hash(dir, name, &st, e.sensitive, known);
+            }
             _ => {}
         }
         if !is_dir {
@@ -167,14 +166,29 @@ impl Walker<'_, '_> {
         }
         let p = e.path.clone();
         self.push(e)?;
-        match sys::openat(dir, name, sys::DIR_FLAGS) {
-            Ok(fd) => self.descend(fd, &p, covered),
-            Err(e) => self.report(&p, unless_vanished(e)),
+        let fd = match sys::openat(dir, name, sys::DIR_FLAGS) {
+            Ok(fd) => fd,
+            Err(e) => return self.report(&p, unless_vanished(e)),
+        };
+        if known.holds(st.st_dev) {
+            return self.descend(fd, &p, covered, known);
+        }
+        // Another file system: known by the device of the open directory, not by that of the name, which can be another by now.
+        match sys::fstat(fd.as_raw_fd()) {
+            Ok(st) => self.descend(fd, &p, covered, &mut KnownFs::of(st.st_dev)),
+            Err(e) => self.error(&p, e),
         }
     }
 
-    // `covered`: whether a sensitive pattern covers the directory `p`.
-    fn descend(&mut self, fd: OwnedFd, p: &[u8], covered: bool) -> io::Result<()> {
+    // `covered`: whether a sensitive pattern covers the directory `p`. `known`: the file system of `fd` or of a directory above it that
+    // is still open.
+    fn descend(
+        &mut self,
+        fd: OwnedFd,
+        p: &[u8],
+        covered: bool,
+        known: &mut KnownFs,
+    ) -> io::Result<()> {
         let (dir, names) = match sys::Dir::read(fd) {
             Ok(x) => x,
             Err(e) => return self.error(p, e),
@@ -200,7 +214,7 @@ impl Walker<'_, '_> {
                 self.error(&child, "path too long")?;
                 continue;
             }
-            self.visit(dir.fd(), &name, child, excluded, sensitive)?;
+            self.visit(dir.fd(), &name, child, excluded, sensitive, known)?;
         }
         Ok(())
     }
@@ -232,7 +246,14 @@ impl Walker<'_, '_> {
     }
 
     // The hash of the regular file `name` in `dir`.
-    fn hash(&mut self, dir: RawFd, name: &CStr, st: &libc::stat, sensitive: bool) -> HashState {
+    fn hash(
+        &mut self,
+        dir: RawFd,
+        name: &CStr,
+        st: &libc::stat,
+        sensitive: bool,
+        known: &mut KnownFs,
+    ) -> HashState {
         // Never for sensitive paths, not even with the metadata opt-in: XXH3 is not built to be hard to reverse, so the hash of a
         // short secret could give the secret away.
         if sensitive {
@@ -242,7 +263,7 @@ impl Walker<'_, '_> {
         if st.st_size.cast_unsigned() > max {
             return HashState::TooLarge;
         }
-        let (mut file, _) = match fs::open_regular_at(dir, name, max, self.start_fs.as_mut()) {
+        let (mut file, _) = match fs::open_regular_at(dir, name, max, Some(known)) {
             Ok(x) => x,
             Err(e) => return hash_error(e),
         };
