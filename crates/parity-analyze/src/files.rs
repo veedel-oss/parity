@@ -431,6 +431,10 @@ fn compare_hashes(
     targets: &[String; 2],
     report: &mut FileReport,
 ) {
+    // Gone from both targets: ignored, like a file that vanishes during the walk.
+    if let [Err((ErrorKind::NotFound, _)), Err((ErrorKind::NotFound, _))] = &results {
+        return;
+    }
     let mut difference = pair.difference;
     if let [Ok((a, _)), Ok((b, _))] = &results {
         if a == b {
@@ -1098,6 +1102,15 @@ mod tests {
     }
 
     #[test]
+    fn files_gone_from_both_targets_are_ignored() {
+        let gone = || failed(ErrorKind::NotFound);
+        let r = hashed([gone(), gone()]);
+        assert_eq!(r.changed_during_run, []);
+        assert!(!r.has_differences());
+        assert_eq!(r.count(), 0);
+    }
+
+    #[test]
     fn hash_errors_are_errors() {
         for kind in [ErrorKind::Io, ErrorKind::InvalidRequest] {
             let r = hashed([Ok(([1; 16], state())), failed(kind)]);
@@ -1137,18 +1150,14 @@ mod tests {
         x.mode = 0o600;
         let targets = ["a", "b"].map(String::from);
         let same = || Ok(([1; 16], state()));
-        for (result, expected, listed) in [
-            (Ok(([2; 16], state())), vec!["mode", "content"], 0),
-            (failed(ErrorKind::NotFound), vec!["mode"], 1),
+        let gone = || failed(ErrorKind::NotFound);
+        for (results, expected, listed) in [
+            ([Ok(([2; 16], state())), same()], vec!["mode", "content"], 0),
+            ([gone(), same()], vec!["mode"], 1),
+            ([gone(), gone()], vec!["mode"], 0),
         ] {
             let mut m = run(vec![x.clone()], vec![f("/etc/a")], &opts());
-            compare_hashes(
-                &m.pairs[0],
-                [result, same()],
-                &opts(),
-                &targets,
-                &mut m.report,
-            );
+            compare_hashes(&m.pairs[0], results, &opts(), &targets, &mut m.report);
             assert_eq!(fields(&m), expected);
             assert_eq!(m.report.changed_during_run.len(), listed);
             assert_eq!(m.report.count(), 1);
