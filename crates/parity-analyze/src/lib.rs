@@ -18,7 +18,7 @@ pub mod packages;
 mod report;
 mod ssh;
 
-use client::Client;
+use client::{Client, on_both};
 use color::{Colors, Style, When};
 use error::{Error, Result};
 use files::FileOptions;
@@ -349,25 +349,21 @@ fn compare_targets(a: &CompareArgs) -> Result<i32> {
     let mut notes = Vec::new();
 
     let packages = if a.check.contains(&Check::Packages) {
-        let (sa, sb) = std::thread::scope(|s| {
-            let h = s.spawn(|| ca.dpkg_packages());
-            let sb = cb.dpkg_packages();
-            (h.join().expect("thread panicked"), sb)
-        });
-        match (sa?, sb?) {
-            (Some(x), Some(y)) => Some(packages::compare(&x, &y)),
-            (x, y) => {
-                let missing: Vec<&str> = [(x.is_none(), &targets[0]), (y.is_none(), &targets[1])]
-                    .iter()
-                    .filter(|(m, _)| *m)
-                    .map(|(_, t)| t.as_str())
-                    .collect();
-                notes.push(format!(
-                    "packages not compared: no dpkg database on {} (package collection supports Debian-based systems only)",
-                    missing.join(" and ")
-                ));
-                None
-            }
+        let lists = on_both(&mut [&mut ca, &mut cb], Client::dpkg_packages)?;
+        if let [Some(x), Some(y)] = &lists {
+            Some(packages::compare(x, y))
+        } else {
+            let missing: Vec<&str> = lists
+                .iter()
+                .zip(&targets)
+                .filter(|(list, _)| list.is_none())
+                .map(|(_, t)| t.as_str())
+                .collect();
+            notes.push(format!(
+                "packages not compared: no dpkg database on {} (package collection supports Debian-based systems only)",
+                missing.join(" and ")
+            ));
+            None
         }
     } else {
         None

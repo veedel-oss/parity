@@ -18,7 +18,7 @@ use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
 
-use crate::client::Transport;
+use crate::client::Client;
 use crate::error::{Error, Result, bail};
 use crate::files::show;
 
@@ -543,7 +543,7 @@ impl Connection {
 
 // Not unit tested: talks to a real ssh process, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-impl Transport for Connection {
+impl Client for Connection {
     fn hostname(&self) -> &str {
         &self.hostname
     }

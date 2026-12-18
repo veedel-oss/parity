@@ -11,7 +11,7 @@ use parity_proto::{
 };
 use serde::Serialize;
 
-use crate::client::{Client, FileResult, WalkItem};
+use crate::client::{Client, FileResult, WalkItem, on_both};
 use crate::error::{Error, Result};
 
 // Where the walk starts.
@@ -472,34 +472,30 @@ pub(crate) fn compare<C: Client + Send>(
         sensitive: opts.sensitive.clone(),
         batch_size: 0,
     };
-    let targets = [
-        conns[0].hostname().to_string(),
-        conns[1].hostname().to_string(),
-    ];
+    let targets = conns.each_ref().map(|c| c.hostname().to_string());
     let [ca, cb] = conns;
-    let mut merged = std::thread::scope(|s| -> Result<Merged> {
-        let mut streams = Vec::new();
-        let mut handles = Vec::new();
-        for (c, t) in [&mut *ca, &mut *cb].into_iter().zip(&targets) {
-            let (tx, rx) = sync_channel(16);
-            let req = req.clone();
-            handles.push(s.spawn(move || {
-                c.walk(req, |item| {
-                    // The receiver only goes away on a panic; keep reading so the
-                    // session stays in step.
-                    let _ = tx.send(item);
-                })
-            }));
-            streams.push(Stream {
-                rx,
-                buf: Vec::new().into_iter(),
-                target: t.clone(),
-                errors: Vec::new(),
+    let merged = std::thread::scope(|s| -> Result<Merged> {
+        let [(mut sa, ha), (mut sb, hb)] =
+            [(&mut *ca, &targets[0]), (&mut *cb, &targets[1])].map(|(c, t)| {
+                let (tx, rx) = sync_channel(16);
+                let req = req.clone();
+                let walk = s.spawn(move || {
+                    c.walk(req, |item| {
+                        // The receiver only goes away on a panic; keep reading so the
+                        // session stays in step.
+                        let _ = tx.send(item);
+                    })
+                });
+                let stream = Stream {
+                    rx,
+                    buf: Vec::new().into_iter(),
+                    target: t.clone(),
+                    errors: Vec::new(),
+                };
+                (stream, walk)
             });
-        }
-        let [mut sa, mut sb]: [Stream; 2] = streams.try_into().ok().expect("two streams");
         let mut m = merge(&mut sa, &mut sb, opts, [&targets[0], &targets[1]]);
-        for h in handles {
+        for h in [ha, hb] {
             h.join().expect("walk thread panicked")?;
         }
         m.report.errors.extend(sa.errors);
@@ -507,9 +503,18 @@ pub(crate) fn compare<C: Client + Send>(
         Ok(m)
     })?;
     // The connections are free again after the scope.
-    fetch_contents(&mut merged, [ca, cb], opts, &targets)?;
-    let mut report = merged.report;
-    report.differences = add_parents(std::mem::take(&mut report.differences));
+    let Merged {
+        mut report,
+        content_candidates,
+    } = merged;
+    fetch_contents(
+        &mut report.differences,
+        &content_candidates,
+        [ca, cb],
+        opts,
+        &targets,
+    )?;
+    report.differences = add_parents(report.differences);
     Ok(report)
 }
 
@@ -561,47 +566,34 @@ fn add_parents(differences: Vec<FileDiff>) -> Vec<FileDiff> {
 }
 
 fn fetch_contents<C: Client + Send>(
-    m: &mut Merged,
-    conns: [&mut C; 2],
+    differences: &mut [FileDiff],
+    candidates: &[usize],
+    mut conns: [&mut C; 2],
     opts: &FileOptions,
     targets: &[String; 2],
 ) -> Result<()> {
-    let [ca, cb] = conns;
-    let candidates = std::mem::take(&mut m.content_candidates);
     for group in candidates.chunks(64) {
-        let paths: Vec<Vec<u8>> = group
-            .iter()
-            .map(|&i| m.report.differences[i].raw_path.clone())
-            .collect();
-        let fetch = |c: &mut C| -> Result<Vec<FileResult>> {
-            paths
+        let [ra, rb] = on_both(&mut conns, |c| -> Result<Vec<FileResult>> {
+            group
                 .iter()
-                .map(|p| {
+                .map(|&i| {
                     c.read_file(ReadFileRequest {
-                        path: p.clone(),
+                        path: differences[i].raw_path.clone(),
                         max_size: opts.max_content_size,
                         sensitive: opts.sensitive.clone(),
                     })
                 })
                 .collect()
-        };
-        let (ra, rb) = std::thread::scope(|s| {
-            let ha = s.spawn(|| fetch(ca));
-            let rb = fetch(cb);
-            (ha.join().expect("fetch thread panicked"), rb)
-        });
-        let (ra, rb) = (ra?, rb?);
+        })?;
         for ((&i, a), b) in group.iter().zip(ra).zip(rb) {
-            let d = &mut m.report.differences[i];
+            let d = &mut differences[i];
             d.content = Some(match (a, b) {
-                (Ok(a), Ok(b)) => content_diff(
-                    [
-                        &show(&[targets[0].as_bytes(), b":", &d.raw_path].concat()),
-                        &show(&[targets[1].as_bytes(), b":", &d.raw_path].concat()),
-                    ],
-                    &a,
-                    &b,
-                ),
+                (Ok(a), Ok(b)) => {
+                    let [la, lb] = targets
+                        .each_ref()
+                        .map(|t| show(&[t.as_bytes(), b":", &d.raw_path].concat()));
+                    content_diff([&la, &lb], &a, &b)
+                }
                 (Err((ErrorKind::Sensitive, _)), _) | (_, Err((ErrorKind::Sensitive, _))) => {
                     Content::Sensitive
                 }
@@ -618,6 +610,7 @@ fn fetch_contents<C: Client + Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::fake::{FakeConnection, entry};
     use parity_proto::pattern::PatternError;
 
     fn opts() -> FileOptions {
@@ -632,23 +625,7 @@ mod tests {
     }
 
     fn e(path: &str, kind: FileKind) -> Entry {
-        Entry {
-            path: path.as_bytes().to_vec(),
-            kind,
-            mode: 0o644,
-            uid: 0,
-            gid: 0,
-            size: Some(1),
-            mtime: Some((1, 0)),
-            link_target: None,
-            rdev: None,
-            hash: if kind == FileKind::Regular {
-                HashState::Xxh3([1; 16])
-            } else {
-                HashState::None
-            },
-            sensitive: false,
-        }
+        entry(path.as_bytes(), kind)
     }
 
     fn f(path: &str) -> Entry {
@@ -1039,8 +1016,6 @@ mod tests {
     #[test]
     fn compare_fetches_differing_contents() {
         use parity_proto::{Request, Response};
-
-        use crate::client::fake::FakeConnection;
 
         // Each side has its own hashes and contents of /etc/a and /etc/s.
         let side = |target: &str, hash: u8, text: &'static str, walk_error: bool| {

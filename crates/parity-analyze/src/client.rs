@@ -19,14 +19,12 @@ pub(crate) enum WalkItem {
     Error { path: Vec<u8>, message: String },
 }
 
-// One message at a time over a session with collect mode.
-pub(crate) trait Transport {
+// A session with collect mode: its connection passes one message at a time, the requests are built on that.
+pub(crate) trait Client {
     fn hostname(&self) -> &str;
     fn send(&mut self, r: &Request) -> Result<()>;
     fn recv(&mut self) -> Result<Response>;
-}
 
-pub(crate) trait Client: Transport {
     fn ping(&mut self) -> Result<()> {
         let nonce = random_nonce()?;
         self.send(&Request::Ping { nonce })?;
@@ -80,11 +78,8 @@ pub(crate) trait Client: Transport {
         let mut error = None;
         let req = WalkRequest {
             path: packages::UPDATES_DIR.to_vec(),
-            excludes: Vec::new(),
-            hash: false,
-            max_hash_size: 0,
-            sensitive: SensitivePolicy::default(),
             batch_size: 500,
+            ..WalkRequest::default()
         };
         self.walk(req, |item| match item {
             WalkItem::Entries(v) => names.extend(v.into_iter().filter_map(|e| {
@@ -92,8 +87,7 @@ pub(crate) trait Client: Transport {
                     .path
                     .strip_prefix(packages::UPDATES_DIR)?
                     .strip_prefix(b"/")?;
-                (e.kind == FileKind::Regular && packages::is_journal_entry(name))
-                    .then(|| e.path.clone())
+                (e.kind == FileKind::Regular && packages::is_journal_entry(name)).then_some(e.path)
             })),
             WalkItem::Error { path, message } => {
                 error.get_or_insert(format!(
@@ -157,16 +151,47 @@ pub(crate) trait Client: Transport {
     }
 }
 
-impl<T: Transport> Client for T {}
+// Runs `f` on both connections at once.
+pub(crate) fn on_both<C: Send, T: Send>(
+    [a, b]: &mut [&mut C; 2],
+    f: impl Fn(&mut C) -> Result<T> + Sync,
+) -> Result<[T; 2]> {
+    let (ra, rb) = std::thread::scope(|s| {
+        let h = s.spawn(|| f(a));
+        let rb = f(b);
+        (h.join().expect("thread panicked"), rb)
+    });
+    Ok([ra?, rb?])
+}
 
 #[cfg(test)]
 pub(crate) mod fake {
     use std::collections::VecDeque;
 
-    use parity_proto::{Request, Response};
+    use parity_proto::{Entry, FileKind, HashState, Request, Response};
 
-    use super::Transport;
+    use super::Client;
     use crate::error::{Error, Result};
+
+    pub(crate) fn entry(path: &[u8], kind: FileKind) -> Entry {
+        Entry {
+            path: path.to_vec(),
+            kind,
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+            size: Some(1),
+            mtime: Some((1, 0)),
+            link_target: None,
+            rdev: None,
+            hash: if kind == FileKind::Regular {
+                HashState::Xxh3([1; 16])
+            } else {
+                HashState::None
+            },
+            sensitive: false,
+        }
+    }
 
     type Answer = Box<dyn FnMut(&Request) -> Vec<Response> + Send>;
 
@@ -192,7 +217,7 @@ pub(crate) mod fake {
         }
     }
 
-    impl Transport for FakeConnection {
+    impl Client for FakeConnection {
         fn hostname(&self) -> &str {
             &self.hostname
         }
@@ -213,26 +238,8 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use parity_proto::HashState;
-
-    use super::fake::FakeConnection;
+    use super::fake::{FakeConnection, entry};
     use super::*;
-
-    fn entry(path: &[u8], kind: FileKind) -> Entry {
-        Entry {
-            path: path.to_vec(),
-            kind,
-            mode: 0o644,
-            uid: 0,
-            gid: 0,
-            size: Some(1),
-            mtime: Some((1, 0)),
-            link_target: None,
-            rdev: None,
-            hash: HashState::None,
-            sensitive: false,
-        }
-    }
 
     fn read(max_size: u64) -> ReadFileRequest {
         ReadFileRequest {
@@ -418,7 +425,7 @@ mod tests {
         let mut c = FakeConnection::new("a", move |r| match r {
             Request::DpkgStatus => vec![Response::Chunk(status.clone()), Response::ChunkEnd],
             Request::Walk(w) => {
-                assert_eq!(w.path, packages::UPDATES_DIR);
+                assert_eq!((&w.path[..], w.batch_size), (packages::UPDATES_DIR, 500));
                 vec![
                     Response::Entries(vec![
                         entry(&in_updates("0002"), FileKind::Regular),
