@@ -87,11 +87,24 @@ impl Sensitive {
         self.builtin.covers(p, is_dir) || self.user.covers(p, is_dir)
     }
 
-    // `matches` for a path in a directory, from what `matches` gave for the directory: only the path itself is still decided.
-    pub(crate) fn matches_below(&self, parent: bool, p: &[u8], is_dir: bool) -> bool {
-        parent
-            || self.builtin.decide(p, is_dir) == Some(true)
-            || self.user.decide(p, is_dir) == Some(true)
+    // What `matches` gives for every path in the directory `dir`, if the directory decides it: all are sensitive below a sensitive
+    // directory, and none where no pattern reaches. `covered`: what `matches` gave for `dir`.
+    pub(crate) fn decides_below(&self, covered: bool, dir: &[u8]) -> Option<bool> {
+        if covered {
+            Some(true)
+        } else if self.may_cover(dir) {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
+    // `matches` for a path in a directory, from what `decides_below` gave for the directory: else only the path itself is decided.
+    pub(crate) fn matches_below(&self, parent: Option<bool>, p: &[u8], is_dir: bool) -> bool {
+        parent.unwrap_or_else(|| {
+            self.builtin.decide(p, is_dir) == Some(true)
+                || self.user.decide(p, is_dir) == Some(true)
+        })
     }
 
     // Whether a file is a hard link of a sensitive file.
@@ -177,6 +190,31 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_decides_for_its_children() {
+        let s = Sensitive::from_patterns(
+            &[b"/s/*/key".to_vec()],
+            &[b"/u".to_vec(), b"!/n/x".to_vec()],
+        )
+        .unwrap();
+        assert_eq!(s.decides_below(true, b"/other"), Some(true));
+        for (dir, expected) in [
+            (&b"/"[..], None),
+            (b"/s", None),
+            (b"/s/a", None),
+            (b"/u", None),
+            (b"/other", Some(false)),
+            (b"/n", Some(false)),
+        ] {
+            assert_eq!(
+                s.decides_below(false, dir),
+                expected,
+                "{}",
+                dir.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
     fn matches_below_the_parent() {
         let patterns = |p: &[&[u8]]| p.iter().map(|p| p.to_vec()).collect::<Vec<_>>();
         let s = Sensitive::from_patterns(
@@ -185,13 +223,14 @@ mod tests {
         )
         .unwrap();
         for (parent, p, is_dir, expected) in [
-            (false, &b"/s"[..], true, true),
-            (false, b"/u/x", false, true),
-            (false, b"/u/open", false, false),
-            (false, b"/other", false, false),
-            (false, b"/d", true, true),
-            (false, b"/d", false, false),
-            (true, b"/s/x", false, true),
+            (None, &b"/s"[..], true, true),
+            (None, b"/u/x", false, true),
+            (None, b"/u/open", false, false),
+            (None, b"/other", false, false),
+            (None, b"/d", true, true),
+            (None, b"/d", false, false),
+            (Some(true), b"/s/x", false, true),
+            (Some(false), b"/u/x", false, false),
         ] {
             assert_eq!(
                 s.matches_below(parent, p, is_dir),
@@ -208,7 +247,7 @@ mod tests {
             (b"/other/x", false),
         ] {
             let cut = p.iter().rposition(|&b| b == b'/').unwrap();
-            let parent = s.matches(&p[..cut], true);
+            let parent = s.decides_below(s.matches(&p[..cut], true), &p[..cut]);
             assert_eq!(
                 s.matches_below(parent, p, is_dir),
                 s.matches(p, is_dir),

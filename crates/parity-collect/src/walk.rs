@@ -142,7 +142,7 @@ impl Walker<'_, '_> {
         name: &CStr,
         p: Vec<u8>,
         excluded: Decision,
-        parent_covered: bool,
+        parent: Option<bool>,
     ) -> io::Result<()> {
         let st = match sys::fstatat(dir, name) {
             Ok(st) => st,
@@ -153,7 +153,7 @@ impl Walker<'_, '_> {
         if excluded.of(is_dir) == Some(true) {
             return Ok(());
         }
-        let covered = self.sensitive.matches_below(parent_covered, &p, is_dir);
+        let covered = self.sensitive.matches_below(parent, &p, is_dir);
         let mut e = self.entry(p, &st, covered);
         match e.kind {
             FileKind::Symlink if self.reveals(e.sensitive) => {
@@ -179,10 +179,20 @@ impl Walker<'_, '_> {
             Ok(x) => x,
             Err(e) => return self.error(p, e),
         };
+        // Asked once for the directory: no rule reaches into most of them, and then no child is matched against the rules.
+        let excludable = self.excludes.may_cover_at_or_below(p);
+        let sensitive = self.sensitive.decides_below(covered, p);
         for name in names {
             let child = path::join(p, name.as_bytes());
             // Excluded as a file and as a directory, the kind does not matter: skip it unstat'ed, as a mount point whose server is gone would hang.
-            let excluded = self.excludes.decide_kinds(&child);
+            let excluded = if excludable {
+                self.excludes.decide_kinds(&child)
+            } else {
+                Decision {
+                    file: None,
+                    dir: None,
+                }
+            };
             if excluded.file == Some(true) && excluded.dir == Some(true) {
                 continue;
             }
@@ -190,7 +200,7 @@ impl Walker<'_, '_> {
                 self.error(&child, "path too long")?;
                 continue;
             }
-            self.visit(dir.fd(), &name, child, excluded, covered)?;
+            self.visit(dir.fd(), &name, child, excluded, sensitive)?;
         }
         Ok(())
     }

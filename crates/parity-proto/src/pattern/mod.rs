@@ -91,7 +91,7 @@ impl RuleSet {
         !self.rules.is_empty() && self.verdicts(&names(path), is_dir).contains(&Some(true))
     }
 
-    // Whether a rule without `!` can match `path` or a path below it, by names only. For the scan for hard links.
+    // Whether a rule without `!` can match `path` or a path below it, by names only: if not, no rule decides a path below it as covered.
     pub fn may_cover_at_or_below(&self, path: &[u8]) -> bool {
         let names = names(path);
         self.rules
