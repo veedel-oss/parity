@@ -95,9 +95,11 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
                 send(&mut write, &Response::Bye).map_err(werr)?;
                 return Ok(End::Request);
             }
-            Request::DpkgStatus => {
-                send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut write)
-            }
+            Request::DpkgStatus => send_opened(
+                fs::open_regular(&config.dpkg_status, MAX_DPKG_STATUS),
+                MAX_DPKG_STATUS,
+                &mut write,
+            ),
             Request::Walk(w) => match cache.get(config, &w.sensitive.extra, || walk::check(&w)) {
                 Ok((s, excludes)) => walk::walk(&w, excludes, s, config.output_closed, &mut |r| {
                     send(&mut write, &r)
@@ -168,22 +170,25 @@ fn read_file(
     if sensitive.matches(&r.path, false) {
         return send(write, &error(ErrorKind::Sensitive, SENSITIVE));
     }
-    send_file(&r.path, r.limit(), Some(sensitive), write)
-}
-
-fn send_file(
-    p: &[u8],
-    max: u64,
-    sensitive: Option<&Sensitive>,
-    write: &mut Payloads<'_>,
-) -> io::Result<()> {
-    let (mut file, st) = match fs::open_regular(p, max) {
-        Ok(x) => x,
-        Err(e) => return send(write, &open_error(e)),
-    };
-    if sensitive.is_some_and(|s| s.is_link_of_sensitive(&st)) {
+    let opened = fs::open_regular(&r.path, r.limit());
+    if let Ok((_, st)) = &opened
+        && sensitive.is_link_of_sensitive(st)
+    {
         return send(write, &error(ErrorKind::Sensitive, SENSITIVE));
     }
+    send_opened(opened, r.limit(), write)
+}
+
+// Sends the content of a file that was opened with the limit `max`, or why it was not opened.
+fn send_opened(
+    opened: Result<(std::fs::File, libc::stat), OpenError>,
+    max: u64,
+    write: &mut Payloads<'_>,
+) -> io::Result<()> {
+    let mut file = match opened {
+        Ok((file, _)) => file,
+        Err(e) => return send(write, &open_error(e)),
+    };
     let mut buf = vec![0u8; parity_proto::CHUNK_SIZE];
     match fs::read_chunks(&mut file, max, &mut buf, |b| {
         write(&Response::encode_chunk(b))
