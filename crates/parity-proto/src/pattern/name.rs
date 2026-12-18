@@ -50,16 +50,15 @@ fn member(item: &ClassItem, b: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::Rule;
-    use super::super::parse::Name;
     use super::*;
 
     // Matches `name` against the single name of the pattern `/<pattern>`.
     fn glob(pattern: &[u8], name: &[u8]) -> bool {
         let rule = Rule::parse(&[b"/", pattern].concat()).unwrap();
-        let [Name::Tokens(tokens)] = rule.names.as_slice() else {
-            panic!("{} is not one name of tokens", pattern.escape_ascii());
-        };
-        matches(tokens, name)
+        match rule.parts.as_slice() {
+            [part] if part.len() == 1 => matches(&part[0], name),
+            _ => panic!("{} is not one name of tokens", pattern.escape_ascii()),
+        }
     }
 
     fn check(cases: &[(&[u8], &[u8], bool)]) {

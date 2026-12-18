@@ -47,13 +47,8 @@ impl std::fmt::Display for PatternError {
     }
 }
 
-// One name of a pattern, between two `/`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Name {
-    // A name of two or more `*` and nothing else.
-    AnyNames,
-    Tokens(Vec<Token>),
-}
+// Names of a pattern that follow each other, each as its tokens: what stands between two `**` names.
+pub(crate) type Part = Vec<Vec<Token>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Token {
@@ -158,11 +153,11 @@ impl Rule {
         if p.is_empty() {
             return Err(PatternError::OnlySlash);
         }
-        let (names, dir_only) = names(p)?;
+        let (parts, dir_only) = parts(p)?;
         Ok(Rule {
             negated,
             dir_only,
-            names,
+            parts,
         })
     }
 }
@@ -185,16 +180,24 @@ fn trim(mut p: &[u8]) -> &[u8] {
     &p[..kept]
 }
 
-// The names after the leading `/`, and whether a trailing `/` ends them.
-fn names(mut p: &[u8]) -> Result<(Vec<Name>, bool), PatternError> {
-    let mut names = Vec::new();
+// The names after the leading `/`, as the parts between the `**` names, and whether a trailing `/` ends them.
+fn parts(mut p: &[u8]) -> Result<(Vec<Part>, bool), PatternError> {
+    let mut parts = Vec::new();
+    let mut part = Part::new();
+    let mut add = |tokens, stars| -> Result<(), PatternError> {
+        match name(tokens, stars)? {
+            Some(tokens) => part.push(tokens),
+            None => parts.push(std::mem::take(&mut part)),
+        }
+        Ok(())
+    };
     let mut tokens = Vec::new();
     let mut stars = 0;
     while let Some((&b, rest)) = p.split_first() {
         p = rest;
         match b {
             b'/' => {
-                names.push(name(std::mem::take(&mut tokens), stars)?);
+                add(std::mem::take(&mut tokens), stars)?;
                 stars = 0;
             }
             b'\\' => {
@@ -223,18 +226,19 @@ fn names(mut p: &[u8]) -> Result<(Vec<Name>, bool), PatternError> {
     // Nothing after the last `/`: it is a trailing one.
     let dir_only = tokens.is_empty();
     if !dir_only {
-        names.push(name(tokens, stars)?);
+        add(tokens, stars)?;
     }
-    Ok((names, dir_only))
+    parts.push(part);
+    Ok((parts, dir_only))
 }
 
-// `stars` is the number of `*` the name has.
-fn name(tokens: Vec<Token>, stars: usize) -> Result<Name, PatternError> {
+// The tokens of a name, None for a `**` name: two or more `*` and nothing else. `stars` is the number of `*` the name has.
+fn name(tokens: Vec<Token>, stars: usize) -> Result<Option<Vec<Token>>, PatternError> {
     match tokens.as_slice() {
         [] => Err(PatternError::EmptyName),
         [Token::Byte(b'.')] | [Token::Byte(b'.'), Token::Byte(b'.')] => Err(PatternError::DotName),
-        [Token::AnyRun] if stars > 1 => Ok(Name::AnyNames),
-        _ => Ok(Name::Tokens(tokens)),
+        [Token::AnyRun] if stars > 1 => Ok(None),
+        _ => Ok(Some(tokens)),
     }
 }
 
@@ -311,11 +315,25 @@ fn posix(p: &[u8]) -> Result<Option<(PosixClass, &[u8])>, PatternError> {
 mod tests {
     use super::*;
 
+    // One name of a pattern, between two `/`.
+    enum Name {
+        // A `**` name.
+        AnyNames,
+        Tokens(Vec<Token>),
+    }
+
     fn rule(negated: bool, dir_only: bool, names: Vec<Name>) -> Rule {
+        let mut parts = vec![Part::new()];
+        for name in names {
+            match name {
+                Name::AnyNames => parts.push(Part::new()),
+                Name::Tokens(tokens) => parts.last_mut().unwrap().push(tokens),
+            }
+        }
         Rule {
             negated,
             dir_only,
-            names,
+            parts,
         }
     }
 

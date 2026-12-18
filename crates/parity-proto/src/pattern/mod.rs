@@ -3,8 +3,8 @@
 mod name;
 mod parse;
 
-use parse::Name;
 pub use parse::{MAX_PATTERN, PatternError};
+use parse::{Part, Token};
 
 // One pattern, as [`Rule::parse`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +13,8 @@ pub struct Rule {
     negated: bool,
     // A trailing `/`: the rule matches directories only.
     dir_only: bool,
-    names: Vec<Name>,
+    // What stands between the `**` names, so one part more than the rule has of them.
+    parts: Vec<Part>,
 }
 
 // What the last rule that matches a path itself decides, as a file and as a directory: `Some(true)` covered, `Some(false)` lifted by
@@ -93,14 +94,9 @@ impl RuleSet {
     // Whether a rule without `!` can match `path` or a path below it, by names only. For the scan for hard links.
     pub fn may_cover_at_or_below(&self, path: &[u8]) -> bool {
         let names = names(path);
-        self.rules.iter().filter(|r| !r.negated).any(|r| {
-            let first = r
-                .names
-                .split(|n| *n == Name::AnyNames)
-                .next()
-                .unwrap_or_default();
-            fits(first, &names)
-        })
+        self.rules
+            .iter()
+            .any(|r| !r.negated && r.parts.first().is_some_and(|first| fits(first, &names)))
     }
 
     // For each depth of `names` from the top, the root first, what the last rule that matches the names down to it decides.
@@ -114,7 +110,7 @@ impl RuleSet {
 }
 
 impl Rule {
-    // Calls `hit` with each depth of `names` where the rule matches, in one pass: the parts before the last `AnyNames` each
+    // Calls `hit` with each depth of `names` where the rule matches, in one pass: the parts before the last `**` name each
     // where they first fit, then the part after it at every depth where it starts at or after them.
     fn decide_depths(&self, names: &[&[u8]], is_dir: bool, mut hit: impl FnMut(usize)) {
         let mut decide = |depth: usize| {
@@ -123,23 +119,24 @@ impl Rule {
                 hit(depth);
             }
         };
-        let mut parts = self.names.split(|n| *n == Name::AnyNames);
-        let first = parts.next().unwrap_or_default();
+        let Some((first, parts)) = self.parts.split_first() else {
+            return;
+        };
         let Some(mut rest) = prefix(first, names) else {
             return;
         };
-        let Some(last) = parts.next_back() else {
+        let Some((last, middle)) = parts.split_last() else {
             decide(first.len());
             return;
         };
-        for part in parts {
+        for part in middle {
             let Some(after) = first_fit(part, rest) else {
                 return;
             };
             rest = after;
         }
         let end = names.len() - rest.len();
-        // A last `AnyNames` takes one name or more.
+        // A last `**` name takes one name or more.
         let start = if last.is_empty() { end + 1 } else { end };
         for depth in start + last.len()..=names.len() {
             if fits(last, &names[depth - last.len()..depth]) {
@@ -149,21 +146,21 @@ impl Rule {
     }
 }
 
-// Whether `part`, names without `AnyNames`, matches `names` one to one, as far as both go.
-fn fits(part: &[Name], names: &[&[u8]]) -> bool {
+// Whether `part` matches `names` one to one, as far as both go.
+fn fits(part: &[Vec<Token>], names: &[&[u8]]) -> bool {
     part.iter()
         .zip(names)
-        .all(|(p, n)| matches!(p, Name::Tokens(t) if name::matches(t, n)))
+        .all(|(tokens, name)| name::matches(tokens, name))
 }
 
 // The names after `part`, if it fits the first ones.
-fn prefix<'a, 'b>(part: &[Name], names: &'a [&'b [u8]]) -> Option<&'a [&'b [u8]]> {
+fn prefix<'a, 'b>(part: &[Vec<Token>], names: &'a [&'b [u8]]) -> Option<&'a [&'b [u8]]> {
     let (head, rest) = names.split_at_checked(part.len())?;
     fits(part, head).then_some(rest)
 }
 
 // The names after `part`, where it first fits.
-fn first_fit<'a, 'b>(part: &[Name], mut names: &'a [&'b [u8]]) -> Option<&'a [&'b [u8]]> {
+fn first_fit<'a, 'b>(part: &[Vec<Token>], mut names: &'a [&'b [u8]]) -> Option<&'a [&'b [u8]]> {
     loop {
         if let Some(rest) = prefix(part, names) {
             return Some(rest);
@@ -406,25 +403,31 @@ mod tests {
         assert_eq!(rules.decide(&path, false), Some(true));
     }
 
-    // The reference for the one pass: a loop over the names that goes back only to the last `AnyNames`.
+    // The reference for the one pass: a loop over the names that goes back only to the last `**` name.
     fn reference(rule: &Rule, names: &[&[u8]], is_dir: bool) -> bool {
         if rule.dir_only && !is_dir {
             return false;
         }
-        let (mut p, mut n) = (rule.names.as_slice(), names);
-        // The rule names after the last `AnyNames` and the path names where they were last tried.
-        let mut any: Option<(&[Name], &[&[u8]])> = None;
+        // The names of the rule in one list, None for a `**` name.
+        let mut flat: Vec<Option<&[Token]>> = Vec::new();
+        for (i, part) in rule.parts.iter().enumerate() {
+            if i > 0 {
+                flat.push(None);
+            }
+            flat.extend(part.iter().map(|tokens| Some(tokens.as_slice())));
+        }
+        let (mut p, mut n) = (flat.as_slice(), names);
+        // The rule names after the last `**` name and the path names where they were last tried.
+        let mut any = None;
         loop {
             match (p.split_first(), n.split_first()) {
-                // A last `AnyNames` takes one name or more.
-                (Some((Name::AnyNames, [])), _) => return !n.is_empty(),
-                (Some((Name::AnyNames, rest)), _) => {
+                // A last `**` name takes one name or more.
+                (Some((None, [])), _) => return !n.is_empty(),
+                (Some((None, rest)), _) => {
                     any = Some((rest, n));
                     p = rest;
                 }
-                (Some((Name::Tokens(tokens), pr)), Some((name, nr)))
-                    if name::matches(tokens, name) =>
-                {
+                (Some((Some(tokens), pr)), Some((name, nr))) if name::matches(tokens, name) => {
                     p = pr;
                     n = nr;
                 }
