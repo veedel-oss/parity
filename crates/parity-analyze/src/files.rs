@@ -29,6 +29,13 @@ pub(crate) struct FileOptions {
     pub max_content_size: u64,
 }
 
+impl FileOptions {
+    // The size up to which a file gets a content diff.
+    fn max_diffed_size(&self) -> u64 {
+        self.max_content_size.min(self.max_hash_size)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct FileReport {
     pub filesystem_root: String,
@@ -163,8 +170,7 @@ impl FileDiff {
         if !opts.content {
             return;
         }
-        let max = opts.max_content_size.min(opts.max_hash_size);
-        if sizes.iter().all(|&s| s <= max) {
+        if sizes.iter().all(|&s| s <= opts.max_diffed_size()) {
             self.fetch = true;
         } else {
             self.content = Some(Content::TooLarge);
@@ -730,7 +736,7 @@ fn fetch_contents<C: Client + Send>(
     let read = |c: &mut C, sink: &mut dyn FnMut(FileResult) -> Result<()>| {
         let reqs = paths.iter().map(|p| ReadFileRequest {
             path: p.clone(),
-            max_size: opts.max_content_size,
+            max_size: opts.max_diffed_size(),
             sensitive: opts.sensitive.clone(),
         });
         c.read_files(reqs, READ_AHEAD, &mut *sink)
@@ -1532,6 +1538,29 @@ mod tests {
         for c in [a, b] {
             // The walk, the hashes in one request, then the first files in one go.
             assert_eq!(c.sent_after[..4], [0, 2, 3, 3]);
+        }
+    }
+
+    #[test]
+    fn contents_are_read_up_to_the_smaller_limit() {
+        for (max_content_size, max_hash_size) in [(9, 5), (5, 9)] {
+            let limits = FileOptions {
+                max_hash_size,
+                max_content_size,
+                ..opts()
+            };
+            let mut m = run(vec![sized("/etc/a", 1)], vec![sized("/etc/a", 2)], &limits);
+            let targets = ["a", "b"].map(String::from);
+            let [mut a, mut b] =
+                ["a", "b"].map(|t| FakeConnection::new(t, |_| vec![Response::ChunkEnd]));
+            let differences = &mut m.report.differences;
+            fetch_contents(differences, [&mut a, &mut b], &limits, &targets).unwrap();
+            for c in [a, b] {
+                let [Request::ReadFile(r)] = &c.sent[..] else {
+                    panic!("{:?}", c.sent)
+                };
+                assert_eq!(r.max_size, 5);
+            }
         }
     }
 
