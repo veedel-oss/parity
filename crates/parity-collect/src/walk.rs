@@ -5,7 +5,7 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
 use parity_proto::pattern::{Decision, RuleSet};
-use parity_proto::{Entry, ErrorKind, FileKind, HashState, Response, WalkRequest};
+use parity_proto::{Entry, FileKind, HashState, Response, WalkRequest};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::fs::{self, OpenError};
@@ -18,23 +18,15 @@ pub(crate) const DEFAULT_BATCH: u32 = 500;
 
 pub(crate) type Sink<'a> = dyn FnMut(Response) -> io::Result<()> + 'a;
 
-// Returns only write errors and `closed`; problems with the request or the
-// file system are reported over `out`.
+// Walks for a request that `check` accepted, with the excludes it returned. Returns only write errors and `closed`; problems
+// with the file system are reported over `out`.
 pub(crate) fn walk(
     req: &WalkRequest,
+    excludes: RuleSet,
     sensitive: &Sensitive,
     closed: fn() -> bool,
     out: &mut Sink<'_>,
 ) -> io::Result<()> {
-    let excludes = match check(req) {
-        Ok(x) => x,
-        Err(message) => {
-            return out(Response::Error {
-                kind: ErrorKind::InvalidRequest,
-                message,
-            });
-        }
-    };
     let batch_size = match req.batch_size {
         0 => DEFAULT_BATCH,
         n => n.min(MAX_BATCH),
@@ -55,7 +47,7 @@ pub(crate) fn walk(
 }
 
 // Checks the limits and the path of a request and returns its excludes as rules.
-fn check(req: &WalkRequest) -> Result<RuleSet, String> {
+pub(crate) fn check(req: &WalkRequest) -> Result<RuleSet, String> {
     if req.excludes.len() > MAX_EXCLUDES {
         return Err(format!("more than {MAX_EXCLUDES} excludes"));
     }

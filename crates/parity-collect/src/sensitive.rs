@@ -36,7 +36,7 @@ pub const BUILTIN: &[&str] = &[
 
 pub const MAX_EXTRA: usize = 256;
 
-// The built-in patterns, as [`Sensitive::new`] takes them.
+// The built-in patterns, as [`Sensitive::from_patterns`] takes them.
 pub fn builtin() -> Vec<Vec<u8>> {
     BUILTIN.iter().map(|p| p.as_bytes().to_vec()).collect()
 }
@@ -51,27 +51,8 @@ pub struct Sensitive {
 }
 
 impl Sensitive {
-    // Builds the list from the patterns that always apply and the extra patterns of a request, and looks for hard links to sensitive
-    // files at and below `root`, a validated path.
-    pub fn new(
-        builtin: &[Vec<u8>],
-        extra: &[Vec<u8>],
-        root: &[u8],
-        closed: fn() -> bool,
-    ) -> Result<Self, String> {
-        let mut s = Self::from_patterns(builtin, extra)?;
-        let mut linked = HashSet::new();
-        if s.may_cover(root)
-            && let Ok(fd) = fs::open_dir(root)
-        {
-            s.scan(&fd, root, closed, &mut linked)?;
-        }
-        s.linked = linked;
-        Ok(s)
-    }
-
-    // The patterns only, without looking for hard links: opens no file.
-    fn from_patterns(builtin: &[Vec<u8>], extra: &[Vec<u8>]) -> Result<Self, String> {
+    // The list from the patterns that always apply and the extra patterns of a request, without looking for hard links: opens no file.
+    pub(crate) fn from_patterns(builtin: &[Vec<u8>], extra: &[Vec<u8>]) -> Result<Self, String> {
         if extra.len() > MAX_EXTRA {
             return Err(format!("more than {MAX_EXTRA} sensitive patterns"));
         }
@@ -88,6 +69,18 @@ impl Sensitive {
             user: parse(extra)?,
             linked: HashSet::new(),
         })
+    }
+
+    // Looks for hard links to sensitive files at and below `root`, a validated path.
+    pub(crate) fn scan_links(&mut self, root: &[u8], closed: fn() -> bool) -> Result<(), String> {
+        let mut linked = HashSet::new();
+        if self.may_cover(root)
+            && let Ok(fd) = fs::open_dir(root)
+        {
+            self.scan(&fd, root, closed, &mut linked)?;
+        }
+        self.linked = linked;
+        Ok(())
     }
 
     pub fn matches(&self, p: &[u8], is_dir: bool) -> bool {

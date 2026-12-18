@@ -98,14 +98,18 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             Request::DpkgStatus => {
                 send_file(&config.dpkg_status, MAX_DPKG_STATUS, None, &mut write)
             }
-            Request::Walk(w) => match cache.get(config, &w.sensitive.extra) {
-                Ok(s) => walk::walk(&w, s, config.output_closed, &mut |r| send(&mut write, &r)),
+            Request::Walk(w) => match cache.get(config, &w.sensitive.extra, || walk::check(&w)) {
+                Ok((s, excludes)) => walk::walk(&w, excludes, s, config.output_closed, &mut |r| {
+                    send(&mut write, &r)
+                }),
                 Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
             },
-            Request::ReadFile(r) => match cache.get(config, &r.sensitive.extra) {
-                Ok(s) => read_file(&r, s, &mut write),
-                Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
-            },
+            Request::ReadFile(r) => {
+                match cache.get(config, &r.sensitive.extra, || path::validate(&r.path)) {
+                    Ok((s, ())) => read_file(&r, s, &mut write),
+                    Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
+                }
+            }
         }
         .map_err(werr)?;
     }
@@ -119,17 +123,23 @@ struct SensitiveCache {
 }
 
 impl SensitiveCache {
-    fn get(&mut self, config: &Config, extra: &[Vec<u8>]) -> Result<&Sensitive, String> {
-        if self.current.as_ref().is_none_or(|(e, _)| e != extra) {
-            let s = Sensitive::new(
-                &config.sensitive,
-                extra,
-                &config.scan_root,
-                config.output_closed,
-            )?;
+    // The list with what `check` returns for the rest of the request. A request that the patterns or `check` refuse costs no scan.
+    fn get<T>(
+        &mut self,
+        config: &Config,
+        extra: &[Vec<u8>],
+        check: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(&Sensitive, T), String> {
+        let checked = if self.current.as_ref().is_none_or(|(e, _)| e != extra) {
+            let mut s = Sensitive::from_patterns(&config.sensitive, extra)?;
+            let checked = check()?;
+            s.scan_links(&config.scan_root, config.output_closed)?;
             self.current = Some((extra.to_vec(), s));
-        }
-        Ok(&self.current.as_ref().expect("just set").1)
+            checked
+        } else {
+            check()?
+        };
+        Ok((&self.current.as_ref().expect("just set").1, checked))
     }
 }
 
@@ -149,14 +159,12 @@ fn error(kind: ErrorKind, message: impl Into<String>) -> Response {
 
 const SENSITIVE: &str = "the content of sensitive paths is never sent";
 
+// `r` has a validated path.
 fn read_file(
     r: &ReadFileRequest,
     sensitive: &Sensitive,
     write: &mut Payloads<'_>,
 ) -> io::Result<()> {
-    if let Err(e) = path::validate(&r.path) {
-        return send(write, &error(ErrorKind::InvalidRequest, e));
-    }
     if sensitive.matches(&r.path, false) {
         return send(write, &error(ErrorKind::Sensitive, SENSITIVE));
     }

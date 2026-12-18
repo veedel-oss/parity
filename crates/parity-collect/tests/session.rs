@@ -1084,6 +1084,55 @@ fn the_scan_for_hard_links_stops_when_the_session_has_ended() {
     assert_scan_closed(&closed, t.bytes("sub/a.conf"), vec![t.pattern("secret")]);
 }
 
+// With the session ended, a scan would answer "session closed": the request is refused before it.
+#[test]
+fn an_invalid_request_starts_no_scan() {
+    let t = fixture("noscan");
+    let closed = Config {
+        output_closed: || true,
+        ..scanning(&t)
+    };
+    let sensitive = SensitivePolicy {
+        extra: vec![t.pattern("secret")],
+        metadata: false,
+    };
+    let walk = |path: &[u8], excludes: Vec<Vec<u8>>| {
+        Request::Walk(WalkRequest {
+            path: path.to_vec(),
+            excludes,
+            sensitive: sensitive.clone(),
+            ..Default::default()
+        })
+    };
+    let reqs = [
+        read_request(b"relative".to_vec(), 100, sensitive.extra.clone(), false),
+        walk(b"relative", vec![]),
+        walk(&t.bytes(""), vec![b"relative".to_vec()]),
+        // The sensitive patterns are checked first.
+        read_request(b"relative".to_vec(), 100, vec![b"relative".to_vec()], false),
+    ];
+    let (_, _, resp) = session_in(&closed, Some(hello()), &reqs);
+    let messages: Vec<&str> = resp
+        .iter()
+        .map(|r| match r {
+            Response::Error {
+                kind: ErrorKind::InvalidRequest,
+                message,
+            } => message.as_str(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "path is not absolute: relative",
+            "path is not absolute: relative",
+            "invalid exclude: does not start with '/' (any depth is '/**/name')",
+            "invalid sensitive pattern: does not start with '/' (any depth is '/**/name')",
+        ]
+    );
+}
+
 // The scan checks for the end of the session at every name it stats.
 #[test]
 fn the_scan_for_hard_links_stops_between_files_when_the_session_has_ended() {
