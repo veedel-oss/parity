@@ -131,8 +131,7 @@ pub trait Client: Transport {
     }
 
     fn read_file(&mut self, req: ReadFileRequest) -> Result<FileResult> {
-        // Collect mode sends at most MAX_READ, whatever was asked for.
-        let max = req.max_size.min(MAX_READ);
+        let max = req.limit();
         self.send(&Request::ReadFile(req))?;
         self.chunks(max)
     }

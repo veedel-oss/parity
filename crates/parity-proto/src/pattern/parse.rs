@@ -384,8 +384,8 @@ mod tests {
     #[test]
     fn flags() {
         let parse = |p: &[u8]| Rule::parse(p).unwrap();
-        assert!(parse(b"!/a").negated());
-        assert!(!parse(b"/a").negated());
+        assert!(parse(b"!/a").negated);
+        assert!(!parse(b"/a").negated);
         assert!(parse(b"/a/").dir_only);
         assert!(parse(b"/a/**/").dir_only);
         assert!(!parse(b"/a").dir_only);

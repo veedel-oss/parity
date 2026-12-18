@@ -97,30 +97,27 @@ mod tests {
         );
     }
 
-    // Returns the queued results of `read` in turn, then the bytes.
-    struct Script(Vec<std::io::Result<()>>, &'static [u8]);
+    // Fails the first `read` with the error, then returns the bytes.
+    struct Script(Option<std::io::Error>, &'static [u8]);
 
     impl Read for Script {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if !self.0.is_empty() {
-                self.0.remove(0)?;
+            match self.0.take() {
+                Some(e) => Err(e),
+                None => self.1.read(buf),
             }
-            self.1.read(buf)
         }
     }
 
     #[test]
     fn retries_interrupted() {
-        let mut r = Script(
-            vec![Err(ErrorKind::Interrupted.into())],
-            &[0, 0, 0, 1, b'x'],
-        );
+        let mut r = Script(Some(ErrorKind::Interrupted.into()), &[0, 0, 0, 1, b'x']);
         assert_eq!(read_frame(&mut r, 100).unwrap().unwrap(), b"x");
     }
 
     #[test]
     fn read_error() {
-        let mut r = Script(vec![Err(ErrorKind::BrokenPipe.into())], &[0, 0, 0, 1, b'x']);
+        let mut r = Script(Some(ErrorKind::BrokenPipe.into()), &[0, 0, 0, 1, b'x']);
         let e = read_frame(&mut r, 100).unwrap_err();
         assert!(matches!(&e, Error::Io(e) if e.kind() == ErrorKind::BrokenPipe));
         assert!(std::error::Error::source(&e).is_some());

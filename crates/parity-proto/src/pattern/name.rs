@@ -172,7 +172,7 @@ mod tests {
         ]);
     }
 
-    // The cases of the matcher this one replaces.
+    // One-name globs.
     #[test]
     fn globbing() {
         check(&[

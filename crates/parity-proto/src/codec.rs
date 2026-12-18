@@ -77,15 +77,14 @@ impl<'a> Decoder<'a> {
         }
     }
     pub fn raw(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        if self.buf.len() < n {
-            return Err(Error::ShortMessage);
-        }
-        let (head, tail) = self.buf.split_at(n);
+        let (head, tail) = self.buf.split_at_checked(n).ok_or(Error::ShortMessage)?;
         self.buf = tail;
         Ok(head)
     }
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
-        Ok(self.raw(N)?.try_into().expect("length checked"))
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let (head, tail) = self.buf.split_first_chunk().ok_or(Error::ShortMessage)?;
+        self.buf = tail;
+        Ok(*head)
     }
     pub fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.array::<1>()?[0])

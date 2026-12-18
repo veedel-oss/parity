@@ -1,7 +1,7 @@
 //! Messages and their encoding.
 
 use crate::codec::{Decoder, Encoder};
-use crate::{Error, MAGIC, PROTOCOL, Protocol};
+use crate::{Error, MAGIC, MAX_READ, PROTOCOL, Protocol};
 
 // First message in each direction of a session.
 //
@@ -97,6 +97,13 @@ pub struct ReadFileRequest {
     pub sensitive: SensitivePolicy,
 }
 
+impl ReadFileRequest {
+    // What collect mode sends at most, whatever `max_size` asks for.
+    pub fn limit(&self) -> u64 {
+        self.max_size.min(MAX_READ)
+    }
+}
+
 // Answers from collect mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Response {
@@ -111,28 +118,30 @@ pub enum Response {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum ErrorKind {
     // The request could not be decoded or makes no sense.
-    InvalidRequest,
-    NotFound,
+    InvalidRequest = 1,
+    NotFound = 2,
     // The path is sensitive, its content is never sent.
-    Sensitive,
-    TooLarge,
+    Sensitive = 3,
+    TooLarge = 4,
     // The path is not a regular file, or a path component is a symlink.
-    NotRegular,
-    Io,
+    NotRegular = 5,
+    Io = 6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum FileKind {
-    Regular,
-    Directory,
-    Symlink,
-    CharDevice,
-    BlockDevice,
-    Fifo,
-    Socket,
-    Unknown,
+    Regular = 1,
+    Directory = 2,
+    Symlink = 3,
+    CharDevice = 4,
+    BlockDevice = 5,
+    Fifo = 6,
+    Socket = 7,
+    Unknown = 8,
 }
 
 // Content hash of a regular file, or why there is none.
@@ -269,7 +278,7 @@ impl Response {
             Response::WalkEnd => e.u8(7),
             Response::Error { kind, message } => {
                 e.u8(8);
-                e.u8(error_kind_tag(*kind));
+                e.u8(*kind as u8);
                 e.str(message);
             }
         }
@@ -305,17 +314,6 @@ impl Response {
     }
 }
 
-fn error_kind_tag(k: ErrorKind) -> u8 {
-    match k {
-        ErrorKind::InvalidRequest => 1,
-        ErrorKind::NotFound => 2,
-        ErrorKind::Sensitive => 3,
-        ErrorKind::TooLarge => 4,
-        ErrorKind::NotRegular => 5,
-        ErrorKind::Io => 6,
-    }
-}
-
 fn error_kind_from_tag(tag: u8) -> Result<ErrorKind, Error> {
     Ok(match tag {
         1 => ErrorKind::InvalidRequest,
@@ -331,19 +329,6 @@ fn error_kind_from_tag(tag: u8) -> Result<ErrorKind, Error> {
             });
         }
     })
-}
-
-fn kind_tag(k: FileKind) -> u8 {
-    match k {
-        FileKind::Regular => 1,
-        FileKind::Directory => 2,
-        FileKind::Symlink => 3,
-        FileKind::CharDevice => 4,
-        FileKind::BlockDevice => 5,
-        FileKind::Fifo => 6,
-        FileKind::Socket => 7,
-        FileKind::Unknown => 8,
-    }
 }
 
 fn kind_from_tag(tag: u8) -> Result<FileKind, Error> {
@@ -367,7 +352,7 @@ fn kind_from_tag(tag: u8) -> Result<FileKind, Error> {
 
 fn encode_entry(e: &mut Encoder, x: &Entry) {
     e.bytes(&x.path);
-    e.u8(kind_tag(x.kind));
+    e.u8(x.kind as u8);
     e.u32(x.mode);
     e.u32(x.uid);
     e.u32(x.gid);
@@ -408,7 +393,7 @@ fn decode_entry(d: &mut Decoder<'_>) -> Result<Entry, Error> {
         rdev: d.opt(Decoder::u64)?,
         hash: match d.u8()? {
             0 => HashState::None,
-            1 => HashState::Xxh3(d.raw(16)?.try_into().expect("length checked")),
+            1 => HashState::Xxh3(d.array()?),
             2 => HashState::TooLarge,
             3 => HashState::Withheld,
             4 => HashState::Error(d.str()?),
@@ -541,6 +526,20 @@ mod tests {
     }
 
     #[test]
+    fn read_limit() {
+        let limit = |max_size| {
+            ReadFileRequest {
+                path: Vec::new(),
+                max_size,
+                sensitive: policy(),
+            }
+            .limit()
+        };
+        assert_eq!(limit(5), 5);
+        assert_eq!(limit(u64::MAX), MAX_READ);
+    }
+
+    #[test]
     fn all_kinds_round_trip() {
         for k in [
             FileKind::Regular,
@@ -552,7 +551,7 @@ mod tests {
             FileKind::Socket,
             FileKind::Unknown,
         ] {
-            assert_eq!(kind_from_tag(kind_tag(k)).unwrap(), k);
+            assert_eq!(kind_from_tag(k as u8).unwrap(), k);
         }
         for k in [
             ErrorKind::InvalidRequest,
@@ -562,7 +561,7 @@ mod tests {
             ErrorKind::NotRegular,
             ErrorKind::Io,
         ] {
-            assert_eq!(error_kind_from_tag(error_kind_tag(k)).unwrap(), k);
+            assert_eq!(error_kind_from_tag(k as u8).unwrap(), k);
         }
     }
 

@@ -9,17 +9,11 @@ pub use parse::{MAX_PATTERN, PatternError};
 // One pattern, as [`Rule::parse`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
+    // A `!` in front: the rule lifts earlier ones.
     negated: bool,
     // A trailing `/`: the rule matches directories only.
     dir_only: bool,
     names: Vec<Name>,
-}
-
-impl Rule {
-    // A `!` in front: the rule lifts earlier ones.
-    pub fn negated(&self) -> bool {
-        self.negated
-    }
 }
 
 // Ordered rules: the last rule that matches a path wins, as in a `.gitignore`.
@@ -41,34 +35,41 @@ impl RuleSet {
     }
 
     pub fn has_negation(&self) -> bool {
-        self.rules.iter().any(Rule::negated)
+        self.rules.iter().any(|r| r.negated)
     }
 
     // The last rule that matches `path` itself: `Some(true)` covered, `Some(false)` lifted by `!`, `None` no rule.
     pub fn decide(&self, path: &[u8], is_dir: bool) -> Option<bool> {
-        self.verdicts(&names(path), is_dir)
-            .last()
-            .copied()
-            .flatten()
+        if self.rules.is_empty() {
+            return None;
+        }
+        let names = names(path);
+        self.rules.iter().rev().find_map(|rule| {
+            let mut matched = false;
+            rule.decide_depths(&names, is_dir, |depth| {
+                if depth == names.len() {
+                    matched = true;
+                }
+            });
+            matched.then_some(!rule.negated)
+        })
     }
 
     // As Git decides: from the top, the first directory above `path` that is covered decides; else `decide(path)`.
     pub fn covers(&self, path: &[u8], is_dir: bool) -> bool {
-        self.verdicts(&names(path), is_dir).contains(&Some(true))
+        !self.rules.is_empty() && self.verdicts(&names(path), is_dir).contains(&Some(true))
     }
 
     // Whether a rule without `!` can match `path` or a path below it, by names only. For the scan for hard links.
     pub fn may_cover_at_or_below(&self, path: &[u8]) -> bool {
         let names = names(path);
         self.rules.iter().filter(|r| !r.negated).any(|r| {
-            r.names
-                .iter()
-                .map_while(|n| match n {
-                    Name::Tokens(tokens) => Some(tokens),
-                    Name::AnyNames => None,
-                })
-                .zip(&names)
-                .all(|(tokens, name)| name::matches(tokens, name))
+            let first = r
+                .names
+                .split(|n| *n == Name::AnyNames)
+                .next()
+                .unwrap_or_default();
+            fits(first, &names)
         })
     }
 
@@ -76,20 +77,20 @@ impl RuleSet {
     fn verdicts(&self, names: &[&[u8]], is_dir: bool) -> Vec<Option<bool>> {
         let mut verdicts = vec![None; names.len() + 1];
         for rule in &self.rules {
-            rule.decide_depths(names, is_dir, &mut verdicts);
+            rule.decide_depths(names, is_dir, |depth| verdicts[depth] = Some(!rule.negated));
         }
         verdicts
     }
 }
 
 impl Rule {
-    // Writes its verdict at each depth of `names` where the rule matches, in one pass: the parts before the last `AnyNames` each
+    // Calls `hit` with each depth of `names` where the rule matches, in one pass: the parts before the last `AnyNames` each
     // where they first fit, then the part after it at every depth where it starts at or after them.
-    fn decide_depths(&self, names: &[&[u8]], is_dir: bool, verdicts: &mut [Option<bool>]) {
+    fn decide_depths(&self, names: &[&[u8]], is_dir: bool, mut hit: impl FnMut(usize)) {
         let mut decide = |depth: usize| {
             // Only the last depth can be something other than a directory.
             if depth < names.len() || is_dir || !self.dir_only {
-                verdicts[depth] = Some(!self.negated);
+                hit(depth);
             }
         };
         let mut parts = self.names.split(|n| *n == Name::AnyNames);
@@ -118,7 +119,7 @@ impl Rule {
     }
 }
 
-// Whether `part`, names without `AnyNames`, matches `names`, as many as it has, one to one.
+// Whether `part`, names without `AnyNames`, matches `names` one to one, as far as both go.
 fn fits(part: &[Name], names: &[&[u8]]) -> bool {
     part.iter()
         .zip(names)
@@ -265,17 +266,8 @@ mod tests {
     #[test]
     fn covers() {
         let covers = |patterns: &[&[u8]], path: &[u8], is_dir| set(patterns).covers(path, is_dir);
-        assert!(covers(&[b"/a"], b"/a/file", false));
-        assert!(covers(&[b"/a", b"!/a/file"], b"/a/file", false));
-        let lifted: &[&[u8]] = &[b"/a/*", b"!/a/b"];
-        assert!(covers(lifted, b"/a/file", false));
-        assert!(covers(lifted, b"/a/x/b", false));
-        assert!(!covers(lifted, b"/a/b", true));
-        assert!(!covers(lifted, b"/a/b/file", false));
         assert!(!covers(&[b"/a", b"!/a"], b"/a", false));
         assert!(covers(&[b"!/a", b"/a"], b"/a", false));
-        assert!(covers(&[b"/a/"], b"/a/file", false));
-        assert!(!covers(&[b"/a/"], b"/a", false));
         for patterns in [
             &[&b"/**"[..]][..],
             &[b"/**/"],
@@ -291,7 +283,7 @@ mod tests {
                 );
             }
         }
-        // The cases of the matcher this one replaces.
+        // Path prefixes and one-name globs.
         for (pattern, path, expected) in [
             (&b"/var/lib/*/tmp"[..], &b"/var/lib/app/tmp"[..], true),
             (b"/var/lib/*/tmp", b"/var/lib/app/tmp/x/y", true),

@@ -3,8 +3,8 @@
 use std::io::{self, Read, Write};
 
 use parity_proto::{
-    ErrorKind, Hello, MAX_DPKG_STATUS, MAX_READ, MAX_REQUEST_FRAME, PROTOCOL, ReadFileRequest,
-    Request, Response, read_frame, write_frame,
+    ErrorKind, Hello, MAX_DPKG_STATUS, MAX_REQUEST_FRAME, PROTOCOL, ReadFileRequest, Request,
+    Response, read_frame, write_frame,
 };
 
 use crate::fs::{self, OpenError};
@@ -152,7 +152,7 @@ fn read_file(
     if sensitive.matches(&r.path, false) {
         return send(error(ErrorKind::Sensitive, SENSITIVE));
     }
-    send_file(&r.path, r.max_size.min(MAX_READ), Some(sensitive), send)
+    send_file(&r.path, r.limit(), Some(sensitive), send)
 }
 
 fn send_file(
