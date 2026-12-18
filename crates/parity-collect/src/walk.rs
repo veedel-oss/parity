@@ -15,6 +15,8 @@ use crate::{path, sys};
 pub(crate) const MAX_EXCLUDES: usize = 4096;
 pub(crate) const MAX_BATCH: u32 = 1000;
 pub(crate) const DEFAULT_BATCH: u32 = 500;
+// Entries between two checks for the end of the session, in a walk that does not hash.
+const CLOSED_CHECK: u32 = 32;
 
 pub(crate) type Sink<'a> = dyn FnMut(Response) -> io::Result<()> + 'a;
 
@@ -38,6 +40,7 @@ pub(crate) fn walk(
         batch: Vec::with_capacity(batch_size),
         batch_size,
         hash_buf: vec![0; 64 * 1024],
+        unchecked: 0,
         closed,
         out,
     };
@@ -63,6 +66,8 @@ struct Walker<'a, 'b> {
     batch_size: usize,
     // Reused for every file that is hashed.
     hash_buf: Vec<u8>,
+    // Entries since the last check for the end of the session.
+    unchecked: u32,
     closed: fn() -> bool,
     out: &'a mut Sink<'b>,
 }
@@ -77,10 +82,14 @@ impl Walker<'_, '_> {
     }
 
     fn push(&mut self, e: Entry) -> io::Result<()> {
-        // Without this, a walk would go on until the batch is full and its
-        // write fails, which can take long on a slow disk.
-        if (self.closed)() {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "session closed"));
+        // Without this, a walk would go on until the batch is full and its write fails, which can take long on a slow disk. The check
+        // is a system call, as much as the entry costs without a hash: with one, an entry can take long, so each is checked.
+        self.unchecked += 1;
+        if self.req.hash || self.unchecked >= CLOSED_CHECK {
+            self.unchecked = 0;
+            if (self.closed)() {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "session closed"));
+            }
         }
         self.batch.push(e);
         if self.batch.len() >= self.batch_size {

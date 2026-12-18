@@ -491,16 +491,15 @@ fn walk_streams_in_batches() {
 
 #[test]
 fn walk_stops_when_the_session_has_ended() {
-    // The session ends while the 16th entry is walked: the batch of the
-    // first 10 is sent, nothing after it, and the session ends with an error
-    // instead of walking on until the next write fails.
+    // The session ends before the second check, at the 64th entry: the batches of the first 60 are sent, nothing after them, and the
+    // session ends with an error instead of walking on until the next write fails.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closed");
-    for i in 0..25 {
+    for i in 0..99 {
         std::fs::write(t.path(&format!("f{i:02}")), b"").unwrap();
     }
     let closed = Config {
-        output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 15,
+        output_closed: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 1,
         ..config()
     };
     let req = WalkRequest {
@@ -510,7 +509,36 @@ fn walk_stops_when_the_session_has_ended() {
     };
     let (r, _, resp) = session_in(&closed, Some(hello()), &[Request::Walk(req), Request::End]);
     assert!(r.is_err());
-    assert!(matches!(&resp[..], [Response::Entries(v)] if v.len() == 10));
+    assert_eq!(resp.len(), 6);
+    for r in &resp {
+        assert!(matches!(r, Response::Entries(v) if v.len() == 10), "{r:?}");
+    }
+}
+
+#[test]
+fn walk_without_hash_checks_the_session_every_32_entries() {
+    // The path and 63 files: checked at the 32nd and at the 64th entry.
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = TempDir::new("closedevery");
+    for i in 0..63 {
+        std::fs::write(t.path(&format!("f{i:02}")), b"").unwrap();
+    }
+    let counting = Config {
+        output_closed: || {
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        ..config()
+    };
+    let (entries, _, _) = walk_in(
+        &counting,
+        WalkRequest {
+            path: t.bytes(""),
+            ..Default::default()
+        },
+    );
+    assert_eq!(entries.len(), 64);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
 }
 
 #[test]
