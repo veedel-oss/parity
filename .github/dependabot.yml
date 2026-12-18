@@ -12,6 +12,11 @@ updates:
     # github-actions supports only default-days, not the semver-* keys.
     cooldown:
       default-days: 7
+    groups:
+      # CodeQL fails when its actions have different versions.
+      codeql:
+        patterns:
+          - github/codeql-action/*
 
   # The Rust version in rust-toolchain.toml.
   - package-ecosystem: rust-toolchain
