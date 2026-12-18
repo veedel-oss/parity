@@ -118,4 +118,4 @@ The CLI checks the binary itself, in the target's shell, before every session ru
 
 ## End of a session
 
-Collect mode exits on the end of its input and on a failed write. During a walk it also polls stdout for a hangup and ends the walk: after every entry and every 16 MiB of a file when the walk hashes, after every 32 entries when it does not, as the poll then costs as much as the entry.
+Collect mode exits on the end of its input and on a failed write. During a walk it also polls stdout for a hangup and ends the walk: after every file it read for a hash and every 16 MiB of one, and after every 32 entries otherwise, as the poll costs as much as an entry whose file is not read.

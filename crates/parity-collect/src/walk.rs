@@ -83,9 +83,9 @@ impl Walker<'_, '_> {
 
     fn push(&mut self, e: Entry) -> io::Result<()> {
         // Without this, a walk would go on until the batch is full and its write fails, which can take long on a slow disk. The check
-        // is a system call, as much as the entry costs without a hash: with one, an entry can take long, so each is checked.
+        // is a system call, as much as an entry costs whose file is not read: reading one can take long, so `hash` asks for it.
         self.unchecked += 1;
-        if self.req.hash || self.unchecked >= CLOSED_CHECK {
+        if self.unchecked >= CLOSED_CHECK {
             self.unchecked = 0;
             if (self.closed)() {
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "session closed"));
@@ -263,6 +263,8 @@ impl Walker<'_, '_> {
         if st.st_size.cast_unsigned() > max {
             return HashState::TooLarge;
         }
+        // The session is checked after this entry (`push`).
+        self.unchecked = CLOSED_CHECK;
         let (mut file, _) = match fs::open_regular_at(dir, name, max, Some(known)) {
             Ok(x) => x,
             Err(e) => return hash_error(e),

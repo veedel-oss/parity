@@ -536,6 +536,33 @@ fn walk_without_hash_checks_the_session_every_32_entries() {
 }
 
 #[test]
+fn walk_with_hash_checks_the_session_after_every_file_it_read() {
+    // Of 10 entries, 2 files are read: the others are the path, directories, symlinks, a sensitive file and one too large.
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = fixture("closedread");
+    let counting = Config {
+        output_closed: || {
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        ..config()
+    };
+    let (entries, _, _) = walk_in(
+        &counting,
+        WalkRequest {
+            max_hash_size: 1000,
+            ..hashed_walk(t.bytes(""), vec![t.pattern("secret")])
+        },
+    );
+    assert_eq!(entries.len(), 10);
+    let read = entries
+        .iter()
+        .filter(|e| matches!(e.hash, HashState::Xxh3(_)));
+    assert_eq!(read.count(), 2);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn walk_sensitive_metadata_opt_in() {
     let t = fixture("optin");
     let (entries, _, _) = walk(WalkRequest {
@@ -1195,8 +1222,7 @@ fn walk_hashes_files_of_many_chunks() {
 
 #[test]
 fn walk_hash_checks_the_session_every_256_chunks() {
-    // One check per entry, and one per 256 chunks of 64 KiB while hashing:
-    // the path and two files, of 255 and 256 chunks.
+    // One check per file that was read, and one per 256 chunks of 64 KiB while hashing: two files, of 255 and 256 chunks.
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let t = TempDir::new("closedchecks");
     for (name, chunks) in [("a", 255), ("b", 256)] {
@@ -1218,7 +1244,7 @@ fn walk_hash_checks_the_session_every_256_chunks() {
     };
     let (r, _, _) = session_in(&counting, &[Request::Walk(req), Request::End]);
     assert!(r.is_ok());
-    assert_eq!(CHECKS.load(Ordering::SeqCst), 4);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 3);
 }
 
 #[test]
