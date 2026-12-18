@@ -2,7 +2,7 @@
 
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use parity_proto::pattern::{Decision, RuleSet};
 use parity_proto::{Entry, FileKind, HashState, Response, WalkRequest};
@@ -114,7 +114,7 @@ impl Walker<'_, '_> {
             Ok(fd) => fd,
             Err(e) => return self.report(start, start_error(e)),
         };
-        let st = match sys::fstat(fd.as_raw_fd()) {
+        let st = match sys::fstat(fd.as_fd()) {
             Ok(st) => st,
             Err(e) => return self.error(start, e),
         };
@@ -134,7 +134,7 @@ impl Walker<'_, '_> {
 
     fn visit(
         &mut self,
-        dir: RawFd,
+        dir: BorrowedFd<'_>,
         name: &CStr,
         p: Vec<u8>,
         excluded: Decision,
@@ -174,7 +174,7 @@ impl Walker<'_, '_> {
             return self.descend(fd, &p, covered, known);
         }
         // Another file system: known by the device of the open directory, not by that of the name, which can be another by now.
-        match sys::fstat(fd.as_raw_fd()) {
+        match sys::fstat(fd.as_fd()) {
             Ok(st) => self.descend(fd, &p, covered, &mut KnownFs::of(st.st_dev)),
             Err(e) => self.error(&p, e),
         }
@@ -214,7 +214,7 @@ impl Walker<'_, '_> {
                 self.error(&child, "path too long")?;
                 continue;
             }
-            self.visit(dir.fd(), &name, child, excluded, sensitive, known)?;
+            self.visit(dir.as_fd(), &name, child, excluded, sensitive, known)?;
         }
         Ok(())
     }
@@ -248,7 +248,7 @@ impl Walker<'_, '_> {
     // The hash of the regular file `name` in `dir`.
     fn hash(
         &mut self,
-        dir: RawFd,
+        dir: BorrowedFd<'_>,
         name: &CStr,
         st: &libc::stat,
         sensitive: bool,

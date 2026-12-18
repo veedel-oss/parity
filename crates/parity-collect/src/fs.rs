@@ -4,7 +4,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use parity_proto::FileKind;
 
@@ -16,7 +16,7 @@ use crate::{path, sys};
 fn open_path_dir(p: &[u8]) -> io::Result<OwnedFd> {
     let mut fd = sys::open(c"/", sys::PATH_FLAGS)?;
     for c in path::components(p) {
-        fd = sys::openat(fd.as_raw_fd(), &sys::cstring(c)?, sys::PATH_FLAGS)?;
+        fd = sys::openat(fd.as_fd(), &sys::cstring(c)?, sys::PATH_FLAGS)?;
     }
     Ok(fd)
 }
@@ -27,7 +27,7 @@ pub(crate) fn open_dir(p: &[u8]) -> io::Result<OwnedFd> {
         return sys::open(c"/", sys::DIR_FLAGS);
     }
     let (parent, name) = open_parent(p)?;
-    sys::openat(parent.as_raw_fd(), &name, sys::DIR_FLAGS)
+    sys::openat(parent.as_fd(), &name, sys::DIR_FLAGS)
 }
 
 // Opens the parent directory of a validated path other than `/` (as
@@ -94,7 +94,7 @@ fn is_pseudo(
 // checks its size against `max`. Files on pseudo file systems are refused:
 // reading them can block (`/proc/kmsg`) or have side effects.
 pub(crate) fn open_regular_at(
-    dir: RawFd,
+    dir: BorrowedFd<'_>,
     name: &CStr,
     max: u64,
     known: Option<&mut KnownFs>,
@@ -104,12 +104,12 @@ pub(crate) fn open_regular_at(
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(OpenError::NotRegular),
         Err(e) => return Err(e.into()),
     };
-    let st = sys::fstat(fd.as_raw_fd())?;
+    let st = sys::fstat(fd.as_fd())?;
     if sys::file_kind(st.st_mode) != FileKind::Regular {
         return Err(OpenError::NotRegular);
     }
     if is_pseudo(known, st.st_dev, || {
-        Ok(sys::is_pseudo_fs_type(sys::fs_type(fd.as_raw_fd())?))
+        Ok(sys::is_pseudo_fs_type(sys::fs_type(fd.as_fd())?))
     })? {
         return Err(OpenError::PseudoFs);
     }
@@ -129,7 +129,7 @@ pub(crate) fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::s
         }
         Err(e) => return Err(e.into()),
     };
-    open_regular_at(dir.as_raw_fd(), &name, max, None)
+    open_regular_at(dir.as_fd(), &name, max, None)
 }
 
 // Reads a file in chunks of at most `buf`, stopping with an error if it grows

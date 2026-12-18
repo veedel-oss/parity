@@ -3,7 +3,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
 use libc::{O_CLOEXEC, O_DIRECTORY, O_NOATIME, O_NOCTTY, O_NOFOLLOW, O_NONBLOCK, O_PATH};
 
@@ -58,22 +58,27 @@ pub(crate) fn retry<T: PartialOrd + Default>(mut f: impl FnMut() -> T) -> io::Re
 }
 
 pub(crate) fn open(path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
-    openat(libc::AT_FDCWD, path, flags)
+    openat_raw(libc::AT_FDCWD, path, flags)
 }
 
-pub(crate) fn openat(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+pub(crate) fn openat(dir: BorrowedFd<'_>, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+    openat_raw(dir.as_raw_fd(), name, flags)
+}
+
+// `dir` is an open directory or `AT_FDCWD`.
+fn openat_raw(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
     // SAFETY: name is a valid C string; the returned fd is owned by us.
     let fd = retry(|| unsafe { libc::openat(dir, name.as_ptr(), flags) })?;
     // SAFETY: fd is a freshly opened descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-pub(crate) fn fstatat(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
+pub(crate) fn fstatat(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<libc::stat> {
     let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: st points to writable memory of the right size.
     retry(|| unsafe {
         libc::fstatat(
-            dir,
+            dir.as_raw_fd(),
             name.as_ptr(),
             st.as_mut_ptr(),
             libc::AT_SYMLINK_NOFOLLOW,
@@ -83,21 +88,26 @@ pub(crate) fn fstatat(dir: RawFd, name: &CStr) -> io::Result<libc::stat> {
     Ok(unsafe { st.assume_init() })
 }
 
-pub(crate) fn fstat(fd: RawFd) -> io::Result<libc::stat> {
+pub(crate) fn fstat(fd: BorrowedFd<'_>) -> io::Result<libc::stat> {
     let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: st points to writable memory of the right size.
-    retry(|| unsafe { libc::fstat(fd, st.as_mut_ptr()) })?;
+    retry(|| unsafe { libc::fstat(fd.as_raw_fd(), st.as_mut_ptr()) })?;
     // SAFETY: fstat succeeded and filled st.
     Ok(unsafe { st.assume_init() })
 }
 
-pub(crate) fn readlinkat(dir: RawFd, name: &CStr) -> io::Result<Vec<u8>> {
+pub(crate) fn readlinkat(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<Vec<u8>> {
     // Linux limits link targets to PATH_MAX; a longer one is refused so a
     // batch of entries always fits in a frame.
     let mut buf = [0u8; 4097];
     // SAFETY: buf is writable for buf.len() bytes.
     let n = retry(|| unsafe {
-        libc::readlinkat(dir, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+        libc::readlinkat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
     })?
     // retry returns no negative result.
     .cast_unsigned();
@@ -131,7 +141,7 @@ pub(crate) fn lgetxattr(path: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
 }
 
 // An open directory whose names were read. Its stream owns the descriptor, so reading needs no duplicate, and the descriptor stays
-// good for `openat` and `fstatat` until the value is dropped.
+// good for `openat` and `fstatat` until the value is dropped: `as_fd` lends it for no longer.
 pub(crate) struct Dir(*mut libc::DIR);
 
 impl Dir {
@@ -147,11 +157,6 @@ impl Dir {
         let dir = Dir(d);
         let names = dir.names()?;
         Ok((dir, names))
-    }
-
-    pub(crate) fn fd(&self) -> RawFd {
-        // SAFETY: self.0 is a valid DIR*.
-        unsafe { libc::dirfd(self.0) }
     }
 
     fn names(&self) -> io::Result<Vec<CString>> {
@@ -183,6 +188,15 @@ impl Dir {
         // Names are unique, so the order is that of a stable sort.
         names.sort_unstable();
         Ok(names)
+    }
+}
+
+impl AsFd for Dir {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        // SAFETY: self.0 is a valid DIR*.
+        let fd = unsafe { libc::dirfd(self.0) };
+        // SAFETY: the stream keeps fd open until self is dropped.
+        unsafe { BorrowedFd::borrow_raw(fd) }
     }
 }
 
@@ -248,10 +262,10 @@ const PSEUDO_FS: &[u32] = &[
 // The file system type (`f_type` of `statfs`) of an open file.
 // Not unit tested: depends on the file systems of the system.
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn fs_type(fd: RawFd) -> io::Result<u32> {
+pub(crate) fn fs_type(fd: BorrowedFd<'_>) -> io::Result<u32> {
     let mut st = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: st points to writable memory of the right size.
-    retry(|| unsafe { libc::fstatfs(fd, st.as_mut_ptr()) })?;
+    retry(|| unsafe { libc::fstatfs(fd.as_raw_fd(), st.as_mut_ptr()) })?;
     // SAFETY: fstatfs succeeded and filled st.
     let t = unsafe { st.assume_init() }.f_type;
     // Magic numbers are 32 bits; f_type is wider, and signed on some targets.

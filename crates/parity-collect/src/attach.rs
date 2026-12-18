@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use crate::sys;
 
@@ -67,7 +67,8 @@ fn invoking_uid() -> Result<u32, String> {
     }
     // SAFETY: isatty has no preconditions.
     if unsafe { libc::isatty(0) } == 1 {
-        let st = sys::fstat(0).map_err(|e| format!("cannot stat the terminal: {e}"))?;
+        let st = sys::fstat(io::stdin().as_fd())
+            .map_err(|e| format!("cannot stat the terminal: {e}"))?;
         return Ok(st.st_uid);
     }
     Err("cannot tell which user escalated (no SUDO_UID and no terminal)".into())
@@ -153,7 +154,7 @@ pub(crate) fn attach(args: &[OsString]) -> Result<(), String> {
     let (uid, gid) = check()?;
     let fds = open_as(uid, gid, pid)?;
     for fd in &fds {
-        let st = sys::fstat(fd.as_raw_fd()).map_err(|e| e.to_string())?;
+        let st = sys::fstat(fd.as_fd()).map_err(|e| e.to_string())?;
         if sys::file_kind(st.st_mode) != parity_proto::FileKind::Fifo {
             return Err("the holder's descriptors are not pipes".into());
         }

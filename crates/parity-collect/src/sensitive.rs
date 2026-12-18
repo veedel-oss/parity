@@ -1,7 +1,7 @@
 //! Sensitive paths: `docs/collect-mode.md`, Patterns and sensitive paths.
 
 use std::collections::HashSet;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 
 use parity_proto::FileKind;
 use parity_proto::pattern::RuleSet;
@@ -137,13 +137,13 @@ impl Sensitive {
             if closed() {
                 return Err("session closed".into());
             }
-            let Ok(st) = sys::fstatat(dir.fd(), &name) else {
+            let Ok(st) = sys::fstatat(dir.as_fd(), &name) else {
                 continue;
             };
             let is_dir = sys::file_kind(st.st_mode) == FileKind::Directory;
             let sensitive = self.matches_below(covered.then_some(true), &child, is_dir);
             if is_dir {
-                if let Ok(sub) = sys::openat(dir.fd(), &name, sys::DIR_FLAGS) {
+                if let Ok(sub) = sys::openat(dir.as_fd(), &name, sys::DIR_FLAGS) {
                     self.scan(sub, &child, sensitive, closed, linked)?;
                 }
             } else if sensitive {
