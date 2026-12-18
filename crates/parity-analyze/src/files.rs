@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 
 use parity_proto::pattern::Rule;
 use parity_proto::{
-    Entry, ErrorKind, FileKind, HashState, ReadFileRequest, SensitivePolicy, WalkRequest,
+    Entry, ErrorKind, FileKind, HashState, ReadFileRequest, SensitivePolicy, WalkRequest, hex,
 };
 use serde::Serialize;
 
@@ -406,13 +406,6 @@ fn compare_pair(
         changes,
         content,
     });
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().fold(String::new(), |mut s, x| {
-        let _ = write!(s, "{x:02x}");
-        s
-    })
 }
 
 fn is_text(b: &[u8]) -> bool {

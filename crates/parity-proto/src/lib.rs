@@ -12,6 +12,8 @@ pub use frame::{read_frame, write_frame};
 pub use hold::{HoldLine, Holder, Unrecognised, format_hold_line, parse_hold_line};
 pub use message::*;
 
+use std::fmt::Write as _;
+
 // The protocol this build speaks: docs/protocol.md, Session.
 pub const PROTOCOL: Protocol = Protocol { major: 1, minor: 0 };
 
@@ -99,9 +101,23 @@ impl From<std::io::Error> for Error {
     }
 }
 
+// Two lowercase hex digits per byte.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_digits() {
+        assert_eq!(hex(&[0x00, 0x0a, 0xff]), "000aff");
+        assert_eq!(hex(&[]), "");
+    }
 
     // The limits are part of the protocol: docs/protocol.md.
     #[test]

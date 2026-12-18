@@ -1,8 +1,6 @@
 //! The holder's first line, which the collector writes and the CLI reads: `docs/collect-mode.md`, Attaching.
 
-use std::fmt::Write as _;
-
-use crate::Protocol;
+use crate::{Protocol, hex};
 
 const HOLD_PREFIX: &str = "PARITY-HOLD";
 
@@ -24,13 +22,11 @@ pub struct Holder {
 
 // `version` is the collector's, not this crate's.
 pub fn format_hold_line(protocol: Protocol, version: &str, pid: u32, exe: &[u8]) -> String {
-    let hex: String = exe.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    });
     format!(
-        "{HOLD_PREFIX} {} {} {version} {pid} {hex}\n",
-        protocol.major, protocol.minor,
+        "{HOLD_PREFIX} {} {} {version} {pid} {}\n",
+        protocol.major,
+        protocol.minor,
+        hex(exe),
     )
 }
 
