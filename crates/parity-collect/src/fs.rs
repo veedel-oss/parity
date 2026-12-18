@@ -7,6 +7,7 @@ use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use parity_proto::FileKind;
+use xxhash_rust::xxh3::Xxh3;
 
 use crate::{path, sys};
 
@@ -30,13 +31,18 @@ pub(crate) fn open_dir(p: &[u8]) -> io::Result<OwnedFd> {
     sys::openat(parent.as_fd(), &name, sys::DIR_FLAGS)
 }
 
+// The parent directory of a validated path other than `/`, and its last component.
+fn split(p: &[u8]) -> (&[u8], &[u8]) {
+    let cut = p.iter().rposition(|&b| b == b'/').expect("absolute path");
+    let parent = if cut == 0 { &b"/"[..] } else { &p[..cut] };
+    (parent, &p[cut + 1..])
+}
+
 // Opens the parent directory of a validated path other than `/` (as
 // `O_PATH`), and returns it with the last component.
 pub(crate) fn open_parent(p: &[u8]) -> io::Result<(OwnedFd, CString)> {
-    let cut = p.iter().rposition(|&b| b == b'/').expect("absolute path");
-    let parent = if cut == 0 { &b"/"[..] } else { &p[..cut] };
-    let name = sys::cstring(&p[cut + 1..])?;
-    Ok((open_path_dir(parent)?, name))
+    let (parent, name) = split(p);
+    Ok((open_path_dir(parent)?, sys::cstring(name)?))
 }
 
 pub(crate) enum OpenError {
@@ -90,6 +96,11 @@ fn is_pseudo(
     Ok(pseudo)
 }
 
+// What `openat` without following symlinks gives for a symlink and for a socket.
+fn names_no_regular_file(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENXIO))
+}
+
 // Opens a regular file relative to `dir` without following symlinks and
 // checks its size against `max`. Files on pseudo file systems are refused:
 // reading them can block (`/proc/kmsg`) or have side effects.
@@ -101,7 +112,7 @@ pub(crate) fn open_regular_at(
 ) -> Result<(std::fs::File, libc::stat), OpenError> {
     let fd = match sys::openat(dir, name, sys::FILE_FLAGS) {
         Ok(fd) => fd,
-        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(OpenError::NotRegular),
+        Err(e) if names_no_regular_file(&e) => return Err(OpenError::NotRegular),
         Err(e) => return Err(e.into()),
     };
     let st = sys::fstat(fd.as_fd())?;
@@ -120,15 +131,44 @@ pub(crate) fn open_regular_at(
     Ok((std::fs::File::from(fd), st))
 }
 
+// The directory of the last file that was opened, kept open: in a list of paths in the order of a walk most files are in the same
+// directory as the one before.
+#[derive(Default)]
+pub(crate) struct LastDir(Option<(Vec<u8>, OwnedFd, KnownFs)>);
+
+impl LastDir {
+    // As `open_regular`.
+    pub(crate) fn open_regular(
+        &mut self,
+        p: &[u8],
+        max: u64,
+    ) -> Result<(std::fs::File, libc::stat), OpenError> {
+        let (parent, name) = split(p);
+        let name = sys::cstring(name)?;
+        let (_, dir, known) = match self.0.take() {
+            Some(last) if last.0 == parent => self.0.insert(last),
+            _ => {
+                let dir = open_path_dir(parent).map_err(parent_error)?;
+                let st = sys::fstatat(dir.as_fd(), c".")?;
+                self.0
+                    .insert((parent.to_vec(), dir, KnownFs::of(st.st_dev)))
+            }
+        };
+        open_regular_at(dir.as_fd(), &name, max, Some(known))
+    }
+}
+
+// The error for a directory of a path that cannot be opened.
+fn parent_error(e: io::Error) -> OpenError {
+    match e.raw_os_error() {
+        Some(libc::ELOOP | libc::ENOTDIR) => OpenError::NotRegular,
+        _ => e.into(),
+    }
+}
+
 // Opens a regular file by validated absolute path.
 pub(crate) fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::stat), OpenError> {
-    let (dir, name) = match open_parent(p) {
-        Ok(x) => x,
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
-            return Err(OpenError::NotRegular);
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let (dir, name) = open_parent(p).map_err(parent_error)?;
     open_regular_at(dir.as_fd(), &name, max, None)
 }
 
@@ -157,9 +197,45 @@ pub(crate) fn read_chunks(
     }
 }
 
+// The buffer for `hash`.
+pub(crate) const HASH_BUF: usize = 64 << 10;
+
+// XXH3-128 of a file of at most `max` bytes. The outer error is the end of the session, which a large file does not wait for.
+pub(crate) fn hash(
+    file: &mut impl Read,
+    max: u64,
+    buf: &mut [u8],
+    closed: fn() -> bool,
+) -> io::Result<Result<[u8; 16], OpenError>> {
+    let mut h = Xxh3::new();
+    let mut chunks = 0u32;
+    let read = read_chunks(file, max, buf, |b| {
+        h.update(b);
+        chunks = chunks.wrapping_add(1);
+        if chunks.is_multiple_of(256) && closed() {
+            return Err(io::Error::other("session closed"));
+        }
+        Ok(())
+    })?;
+    Ok(read.map(|()| h.digest128().to_be_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symlinks_and_sockets_are_no_regular_files() {
+        for (code, expected) in [
+            (libc::ELOOP, true),
+            (libc::ENXIO, true),
+            (libc::ENOENT, false),
+            (libc::EACCES, false),
+        ] {
+            let e = io::Error::from_raw_os_error(code);
+            assert_eq!(names_no_regular_file(&e), expected, "{e}");
+        }
+    }
 
     #[test]
     fn a_known_file_system_is_asked_once() {

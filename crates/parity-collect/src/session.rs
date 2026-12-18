@@ -1,13 +1,15 @@
 //! One protocol session: hello exchange, then requests until the end.
 
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 
 use parity_proto::{
-    ErrorKind, Hello, MAX_DPKG_STATUS, MAX_REQUEST_FRAME, PROTOCOL, ReadFileRequest, Request,
+    ErrorKind, HashFilesRequest, Hello, MAX_DPKG_STATUS, MAX_REQUEST_FRAME, PROTOCOL, Request,
     Response, read_frame, write_frame,
 };
 
-use crate::fs::{self, OpenError};
+use crate::fs::{self, LastDir, OpenError};
 use crate::sensitive::{self, Sensitive};
 use crate::{path, sys, walk};
 
@@ -96,7 +98,9 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
                 return Ok(End::Request);
             }
             Request::DpkgStatus => send_opened(
-                fs::open_regular(&config.dpkg_status, MAX_DPKG_STATUS),
+                fs::open_regular(&config.dpkg_status, MAX_DPKG_STATUS)
+                    .map(|(file, _)| file)
+                    .map_err(reason),
                 MAX_DPKG_STATUS,
                 &mut write,
             ),
@@ -108,7 +112,18 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             },
             Request::ReadFile(r) => {
                 match cache.get(config, &r.sensitive.extra, || path::validate(&r.path)) {
-                    Ok((s, ())) => read_file(&r, s, &mut write),
+                    Ok((s, ())) => {
+                        let opened =
+                            open_allowed(&r.path, s, || fs::open_regular(&r.path, r.limit()));
+                        send_opened(opened, r.limit(), &mut write)
+                    }
+                    Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
+                }
+            }
+            Request::HashFiles(r) => {
+                let check = || r.paths.iter().try_for_each(|p| path::validate(p));
+                match cache.get(config, &r.sensitive.extra, check) {
+                    Ok((s, ())) => hash_files(&r, s, config.output_closed, &mut write),
                     Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
                 }
             }
@@ -159,65 +174,109 @@ fn error(kind: ErrorKind, message: impl Into<String>) -> Response {
     }
 }
 
-const SENSITIVE: &str = "the content of sensitive paths is never sent";
+// Why a file was not opened or read, as the answers give it.
+type Reason = (ErrorKind, String);
 
-// `r` has a validated path.
-fn read_file(
-    r: &ReadFileRequest,
+// Hashes in one message.
+const HASH_BATCH: usize = 500;
+
+// Opens the regular file at the validated path `p` with `open`, unless it is sensitive.
+fn open_allowed(
+    p: &[u8],
     sensitive: &Sensitive,
+    open: impl FnOnce() -> Result<(File, libc::stat), OpenError>,
+) -> Result<File, Reason> {
+    let refused = || {
+        let message = "the content of sensitive paths is never sent";
+        (ErrorKind::Sensitive, message.into())
+    };
+    if sensitive.matches(p, false) {
+        return Err(refused());
+    }
+    let (file, st) = open().map_err(reason)?;
+    if sensitive.is_link_of_sensitive(&st) {
+        return Err(refused());
+    }
+    Ok(file)
+}
+
+// `r` has validated paths.
+fn hash_files(
+    r: &HashFilesRequest,
+    sensitive: &Sensitive,
+    closed: fn() -> bool,
     write: &mut Payloads<'_>,
 ) -> io::Result<()> {
-    if sensitive.matches(&r.path, false) {
-        return send(write, &error(ErrorKind::Sensitive, SENSITIVE));
+    let mut buf = vec![0; fs::HASH_BUF];
+    let mut dir = LastDir::default();
+    for paths in r.paths.chunks(HASH_BATCH) {
+        let mut answers = Vec::with_capacity(paths.len());
+        for p in paths {
+            let answer = match open_allowed(p, sensitive, || dir.open_regular(p, r.max_size)) {
+                Ok(mut file) => {
+                    let hash = fs::hash(&mut file, r.max_size, &mut buf, closed)?;
+                    // Only now, so that it shows a change while the file was read.
+                    let state = sys::fstat(file.as_fd()).map(|st| sys::file_state(&st));
+                    hash.and_then(|h| Ok((h, state?))).map_err(reason)
+                }
+                Err(e) => Err(e),
+            };
+            answers.push(answer);
+            // As the walk: reading a batch of files can take long.
+            if closed() {
+                return Err(io::Error::other("session closed"));
+            }
+        }
+        send(write, &Response::Hashes(answers))?;
     }
-    let opened = fs::open_regular(&r.path, r.limit());
-    if let Ok((_, st)) = &opened
-        && sensitive.is_link_of_sensitive(st)
-    {
-        return send(write, &error(ErrorKind::Sensitive, SENSITIVE));
-    }
-    send_opened(opened, r.limit(), write)
+    Ok(())
 }
 
 // Sends the content of a file that was opened with the limit `max`, or why it was not opened.
-fn send_opened(
-    opened: Result<(std::fs::File, libc::stat), OpenError>,
-    max: u64,
-    write: &mut Payloads<'_>,
-) -> io::Result<()> {
+fn send_opened(opened: Result<File, Reason>, max: u64, write: &mut Payloads<'_>) -> io::Result<()> {
     let mut file = match opened {
-        Ok((file, _)) => file,
-        Err(e) => return send(write, &open_error(e)),
+        Ok(file) => file,
+        Err((kind, message)) => return send(write, &error(kind, message)),
     };
     let mut buf = vec![0u8; parity_proto::CHUNK_SIZE];
     match fs::read_chunks(&mut file, max, &mut buf, |b| {
         write(&Response::encode_chunk(b))
     })? {
         Ok(()) => send(write, &Response::ChunkEnd),
-        Err(e) => send(write, &open_error(e)),
+        Err(e) => {
+            let (kind, message) = reason(e);
+            send(write, &error(kind, message))
+        }
     }
 }
 
-fn open_error(e: OpenError) -> Response {
+fn reason(e: OpenError) -> Reason {
     match e {
-        OpenError::NotRegular => error(
+        OpenError::NotRegular => (
             ErrorKind::NotRegular,
-            "not a regular file, or a path component is a symlink",
+            "not a regular file, or a path component is a symlink".into(),
         ),
-        OpenError::TooLarge(n) => error(ErrorKind::TooLarge, format!("file has {n} bytes")),
-        OpenError::PseudoFs => error(
-            ErrorKind::NotRegular,
-            "file on a pseudo file system (proc, sysfs, ...), never read",
+        OpenError::TooLarge(n) => (ErrorKind::TooLarge, format!("file has {n} bytes")),
+        OpenError::PseudoFs => (
+            ErrorKind::PseudoFs,
+            "file on a pseudo file system (proc, sysfs, ...), never read".into(),
         ),
         OpenError::Io(e) if e.kind() == io::ErrorKind::NotFound => {
-            error(ErrorKind::NotFound, "no such file")
+            (ErrorKind::NotFound, "no such file".into())
         }
-        OpenError::Io(e) => error(ErrorKind::Io, e.to_string()),
+        OpenError::Io(e) => (ErrorKind::Io, e.to_string()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn pseudo_file_systems_have_their_own_error() {
+        assert_eq!(reason(OpenError::PseudoFs).0, ErrorKind::PseudoFs);
+    }
+
     // A chunk and its message header fit in one frame.
     #[test]
     fn chunk_fits_in_a_frame() {

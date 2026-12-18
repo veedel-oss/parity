@@ -210,6 +210,7 @@ pub(crate) fn kind(answer: &Response) -> &'static str {
         Response::WalkError { .. } => "WalkError",
         Response::WalkEnd => "WalkEnd",
         Response::Error { .. } => "Error",
+        Response::Hashes(_) => "Hashes",
     }
 }
 
@@ -244,6 +245,8 @@ pub(crate) mod fake {
             gid: 0,
             size: Some(1),
             mtime: Some((1, 0)),
+            ctime: Some((1, 0)),
+            ino: Some(1),
             link_target: None,
             rdev: None,
             hash: if kind == FileKind::Regular {
@@ -361,6 +364,7 @@ mod tests {
             (walk_error, "WalkError"),
             (Response::WalkEnd, "WalkEnd"),
             (error, "Error"),
+            (Response::Hashes(vec![]), "Hashes"),
         ] {
             let mut c = FakeConnection::new("a", move |_| vec![answer.clone()]);
             let e = c.ping().unwrap_err();

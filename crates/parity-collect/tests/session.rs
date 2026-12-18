@@ -291,7 +291,15 @@ fn walk_reports_metadata_hashes_and_links() {
         a.uid,
         std::fs::metadata(t.path("sub/a.conf")).unwrap().uid()
     );
-    assert!(a.mtime.is_some());
+    let m = std::fs::metadata(t.path("sub/a.conf")).unwrap();
+    let time = |s, ns| (s, u32::try_from(ns).unwrap());
+    let state = FileState {
+        size: 3,
+        mtime: time(m.mtime(), m.mtime_nsec()),
+        ctime: time(m.ctime(), m.ctime_nsec()),
+        ino: m.ino(),
+    };
+    assert_eq!(a.state(), Some(state));
 
     assert_eq!(find(&entries, &t.bytes("big")).hash, HashState::TooLarge);
 
@@ -322,6 +330,7 @@ fn walk_reports_metadata_hashes_and_links() {
             (None, None, &None),
             "{p}"
         );
+        assert_eq!((s.ctime, s.ino), (None, None), "{p}");
     }
     assert_eq!(
         find(&entries, &t.bytes("secret/key")).hash,
@@ -578,8 +587,9 @@ fn walk_sensitive_metadata_opt_in() {
     let k = find(&entries, &t.bytes("secret/key"));
     assert!(k.sensitive);
     assert_eq!(k.size, Some(7));
-    // The opt-in covers metadata only, never the hash.
+    // The opt-in covers metadata only, never the hash, nor what only a hash needs.
     assert_eq!(k.hash, HashState::Withheld);
+    assert_eq!((k.ctime, k.ino), (None, None));
 }
 
 // Content of `n` bytes, the same as the files that gave the expected hashes.
@@ -904,6 +914,9 @@ fn access_times_never_change() {
     });
     read(t.bytes("sub/a.conf"), 100, vec![], false).unwrap();
     read(t.bytes("big"), 1 << 20, vec![], false).unwrap();
+    let paths = vec![t.bytes("sub/a.conf"), t.bytes("big")];
+    let hashed = hash(&config(), paths, 1 << 20, vec![]);
+    assert!(hashed.iter().all(Result::is_ok));
     assert_eq!(atimes(), before);
 }
 
@@ -1171,6 +1184,12 @@ fn an_invalid_request_starts_no_scan() {
         read_request(b"relative".to_vec(), 100, sensitive.extra.clone(), false),
         walk(b"relative", vec![]),
         walk(&t.bytes(""), vec![b"relative".to_vec()]),
+        // One path is enough to refuse all.
+        hash_request(
+            vec![t.bytes("big"), b"relative".to_vec()],
+            100,
+            sensitive.extra.clone(),
+        ),
         // The sensitive patterns are checked first.
         read_request(b"relative".to_vec(), 100, vec![b"relative".to_vec()], false),
     ];
@@ -1191,6 +1210,7 @@ fn an_invalid_request_starts_no_scan() {
             "path is not absolute: relative",
             "path is not absolute: relative",
             "invalid exclude: does not start with '/' (any depth is '/**/name')",
+            "path is not absolute: relative",
             "invalid sensitive pattern: does not start with '/' (any depth is '/**/name')",
         ]
     );
@@ -1278,6 +1298,187 @@ fn walk_hash_checks_the_session_every_256_chunks() {
     let (r, _, _) = session_in(&counting, &[Request::Walk(req), Request::End]);
     assert!(r.is_ok());
     assert_eq!(CHECKS.load(Ordering::SeqCst), 3);
+}
+
+fn hash_request(paths: Vec<Vec<u8>>, max_size: u64, extra: Vec<Vec<u8>>) -> Request {
+    Request::HashFiles(HashFilesRequest {
+        paths,
+        max_size,
+        sensitive: SensitivePolicy {
+            extra,
+            metadata: true,
+        },
+    })
+}
+
+type Hashed = Result<([u8; 16], FileState), ErrorKind>;
+
+// The answers, one for each path.
+fn hash(config: &Config, paths: Vec<Vec<u8>>, max: u64, extra: Vec<Vec<u8>>) -> Vec<Hashed> {
+    let (r, _, mut resp) = session_in(config, &[hash_request(paths, max, extra), Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    assert_eq!(resp.pop(), Some(Response::Bye));
+    let mut answers = Vec::new();
+    for r in resp {
+        let Response::Hashes(v) = r else {
+            panic!("unexpected {r:?}");
+        };
+        answers.extend(v.into_iter().map(|h| h.map_err(|(kind, _)| kind)));
+    }
+    answers
+}
+
+// As the walk gives it, and the state as well.
+#[test]
+fn hash_files_agrees_with_the_walk() {
+    let t = TempDir::new("hashfiles");
+    let sizes = [0, 3, 65543, 300_000];
+    for n in sizes {
+        std::fs::write(t.path(&format!("f{n}")), pattern(n)).unwrap();
+    }
+    let (entries, _, _) = walk(WalkRequest {
+        path: t.bytes(""),
+        hash: true,
+        max_hash_size: 300_000,
+        ..Default::default()
+    });
+    let paths: Vec<_> = sizes.iter().map(|n| t.bytes(&format!("f{n}"))).collect();
+    let answers = hash(&config(), paths.clone(), 300_000, vec![]);
+    for (p, answer) in paths.iter().zip(answers) {
+        let (hash, state) = answer.unwrap();
+        let e = find(&entries, p);
+        assert_eq!(
+            (HashState::Xxh3(hash), Some(state)),
+            (e.hash.clone(), e.state())
+        );
+    }
+}
+
+#[test]
+fn hash_files_answers_each_path_in_order() {
+    let t = fixture("hasherrors");
+    std::fs::hard_link(t.path("secret/key"), t.path("innocent")).unwrap();
+    symlink("big", t.path("filelink")).unwrap();
+    let paths = [
+        "big",
+        "nope",
+        "sub",
+        "filelink",
+        "link/a.conf",
+        "secret/key",
+        "innocent",
+        "sub/a.conf",
+    ];
+    let answers = hash(
+        &scanning(&t),
+        paths.map(|p| t.bytes(p)).to_vec(),
+        4999,
+        vec![t.pattern("secret")],
+    );
+    let sizes: Vec<_> = answers
+        .into_iter()
+        .map(|a| a.map(|(_, state)| state.size))
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            Err(ErrorKind::TooLarge),
+            Err(ErrorKind::NotFound),
+            Err(ErrorKind::NotRegular),
+            Err(ErrorKind::NotRegular),
+            Err(ErrorKind::NotRegular),
+            Err(ErrorKind::Sensitive),
+            Err(ErrorKind::Sensitive),
+            Ok(3),
+        ]
+    );
+    assert_eq!(hash(&config(), vec![], 100, vec![]), []);
+}
+
+#[test]
+fn hash_files_answers_in_batches() {
+    let t = fixture("hashbatches");
+    let mut paths = vec![t.bytes("sub/a.conf"); 1000];
+    paths.push(t.bytes("nope"));
+    let (_, _, resp) = session(&[hash_request(paths, 100, vec![]), Request::End]);
+    let sizes: Vec<_> = resp
+        .iter()
+        .map(|r| match r {
+            Response::Hashes(v) => v.len(),
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(sizes, [500, 500, 1, 0]);
+}
+
+// The check for the end of the session, after 256 chunks, changes the file.
+#[test]
+fn hash_files_shows_a_change_while_the_file_was_read() {
+    use std::os::unix::fs::MetadataExt;
+    static FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let t = TempDir::new("hashchange");
+    let f = std::fs::File::create(t.path("f")).unwrap();
+    f.set_len(256 << 16).unwrap();
+    f.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    FILE.set(t.path("f")).unwrap();
+    let changing = Config {
+        output_closed: || {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(FILE.get().unwrap());
+            f.unwrap().set_len((256 << 16) + 1).unwrap();
+            false
+        },
+        ..config()
+    };
+    let hashed = hash(&changing, vec![t.bytes("f")], u64::MAX, vec![]);
+    let (_, state) = hashed[0].unwrap();
+    let m = std::fs::metadata(t.path("f")).unwrap();
+    assert_eq!((state.size, state.mtime.0), ((256 << 16) + 1, m.mtime()));
+    assert_ne!(state.mtime.0, 0);
+}
+
+// The check for the end of the session, after the first file, renames the directory.
+#[test]
+fn hash_files_keeps_the_directory_open() {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let t = fixture("hashdir");
+    DIR.set(t.path("sub")).unwrap();
+    let renaming = Config {
+        output_closed: || {
+            let dir = DIR.get().unwrap();
+            let _ = std::fs::rename(dir, dir.with_extension("renamed"));
+            false
+        },
+        ..config()
+    };
+    let paths = ["sub/a.conf", "sub/a.conf", "big", "sub/a.conf"];
+    let found: Vec<_> = hash(&renaming, paths.map(|p| t.bytes(p)).to_vec(), 5000, vec![])
+        .into_iter()
+        .map(|a| a.map(|(_, state)| state.size))
+        .collect();
+    assert_eq!(found, [Ok(3), Ok(3), Ok(5000), Err(ErrorKind::NotFound)]);
+}
+
+// Half of the chunks are read before the session ends, the other file not at all.
+#[test]
+fn hash_files_stops_when_the_session_has_ended() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = TempDir::new("hashclosed");
+    let f = std::fs::File::create(t.path("f")).unwrap();
+    f.set_len(512 << 16).unwrap();
+    let closed = Config {
+        output_closed: || {
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            true
+        },
+        ..config()
+    };
+    let req = hash_request(vec![t.bytes("f"), t.bytes("f")], u64::MAX, vec![]);
+    let (r, _, resp) = session_in(&closed, &[req, Request::End]);
+    assert_eq!(r, Err("cannot write to stdout: session closed".into()));
+    assert_eq!(resp, []);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 1);
 }
 
 #[test]

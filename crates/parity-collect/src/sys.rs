@@ -292,6 +292,16 @@ pub(crate) fn output_closed() -> bool {
     r > 0 && fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
 }
 
+pub(crate) fn file_state(st: &libc::stat) -> parity_proto::FileState {
+    let time = |s, ns| (s, u32::try_from(ns).unwrap_or(0));
+    parity_proto::FileState {
+        size: st.st_size.cast_unsigned(),
+        mtime: time(st.st_mtime, st.st_mtime_nsec),
+        ctime: time(st.st_ctime, st.st_ctime_nsec),
+        ino: st.st_ino,
+    }
+}
+
 pub(crate) fn file_kind(mode: libc::mode_t) -> parity_proto::FileKind {
     use parity_proto::FileKind::{
         BlockDevice, CharDevice, Directory, Fifo, Regular, Socket, Symlink, Unknown,

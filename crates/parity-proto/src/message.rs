@@ -64,6 +64,8 @@ pub enum Request {
     // Content of one regular file, as [`Response::Chunk`]s followed by
     // [`Response::ChunkEnd`], or an error.
     ReadFile(ReadFileRequest),
+    // Content hashes of regular files, as batches of [`Response::Hashes`]: one for each path, in their order.
+    HashFiles(HashFilesRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -104,6 +106,14 @@ impl ReadFileRequest {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashFilesRequest {
+    pub paths: Vec<Vec<u8>>,
+    // Larger files are not hashed.
+    pub max_size: u64,
+    pub sensitive: SensitivePolicy,
+}
+
 // Answers from collect mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Response {
@@ -115,6 +125,20 @@ pub enum Response {
     WalkError { path: Vec<u8>, message: String },
     WalkEnd,
     Error { kind: ErrorKind, message: String },
+    Hashes(Vec<HashResult>),
+}
+
+// XXH3-128 as in [`HashState::Xxh3`] and the state of the file after it was read, or why there is no hash.
+pub type HashResult = Result<([u8; 16], FileState), (ErrorKind, String)>;
+
+// What shows that a file was changed or replaced. The change time also moves when a tool sets the modification time back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileState {
+    pub size: u64,
+    // Seconds and nanoseconds since the epoch, as `ctime`.
+    pub mtime: (i64, u32),
+    pub ctime: (i64, u32),
+    pub ino: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +153,8 @@ pub enum ErrorKind {
     // The path is not a regular file, or a path component is a symlink.
     NotRegular = 5,
     Io = 6,
+    // On a pseudo file system such as proc or sysfs, never read.
+    PseudoFs = 7,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,11 +199,26 @@ pub struct Entry {
     pub size: Option<u64>,
     // Seconds and nanoseconds since the epoch.
     pub mtime: Option<(i64, u32)>,
+    // Never for a sensitive path, whatever [`SensitivePolicy::metadata`] says, as `ino`.
+    pub ctime: Option<(i64, u32)>,
+    pub ino: Option<u64>,
     pub link_target: Option<Vec<u8>>,
     // Device number for character and block devices.
     pub rdev: Option<u64>,
     pub hash: HashState,
     pub sensitive: bool,
+}
+
+impl Entry {
+    // `None` for a sensitive path.
+    pub fn state(&self) -> Option<FileState> {
+        Some(FileState {
+            size: self.size?,
+            mtime: self.mtime?,
+            ctime: self.ctime?,
+            ino: self.ino?,
+        })
+    }
 }
 
 impl Request {
@@ -205,6 +246,12 @@ impl Request {
                 e.u64(r.max_size);
                 encode_policy(&mut e, &r.sensitive);
             }
+            Request::HashFiles(r) => {
+                e.u8(6);
+                e.list(&r.paths, |e, p| e.bytes(p));
+                e.u64(r.max_size);
+                encode_policy(&mut e, &r.sensitive);
+            }
         }
         e.finish()
     }
@@ -225,6 +272,11 @@ impl Request {
             }),
             5 => Request::ReadFile(ReadFileRequest {
                 path: d.bytes()?,
+                max_size: d.u64()?,
+                sensitive: decode_policy(&mut d)?,
+            }),
+            6 => Request::HashFiles(HashFilesRequest {
+                paths: d.list(Decoder::bytes)?,
                 max_size: d.u64()?,
                 sensitive: decode_policy(&mut d)?,
             }),
@@ -286,6 +338,10 @@ impl Response {
                 e.u8(*kind as u8);
                 e.str(message);
             }
+            Response::Hashes(v) => {
+                e.u8(9);
+                e.list(v, encode_hash);
+            }
         }
         e.finish()
     }
@@ -307,6 +363,7 @@ impl Response {
                 kind: error_kind_from_tag(d.u8()?)?,
                 message: d.str()?,
             },
+            9 => Response::Hashes(d.list(decode_hash)?),
             tag => {
                 return Err(Error::UnknownTag {
                     what: "response",
@@ -327,6 +384,7 @@ fn error_kind_from_tag(tag: u8) -> Result<ErrorKind, Error> {
         4 => ErrorKind::TooLarge,
         5 => ErrorKind::NotRegular,
         6 => ErrorKind::Io,
+        7 => ErrorKind::PseudoFs,
         tag => {
             return Err(Error::UnknownTag {
                 what: "error kind",
@@ -355,6 +413,56 @@ fn kind_from_tag(tag: u8) -> Result<FileKind, Error> {
     })
 }
 
+fn encode_time(e: &mut Encoder, (s, ns): &(i64, u32)) {
+    e.i64(*s);
+    e.u32(*ns);
+}
+
+fn decode_time(d: &mut Decoder<'_>) -> Result<(i64, u32), Error> {
+    Ok((d.i64()?, d.u32()?))
+}
+
+fn encode_hash(e: &mut Encoder, r: &HashResult) {
+    match r {
+        Ok((hash, state)) => {
+            e.u8(0);
+            e.raw(hash);
+            e.u64(state.size);
+            encode_time(e, &state.mtime);
+            encode_time(e, &state.ctime);
+            e.u64(state.ino);
+        }
+        Err((kind, message)) => {
+            e.u8(1);
+            e.u8(*kind as u8);
+            e.str(message);
+        }
+    }
+}
+
+fn decode_hash(d: &mut Decoder<'_>) -> Result<HashResult, Error> {
+    Ok(match d.u8()? {
+        0 => {
+            let state = |d: &mut Decoder<'_>| {
+                Ok::<_, Error>(FileState {
+                    size: d.u64()?,
+                    mtime: decode_time(d)?,
+                    ctime: decode_time(d)?,
+                    ino: d.u64()?,
+                })
+            };
+            Ok((d.array()?, state(d)?))
+        }
+        1 => Err((error_kind_from_tag(d.u8()?)?, d.str()?)),
+        tag => {
+            return Err(Error::UnknownTag {
+                what: "hash result",
+                tag,
+            });
+        }
+    })
+}
+
 fn encode_entry(e: &mut Encoder, x: &Entry) {
     e.bytes(&x.path);
     e.u8(x.kind as u8);
@@ -362,10 +470,9 @@ fn encode_entry(e: &mut Encoder, x: &Entry) {
     e.u32(x.uid);
     e.u32(x.gid);
     e.opt(&x.size, |e, v| e.u64(*v));
-    e.opt(&x.mtime, |e, (s, ns)| {
-        e.i64(*s);
-        e.u32(*ns);
-    });
+    e.opt(&x.mtime, encode_time);
+    e.opt(&x.ctime, encode_time);
+    e.opt(&x.ino, |e, v| e.u64(*v));
     e.opt(&x.link_target, |e, v| e.bytes(v));
     e.opt(&x.rdev, |e, v| e.u64(*v));
     match &x.hash {
@@ -393,7 +500,9 @@ fn decode_entry(d: &mut Decoder<'_>) -> Result<Entry, Error> {
         uid: d.u32()?,
         gid: d.u32()?,
         size: d.opt(Decoder::u64)?,
-        mtime: d.opt(|d| Ok((d.i64()?, d.u32()?)))?,
+        mtime: d.opt(decode_time)?,
+        ctime: d.opt(decode_time)?,
+        ino: d.opt(Decoder::u64)?,
         link_target: d.opt(Decoder::bytes)?,
         rdev: d.opt(Decoder::u64)?,
         hash: match d.u8()? {
@@ -429,6 +538,8 @@ mod tests {
             gid: 42,
             size: Some(1234),
             mtime: Some((-1, 999_999_999)),
+            ctime: Some((5, 6)),
+            ino: Some(8),
             link_target: None,
             rdev: Some(7),
             hash: HashState::Xxh3([9; 16]),
@@ -481,6 +592,11 @@ mod tests {
                 max_size: 100,
                 sensitive: SensitivePolicy::default(),
             }),
+            Request::HashFiles(HashFilesRequest {
+                paths: vec![b"/etc/hosts".to_vec(), b"/etc/\xff".to_vec()],
+                max_size: 1 << 40,
+                sensitive: policy(),
+            }),
         ];
         for r in all {
             assert_eq!(Request::decode(&r.encode()).unwrap(), r);
@@ -493,6 +609,8 @@ mod tests {
         other.kind = FileKind::Symlink;
         other.size = None;
         other.mtime = None;
+        other.ctime = None;
+        other.ino = None;
         other.link_target = Some(b"../target".to_vec());
         other.rdev = None;
         other.hash = HashState::Error("denied".into());
@@ -524,6 +642,18 @@ mod tests {
                 kind: ErrorKind::Sensitive,
                 message: "no".into(),
             },
+            Response::Hashes(vec![
+                Ok((
+                    [7; 16],
+                    FileState {
+                        size: 1,
+                        mtime: (-2, 3),
+                        ctime: (4, 5),
+                        ino: 6,
+                    },
+                )),
+                Err((ErrorKind::PseudoFs, "proc".into())),
+            ]),
         ];
         for r in all {
             assert_eq!(Response::decode(&r.encode()).unwrap(), r);
@@ -575,8 +705,31 @@ mod tests {
             ErrorKind::TooLarge,
             ErrorKind::NotRegular,
             ErrorKind::Io,
+            ErrorKind::PseudoFs,
         ] {
             assert_eq!(error_kind_from_tag(k as u8).unwrap(), k);
+        }
+    }
+
+    #[test]
+    fn state_only_with_every_part() {
+        let state = FileState {
+            size: 1234,
+            mtime: (-1, 999_999_999),
+            ctime: (5, 6),
+            ino: 8,
+        };
+        assert_eq!(entry().state(), Some(state));
+        let without: [fn(&mut Entry); 4] = [
+            |e| e.size = None,
+            |e| e.mtime = None,
+            |e| e.ctime = None,
+            |e| e.ino = None,
+        ];
+        for remove in without {
+            let mut e = entry();
+            remove(&mut e);
+            assert_eq!(e.state(), None);
         }
     }
 
@@ -584,6 +737,8 @@ mod tests {
     fn unknown_tags_and_trailing_bytes() {
         assert!(Request::decode(&[99]).is_err());
         assert!(Response::decode(&[99]).is_err());
+        // One hash with an unknown result.
+        assert!(Response::decode(&[9, 0, 0, 0, 1, 2]).is_err());
         assert!(Request::decode(&[2, 0]).is_err());
         assert!(Request::decode(&[]).is_err());
     }

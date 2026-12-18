@@ -6,7 +6,6 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use parity_proto::pattern::{Decision, RuleSet};
 use parity_proto::{Entry, FileKind, HashState, Response, WalkRequest};
-use xxhash_rust::xxh3::Xxh3;
 
 use crate::fs::{self, KnownFs, OpenError};
 use crate::sensitive::Sensitive;
@@ -39,7 +38,7 @@ pub(crate) fn walk(
         sensitive,
         batch: Vec::with_capacity(batch_size),
         batch_size,
-        hash_buf: vec![0; 64 * 1024],
+        hash_buf: vec![0; fs::HASH_BUF],
         unchecked: 0,
         closed,
         out,
@@ -229,13 +228,17 @@ impl Walker<'_, '_> {
         let kind = sys::file_kind(st.st_mode);
         let sensitive = covered || self.sensitive.is_link_of_sensitive(st);
         let reveal = self.reveals(sensitive);
+        let state = sys::file_state(st);
         Entry {
             kind,
             mode: st.st_mode & 0o7777,
             uid: st.st_uid,
             gid: st.st_gid,
-            size: reveal.then_some(st.st_size.cast_unsigned()),
-            mtime: reveal.then_some((st.st_mtime, u32::try_from(st.st_mtime_nsec).unwrap_or(0))),
+            size: reveal.then_some(state.size),
+            mtime: reveal.then_some(state.mtime),
+            // They only show a change between the walk and the hash, and a sensitive file is never hashed.
+            ctime: (!sensitive).then_some(state.ctime),
+            ino: (!sensitive).then_some(state.ino),
             link_target: None,
             rdev: (reveal && matches!(kind, FileKind::CharDevice | FileKind::BlockDevice))
                 .then_some(st.st_rdev),
@@ -269,19 +272,10 @@ impl Walker<'_, '_> {
             Ok(x) => x,
             Err(e) => return hash_error(e),
         };
-        let mut h = Xxh3::new();
-        let mut chunks = 0u32;
-        match fs::read_chunks(&mut file, max, &mut self.hash_buf, |b| {
-            h.update(b);
-            // Large files take a while: stop early if the session has ended (the walk then ends at the next entry).
-            chunks = chunks.wrapping_add(1);
-            if chunks.is_multiple_of(256) && closed() {
-                return Err(io::Error::other("session closed"));
-            }
-            Ok(())
-        }) {
-            Ok(Ok(())) => HashState::Xxh3(h.digest128().to_be_bytes()),
+        match fs::hash(&mut file, max, &mut self.hash_buf, closed) {
+            Ok(Ok(h)) => HashState::Xxh3(h),
             Ok(Err(e)) => hash_error(e),
+            // The walk ends after this entry.
             Err(e) => HashState::Error(e.to_string()),
         }
     }

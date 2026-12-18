@@ -14,6 +14,7 @@ Every path from the CLI must be absolute and normalised: no empty, `.` or `..` c
 | excludes of a walk | 4096 |
 | extra sensitive patterns | 256 |
 | entries in a batch | 1000 |
+| hashes in a batch | 500 |
 | a link target | 4096 bytes, so a batch always fits in a frame |
 | a file sent with `ReadFile` | 64 MiB |
 | the dpkg status database | 256 MiB |
@@ -23,6 +24,8 @@ Every path from the CLI must be absolute and normalised: no empty, `.` or `..` c
 Paths are opened step by step from `/` with `openat` and `O_NOFOLLOW`, so a symlink anywhere in a path is never followed. Directories that are only passed through are opened with `O_PATH` (Linux 2.6.39), which never changes an access time and, unlike `O_NOATIME`, does not need the caller to own the file. Directories and files that are read are opened with `O_NOATIME`. There is no fallback without it: a file that cannot be opened that way is reported as an error, rather than read with a changed access time.
 
 Files are opened with `O_NONBLOCK` and checked with `fstat` after opening, so a FIFO swapped in after the `stat` cannot block the walk.
+
+`HashFiles` and `ReadFile` make the same checks for each file: the path, the sensitive paths, the size limit, and that it is a regular file on no pseudo file system. `HashFiles` keeps the directory of the last file open, so that the files of one directory are opened without passing through the directories above it again.
 
 Files on pseudo file systems are never read, since reading them can block (`/proc/kmsg`) or have side effects: proc, sysfs, debugfs, tracefs, securityfs, cgroup, bpf, pstore, configfs, efivarfs, devpts and similar, detected with `fstatfs`: once for the file system of the start of a walk and for each one the walk enters at a directory, which stays open so that its device number names no other file system meanwhile, and for every file that is on another file system than these. The walk still lists them, with the hash state "pseudo file system".
 
@@ -76,6 +79,8 @@ The CLI sends the default excludes ([default.rs](../crates/parity-analyze/src/de
 
 A path is sensitive if the built-in list (`BUILTIN` in `crates/parity-collect/src/sensitive.rs`) or the patterns of `--sensitive` cover it. They are two sets of rules: a `!` in `--sensitive` lifts only the user's own patterns, never a built-in one, and the built-in list may hold no `!`.
 
+Collect mode never hashes or sends the content of a sensitive file, whatever the request says. The ctime and inode number only show whether a file changed before it was hashed, so a sensitive path has neither, also with the opt-in to more metadata.
+
 A hard link elsewhere to a sensitive file is sensitive too. At the first request that needs the sensitive paths, and again when a request brings other sensitive patterns, collect mode scans from `/` for the sensitive regular files and notes their device and inode, also of those with one link, so that a hard link made after the scan is found too, though not one to a file that only becomes sensitive after it. Every file is checked against them, also one with a single link: its sensitive name may have been replaced or removed since the scan. An ordinary file that gets the inode number of a noted file deleted during the session counts as sensitive too. The scan looks only at names that a pattern without `!` can reach: everything below a sensitive directory, and for a pattern with `**` as a name every directory below the names in front of it, so `/**/name` makes it read the whole file system. It has no limit and stops early only when the session is closed. A request that collect mode refuses as invalid starts no scan. It skips a directory it cannot open or read, a name it cannot stat and a path longer than 4096 bytes; a hard link to a sensitive file that lies only there is not recognised. The scan ignores the excludes, since a hard link outside an excluded directory to a sensitive file inside it must be found: an excluded mount point whose server is gone, which the walk skips without a stat, can make the scan hang.
 
 ## System calls
@@ -118,4 +123,4 @@ The CLI checks the binary itself, in the target's shell, before every session ru
 
 ## End of a session
 
-Collect mode exits on the end of its input and on a failed write. During a walk it also polls stdout for a hangup and ends the walk: after every file it read for a hash and every 16 MiB of one, and after every 32 entries otherwise, as the poll costs as much as an entry whose file is not read.
+Collect mode exits on the end of its input and on a failed write. During a walk and `HashFiles` it also polls stdout for a hangup and ends the session then: after every file it read for a hash and every 16 MiB of one, and after every 32 entries of a walk otherwise, as the poll costs as much as an entry whose file is not read.
