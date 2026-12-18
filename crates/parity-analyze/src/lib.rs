@@ -22,7 +22,7 @@ use client::Client;
 use color::{Colors, Style, When};
 use error::{Error, Result};
 use files::FileOptions;
-use report::{EXIT_ERROR, FilesystemReport, Report};
+use report::{Outcome, Report};
 use ssh::{ConnArgs, Connection};
 
 use default::DEFAULT_FS_EXCLUDES;
@@ -235,7 +235,11 @@ pub fn main(args: Vec<OsString>) -> i32 {
         Ok(c) => c,
         Err(e) => {
             let _ = e.print();
-            return if e.use_stderr() { EXIT_ERROR } else { 0 };
+            return if e.use_stderr() {
+                Outcome::Error as i32
+            } else {
+                0
+            };
         }
     };
     let color = cli.cmd.color();
@@ -247,7 +251,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
                 "{}",
                 error_line(&e, color::of(color, &std::io::stderr()))
             );
-            EXIT_ERROR
+            Outcome::Error as i32
         }
     }
 }
@@ -370,10 +374,7 @@ fn compare_targets(a: &CompareArgs) -> Result<i32> {
     };
 
     let filesystem = match &file_opts {
-        Some(o) => Some(FilesystemReport {
-            filesystem_root: files::show(files::ROOT),
-            files: files::compare([&mut ca, &mut cb], o)?,
-        }),
+        Some(o) => Some(files::compare([&mut ca, &mut cb], o)?),
         None => None,
     };
     ca.close()?;
@@ -385,7 +386,7 @@ fn compare_targets(a: &CompareArgs) -> Result<i32> {
         Format::Json => report.json(),
     };
     write_out(&mut std::io::stdout().lock(), "the report", text.as_bytes())?;
-    Ok(report.exit_code())
+    Ok(report.result as i32)
 }
 
 #[cfg(test)]

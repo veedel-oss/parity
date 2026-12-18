@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::color::{Colors, Style};
 use crate::files::{Content, FileReport, Presence, show};
-use crate::packages::{Package, PackageDiff};
+use crate::packages::{Package, PackageDiff, Status};
 
 // Version of both JSON outputs, see docs/decisions.md, Versions and releases.
 pub(crate) const JSON_VERSION: u32 = 1;
@@ -15,63 +15,49 @@ pub(crate) const JSON_VERSION: u32 = 1;
 pub(crate) struct Report {
     pub version: u32,
     pub targets: [String; 2],
-    // `identical`, `different` or `error` (see the exit codes).
-    pub result: &'static str,
+    pub result: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub packages: Option<PackageDiff>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub filesystem: Option<FilesystemReport>,
+    pub filesystem: Option<FileReport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
 
-// The files of `--check filesystem`.
-#[derive(Debug, Serialize)]
-pub(crate) struct FilesystemReport {
-    pub filesystem_root: String,
-    #[serde(flatten)]
-    pub files: FileReport,
+// The result, with its exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    Identical = 0,
+    Different = 1,
+    // The comparison was incomplete.
+    Error = 2,
 }
-
-pub(crate) const EXIT_IDENTICAL: i32 = 0;
-pub(crate) const EXIT_DIFFERENT: i32 = 1;
-pub(crate) const EXIT_ERROR: i32 = 2;
 
 impl Report {
     pub(crate) fn new(
         targets: [String; 2],
         packages: Option<PackageDiff>,
-        filesystem: Option<FilesystemReport>,
+        filesystem: Option<FileReport>,
         notes: Vec<String>,
     ) -> Self {
-        let mut r = Report {
+        // Files skipped on purpose do not count.
+        let result = if filesystem.as_ref().is_some_and(|f| !f.errors.is_empty()) {
+            Outcome::Error
+        } else if packages.as_ref().is_some_and(|p| !p.is_empty())
+            || filesystem.as_ref().is_some_and(FileReport::has_differences)
+        {
+            Outcome::Different
+        } else {
+            Outcome::Identical
+        };
+        Report {
             version: JSON_VERSION,
             targets,
-            result: "identical",
+            result,
             packages,
             filesystem,
             notes,
-        };
-        r.result = match r.exit_code() {
-            EXIT_IDENTICAL => "identical",
-            EXIT_DIFFERENT => "different",
-            _ => "error",
-        };
-        r
-    }
-
-    // 0 identical, 1 different, 2 if the comparison was incomplete. Files
-    // skipped on purpose do not count.
-    pub(crate) fn exit_code(&self) -> i32 {
-        let files = self.filesystem.as_ref().map(|f| &f.files);
-        if files.is_some_and(|f| !f.errors.is_empty()) {
-            return EXIT_ERROR;
-        }
-        let pkgs = self.packages.as_ref().is_some_and(|p| !p.is_empty());
-        if pkgs || files.is_some_and(FileReport::has_differences) {
-            EXIT_DIFFERENT
-        } else {
-            EXIT_IDENTICAL
         }
     }
 
@@ -91,12 +77,12 @@ impl Report {
             text_packages(&mut o, colors, p, a, b);
         }
         if let Some(f) = &self.filesystem {
-            text_files(&mut o, colors, &f.filesystem_root, &f.files, a, b);
+            text_files(&mut o, colors, f, a, b);
         }
         let (style, result) = match self.result {
-            "identical" => (Style::BoldGreen, "identical"),
-            "different" => (Style::BoldYellow, "differences found"),
-            _ => (
+            Outcome::Identical => (Style::BoldGreen, "identical"),
+            Outcome::Different => (Style::BoldYellow, "differences found"),
+            Outcome::Error => (
                 Style::BoldRed,
                 "comparison incomplete, see the errors above",
             ),
@@ -126,29 +112,26 @@ fn side_header(target: &str, side: &str) -> String {
     format!("{}{marker}", cut(target, MAX_CELL - marker.chars().count()))
 }
 
+type Row<const N: usize> = [(String, Style); N];
+
+fn row<const N: usize>(cells: [impl Into<String>; N], style: Style) -> Row<N> {
+    cells.map(|c| (c.into(), style))
+}
+
 // Cells are padded outside their colour, so the columns line up as without.
-fn table(o: &mut String, colors: Colors, rows: &[Vec<(String, Style)>]) {
-    let rows: Vec<Vec<(String, Style)>> = rows
-        .iter()
-        .map(|r| {
-            r.iter()
-                .map(|(s, style)| (cut(s, MAX_CELL), *style))
-                .collect()
-        })
-        .collect();
-    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let widths: Vec<usize> = (0..cols)
-        .map(|i| {
-            rows.iter()
-                .filter_map(|r| r.get(i))
-                .map(|(s, _)| s.chars().count())
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
+fn table<const N: usize>(o: &mut String, colors: Colors, mut rows: Vec<Row<N>>) {
+    for (cell, _) in rows.as_flattened_mut() {
+        *cell = cut(cell, MAX_CELL);
+    }
+    let widths: [usize; N] = std::array::from_fn(|i| {
+        rows.iter()
+            .map(|r| r[i].0.chars().count())
+            .max()
+            .unwrap_or(0)
+    });
     for r in &rows {
         let mut line = String::from("  ");
-        for ((cell, style), w) in r.iter().zip(&widths) {
+        for ((cell, style), w) in r.iter().zip(widths) {
             let pad = w - cell.chars().count();
             let _ = write!(line, "{}{:pad$}  ", colors.paint(*style, cell), "");
         }
@@ -156,60 +139,56 @@ fn table(o: &mut String, colors: Colors, rows: &[Vec<(String, Style)>]) {
     }
 }
 
-fn header(names: &[&str]) -> Vec<(String, Style)> {
-    names.iter().map(|n| ((*n).into(), Style::Bold)).collect()
+fn differences(n: usize) -> String {
+    if n == 0 {
+        "identical".into()
+    } else {
+        plural(n, "difference", "differences")
+    }
 }
 
 fn text_packages(out: &mut String, colors: Colors, p: &PackageDiff, a: &str, b: &str) {
     let count = p.only_a.len() + p.only_b.len() + p.changed.len();
-    let heading = format!(
-        "Packages: {}",
-        if count == 0 {
-            "identical".into()
-        } else {
-            plural(count, "difference", "differences")
-        }
-    );
+    let heading = format!("Packages: {}", differences(count));
     let _ = writeln!(out, "\n{}", colors.paint(Style::Bold, &heading));
     if count == 0 {
         return;
     }
-    let mut rows = vec![header(&[
-        "PACKAGE",
-        "ARCH",
-        &side_header(a, "a"),
-        &side_header(b, "b"),
-    ])];
-    let show = |version: &str, status: &crate::packages::Status| match status.note() {
+    let version = |version: &str, status: &Status| match status.note() {
         None => version.to_string(),
-        Some(count) => format!("{version} ({count})"),
+        Some(note) => format!("{version} ({note})"),
     };
-    let only = |x: &Package, on_a: bool| {
-        let (version, none) = (show(&x.version, &x.status), "-".to_string());
-        let (va, vb, style) = if on_a {
-            (version, none, Style::Red)
-        } else {
-            (none, version, Style::Green)
-        };
-        vec![
-            (x.name.clone(), style),
-            (x.arch.clone(), style),
-            (va, style),
-            (vb, style),
-        ]
-    };
-    rows.extend(p.only_a.iter().map(|x| only(x, true)));
-    rows.extend(p.only_b.iter().map(|x| only(x, false)));
-    for x in &p.changed {
-        rows.push(vec![
+    let mut rows = vec![row(
+        [
+            "PACKAGE",
+            "ARCH",
+            &side_header(a, "a"),
+            &side_header(b, "b"),
+        ],
+        Style::Bold,
+    )];
+    rows.extend(p.only_a.iter().map(|x| {
+        row(
+            [&x.name, &x.arch, &version(&x.version, &x.status), "-"],
+            Style::Red,
+        )
+    }));
+    rows.extend(p.only_b.iter().map(|x| {
+        row(
+            [&x.name, &x.arch, "-", &version(&x.version, &x.status)],
+            Style::Green,
+        )
+    }));
+    rows.extend(p.changed.iter().map(|x| {
+        [
             (x.name.clone(), Style::Plain),
             (x.arch.clone(), Style::Plain),
-            (show(&x.a.version, &x.a.status), Style::Red),
-            (show(&x.b.version, &x.b.status), Style::Green),
-        ]);
-    }
+            (version(&x.a.version, &x.a.status), Style::Red),
+            (version(&x.b.version, &x.b.status), Style::Green),
+        ]
+    }));
     rows[1..].sort();
-    table(out, colors, &rows);
+    table(out, colors, rows);
 }
 
 // The header lines up to the first hunk bold, then as git colours them.
@@ -223,16 +202,9 @@ fn diff_style(line: &str, in_hunk: bool) -> Style {
     }
 }
 
-fn text_files(out: &mut String, colors: Colors, below: &str, f: &FileReport, a: &str, b: &str) {
+fn text_files(out: &mut String, colors: Colors, f: &FileReport, a: &str, b: &str) {
     let count = f.count();
-    let heading = format!(
-        "Files below {below}: {}",
-        if count == 0 {
-            "identical".into()
-        } else {
-            plural(count, "difference", "differences")
-        }
-    );
+    let heading = format!("Files below {}: {}", f.filesystem_root, differences(count));
     let _ = writeln!(out, "\n{}", colors.paint(Style::Bold, &heading));
     if count > 0 {
         let _ = writeln!(
@@ -250,11 +222,8 @@ fn text_files(out: &mut String, colors: Colors, below: &str, f: &FileReport, a: 
             Presence::OnlyB => ('+', Style::Green),
             Presence::Both => ('~', Style::Yellow),
         };
-        let below = |n: Option<u64>, one, many| {
-            n.map_or_default(|k| {
-                let k = usize::try_from(k).unwrap_or(usize::MAX);
-                format!(", {} below", plural(k, one, many))
-            })
+        let below = |n: Option<usize>, one, many| {
+            n.map_or_default(|k| format!(", {} below", plural(k, one, many)))
         };
         let below = below(d.entries_below, "entry", "entries")
             + &below(d.differences_below, "difference", "differences");
@@ -346,20 +315,15 @@ pub(crate) fn packages_json(target: &str, list: &[Package]) -> String {
 // Package list of one target, with the status abbreviated as `dpkg -l`
 // shows it.
 pub(crate) fn packages_text(list: &[Package], colors: Colors) -> String {
-    let mut rows = vec![header(&["STATUS", "PACKAGE", "ARCH", "VERSION"])];
+    let mut rows = vec![row(["STATUS", "PACKAGE", "ARCH", "VERSION"], Style::Bold)];
     rows.extend(list.iter().map(|p| {
-        [
-            p.status.abbrev(),
-            p.name.clone(),
-            p.arch.clone(),
-            p.version.clone(),
-        ]
-        .into_iter()
-        .map(|s| (s, Style::Plain))
-        .collect()
+        row(
+            [&p.status.abbrev(), &p.name, &p.arch, &p.version],
+            Style::Plain,
+        )
     }));
     let mut o = String::new();
-    table(&mut o, colors, &rows);
+    table(&mut o, colors, rows);
     o
 }
 
@@ -370,6 +334,7 @@ mod tests {
 
     fn files(differences: Vec<FileDiff>, errors: Vec<FileError>) -> FileReport {
         FileReport {
+            filesystem_root: "/".into(),
             excludes: vec![],
             differences,
             skipped: vec![Skipped {
@@ -380,10 +345,16 @@ mod tests {
         }
     }
 
-    fn fs(files: FileReport) -> FilesystemReport {
-        FilesystemReport {
-            filesystem_root: "/".into(),
-            files,
+    // Only the file system compared.
+    fn files_report(files: FileReport) -> Report {
+        Report::new(t(), None, Some(files), vec![])
+    }
+
+    fn io_error() -> FileError {
+        FileError {
+            target: "host-a".into(),
+            path: "/etc/x".into(),
+            message: "I/O error".into(),
         }
     }
 
@@ -410,38 +381,29 @@ mod tests {
         ["host-a".into(), "host-b".into()]
     }
 
+    // The exit code and the name in the JSON report.
+    fn outcome(r: &Report) -> (i32, serde_json::Value) {
+        (r.result as i32, serde_json::to_value(r.result).unwrap())
+    }
+
     #[test]
     fn exit_codes() {
         let r = Report::new(
             t(),
             Some(PackageDiff::default()),
-            Some(fs(files(vec![], vec![]))),
+            Some(files(vec![], vec![])),
             vec![],
         );
         assert_eq!(
-            (r.exit_code(), r.result),
-            (0, "identical"),
+            outcome(&r),
+            (0, "identical".into()),
             "skipped files do not count"
         );
-        let r = Report::new(
-            t(),
-            None,
-            Some(fs(files(vec![diff("/etc/a")], vec![]))),
-            vec![],
-        );
-        assert_eq!((r.exit_code(), r.result), (1, "different"));
-        let err = FileError {
-            target: "host-a".into(),
-            path: "/etc/x".into(),
-            message: "I/O error".into(),
-        };
-        let r = Report::new(
-            t(),
-            None,
-            Some(fs(files(vec![diff("/etc/a")], vec![err]))),
-            vec![],
-        );
-        assert_eq!((r.exit_code(), r.result), (2, "error"));
+        let r = files_report(files(vec![diff("/etc/a")], vec![]));
+        assert_eq!(outcome(&r), (1, "different".into()));
+        let err = io_error();
+        let r = files_report(files(vec![diff("/etc/a")], vec![err]));
+        assert_eq!(outcome(&r), (2, "error".into()));
 
         let mut f = files(vec![], vec![]);
         f.errors.push(FileError {
@@ -449,21 +411,16 @@ mod tests {
             path: "/srv".into(),
             message: "I/O error".into(),
         });
-        let r = Report::new(t(), None, Some(fs(f)), vec![]);
-        assert_eq!((r.exit_code(), r.result), (2, "error"));
+        let r = files_report(f);
+        assert_eq!(outcome(&r), (2, "error".into()));
     }
 
     #[test]
     fn text_shows_full_paths() {
-        let r = Report::new(
-            t(),
-            None,
-            Some(fs(files(
-                vec![diff("/etc/a"), diff("/etc/b"), diff("/etc/ssh/c")],
-                vec![],
-            ))),
+        let r = files_report(files(
+            vec![diff("/etc/a"), diff("/etc/b"), diff("/etc/ssh/c")],
             vec![],
-        );
+        ));
         let s = r.text(Colors(false));
         assert!(s.contains("\n\n~ /etc/ssh/c (file)\n"), "{s}");
         assert!(s.contains("mode: 0644 -> 0600"));
@@ -476,7 +433,7 @@ mod tests {
         let r = Report::new(
             t(),
             Some(PackageDiff::default()),
-            Some(fs(files(vec![diff("/etc/a")], vec![]))),
+            Some(files(vec![diff("/etc/a")], vec![])),
             vec![],
         );
         assert!(
@@ -505,7 +462,7 @@ mod tests {
             name: name.into(),
             arch: "amd64".into(),
             version: version.into(),
-            status: crate::packages::Status {
+            status: Status {
                 want: w.next().unwrap(),
                 flag: w.next().unwrap(),
                 state: w.next().unwrap(),
@@ -584,18 +541,18 @@ Result: differences found
         let exact = "e".repeat(80);
         let rows = |style| {
             vec![
-                vec![(long.clone(), style), ("x".to_string(), style)],
-                vec![("short".to_string(), style), (exact.clone(), style)],
+                row([long.as_str(), "x"], style),
+                row(["short", &exact], style),
             ]
         };
         let cut = format!("ä{}…", "n".repeat(78));
         let mut o = String::new();
-        table(&mut o, Colors(false), &rows(Style::Plain));
+        table(&mut o, Colors(false), rows(Style::Plain));
         let short = format!("short{}", " ".repeat(75));
         assert_eq!(o, format!("  {cut}  x\n  {short}  {exact}\n"));
 
         let mut o = String::new();
-        table(&mut o, Colors(true), &rows(Style::Red));
+        table(&mut o, Colors(true), rows(Style::Red));
         let red = |s: &str| format!("\x1b[31m{s}\x1b[0m");
         let lines = [
             format!("  {}  {}\n", red(&cut), red("x")),
@@ -619,8 +576,7 @@ Result: differences found
         d.content = Some(Content::Diff {
             diff: "@@ -1 +1 @@\n-a\r\n+a\n".into(),
         });
-        let s =
-            Report::new(t(), None, Some(fs(files(vec![d], vec![]))), vec![]).text(Colors(false));
+        let s = files_report(files(vec![d], vec![])).text(Colors(false));
         assert!(s.contains("    -a\r\n    +a\n"), "{s:?}");
     }
 
@@ -629,8 +585,7 @@ Result: differences found
         let mut d = diff("");
         d.raw_path = b"/etc/new\nline/ lead".to_vec();
         d.path = show(&d.raw_path);
-        let s =
-            Report::new(t(), None, Some(fs(files(vec![d], vec![]))), vec![]).text(Colors(false));
+        let s = files_report(files(vec![d], vec![])).text(Colors(false));
         assert!(s.contains("\n~ \"/etc/new\\nline/ lead\" (file)\n"), "{s}");
     }
 
@@ -646,7 +601,7 @@ Result: differences found
             path: "/etc/x".into(),
             message: forged.into(),
         };
-        let report = Report::new(t(), None, Some(fs(files(vec![changed], vec![err]))), vec![]);
+        let report = files_report(files(vec![changed], vec![err]));
         let text = report.text(Colors(false));
         let quoted = r#""x\n\nResult: \033[32midentical""#;
         assert!(
@@ -698,17 +653,13 @@ Result: differences found
         let mut secret = diff("/etc/secret");
         secret.changes = vec![content()];
         secret.content = Some(Content::Sensitive);
-        let err = FileError {
-            target: "host-a".into(),
-            path: "/etc/x".into(),
-            message: "I/O error".into(),
-        };
+        let err = io_error();
         let mut f = files(
             vec![root, parent, diff("/etc/a"), big, many, only, secret],
             vec![err],
         );
         f.excludes = vec!["/etc/skip".into(), "/etc/tmp".into()];
-        let s = Report::new(t(), None, Some(fs(f)), vec![]).text(Colors(false));
+        let s = files_report(f).text(Colors(false));
         assert_eq!(
             s,
             "Comparing host-a (a) with host-b (b)
@@ -755,7 +706,7 @@ Result: comparison incomplete, see the errors above
         );
         let mut f = files(vec![], vec![]);
         f.skipped.clear();
-        let s = Report::new(t(), None, Some(fs(f)), vec![]).text(Colors(false));
+        let s = files_report(f).text(Colors(false));
         assert!(
             s.ends_with("Files below /: identical\n\nResult: identical\n"),
             "{s}"
@@ -814,11 +765,7 @@ Result: comparison incomplete, see the errors above
             d.content = None;
             d
         };
-        let err = FileError {
-            target: "host-a".into(),
-            path: "/etc/x".into(),
-            message: "I/O error".into(),
-        };
+        let err = io_error();
         let mut f = files(
             vec![
                 changed,
@@ -828,7 +775,7 @@ Result: comparison incomplete, see the errors above
             vec![err],
         );
         f.excludes = vec!["/tmp".into()];
-        let r = Report::new(t(), Some(p), Some(fs(f)), vec!["one note".into()]);
+        let r = Report::new(t(), Some(p), Some(f), vec!["one note".into()]);
         let s = r.text(Colors(true));
         assert_eq!(uncoloured(&s), r.text(Colors(false)));
         assert_eq!(

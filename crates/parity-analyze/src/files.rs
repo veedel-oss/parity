@@ -30,6 +30,7 @@ pub(crate) struct FileOptions {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct FileReport {
+    pub filesystem_root: String,
     pub excludes: Vec<String>,
     pub differences: Vec<FileDiff>,
     // Files whose content could not be compared on purpose.
@@ -56,10 +57,10 @@ pub(crate) struct FileDiff {
     // For a directory present on one side only: number of entries below it,
     // which are not listed one by one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub entries_below: Option<u64>,
+    pub entries_below: Option<usize>,
     // For a directory: number of differences listed below it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub differences_below: Option<u64>,
+    pub differences_below: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<Change>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,6 +241,7 @@ pub(crate) fn merge(
     let mut a = a.peekable();
     let mut b = b.peekable();
     let mut report = FileReport {
+        filesystem_root: show(ROOT),
         excludes: opts.excludes.iter().map(|r| show(r)).collect(),
         differences: Vec::new(),
         skipped: Vec::new(),
