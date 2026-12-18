@@ -7,7 +7,8 @@ use std::sync::mpsc::{Receiver, sync_channel};
 
 use parity_proto::pattern::Rule;
 use parity_proto::{
-    Entry, ErrorKind, FileKind, HashState, ReadFileRequest, SensitivePolicy, WalkRequest, hex,
+    Entry, ErrorKind, FileKind, FileState, HashFilesRequest, HashResult, ReadFileRequest,
+    SensitivePolicy, WalkRequest, hex,
 };
 use serde::Serialize;
 
@@ -35,6 +36,11 @@ pub(crate) struct FileReport {
     pub differences: Vec<FileDiff>,
     // Files whose content could not be compared on purpose.
     pub skipped: Vec<Skipped>,
+    // Files that were not the same any more when they were hashed.
+    pub changed_during_run: Vec<ChangedFile>,
+    // Files in `changed_during_run` that are not in `differences`.
+    #[serde(skip)]
+    pub only_changed: usize,
     pub errors: Vec<FileError>,
 }
 
@@ -65,6 +71,9 @@ pub(crate) struct FileDiff {
     pub changes: Vec<Change>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Content>,
+    // Whether to fetch the contents for `content`.
+    #[serde(skip)]
+    pub fetch: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -87,7 +96,24 @@ pub(crate) enum Content {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Skipped {
     pub path: String,
+    #[serde(skip)]
+    pub raw_path: Vec<u8>,
     pub reason: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ChangedFile {
+    pub target: String,
+    pub path: String,
+    pub change: RunChange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RunChange {
+    Changed,
+    Vanished,
+    OtherType,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -99,12 +125,20 @@ pub(crate) struct FileError {
 
 impl FileReport {
     pub(crate) fn has_differences(&self) -> bool {
-        !self.differences.is_empty()
+        !self.differences.is_empty() || !self.changed_during_run.is_empty()
     }
 
     // Without the directories listed only for the differences below them.
     pub(crate) fn count(&self) -> usize {
-        self.differences.iter().filter(|d| d.differs()).count()
+        self.differences.iter().filter(|d| d.differs()).count() + self.only_changed
+    }
+
+    fn skip(&mut self, path: &[u8], reason: &str) {
+        self.skipped.push(Skipped {
+            path: show(path),
+            raw_path: path.to_vec(),
+            reason: reason.into(),
+        });
     }
 }
 
@@ -119,6 +153,21 @@ impl FileDiff {
             differences_below: None,
             changes: Vec::new(),
             content: None,
+            fetch: false,
+        }
+    }
+
+    // Notes that the contents differ, of files of these sizes. Above either limit they are not read: a file that is too large for a hash
+    // is too large for a diff.
+    fn content_differs(&mut self, sizes: [u64; 2], opts: &FileOptions) {
+        if !opts.content {
+            return;
+        }
+        let max = opts.max_content_size.min(opts.max_hash_size);
+        if sizes.iter().all(|&s| s <= max) {
+            self.fetch = true;
+        } else {
+            self.content = Some(Content::TooLarge);
         }
     }
 
@@ -244,12 +293,21 @@ fn change<T: PartialEq>(
     })
 }
 
-// Result of the metadata comparison, before contents are fetched.
+// Result of the metadata comparison, before files are hashed.
 #[derive(Debug)]
 pub(crate) struct Merged {
     pub report: FileReport,
-    // Indexes into `report.differences` whose content should be fetched.
-    pub content_candidates: Vec<usize>,
+    pub pairs: Vec<Pair>,
+}
+
+// A file on both targets that only its hash can tell apart.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Pair {
+    path: Vec<u8>,
+    // From the walk of each target.
+    states: [FileState; 2],
+    // The index into `report.differences`, if the metadata differs.
+    difference: Option<usize>,
 }
 
 // Compares two ordered entry streams.
@@ -257,7 +315,6 @@ pub(crate) fn merge(
     a: impl Iterator<Item = Entry>,
     b: impl Iterator<Item = Entry>,
     opts: &FileOptions,
-    targets: [&str; 2],
 ) -> Merged {
     let mut a = a.peekable();
     let mut b = b.peekable();
@@ -266,9 +323,11 @@ pub(crate) fn merge(
         excludes: opts.excludes.iter().map(|r| show(r)).collect(),
         differences: Vec::new(),
         skipped: Vec::new(),
+        changed_during_run: Vec::new(),
+        only_changed: 0,
         errors: Vec::new(),
     };
-    let mut candidates = Vec::new();
+    let mut pairs = Vec::new();
     // Directory present on one side only, whose children are counted.
     let mut collapse: Option<(Presence, Vec<u8>, usize)> = None;
 
@@ -285,7 +344,7 @@ pub(crate) fn merge(
             Ordering::Equal => {
                 let (x, y) = (a.next().expect("peeked"), b.next().expect("peeked"));
                 collapse = None;
-                compare_pair(&x, &y, opts, targets, &mut report, &mut candidates);
+                pairs.extend(compare_pair(&x, &y, opts, &mut report));
                 continue;
             }
         };
@@ -302,10 +361,7 @@ pub(crate) fn merge(
             .push(FileDiff::new(&e.path, side, e.kind));
         collapse = (e.kind == FileKind::Directory).then_some((side, e.path, idx));
     }
-    Merged {
-        report,
-        content_candidates: candidates,
-    }
+    Merged { report, pairs }
 }
 
 // The link target to compare: `-` for another type, so that a symlink against one is shown with its target.
@@ -316,17 +372,12 @@ fn link_target(e: &Entry) -> Option<&[u8]> {
     }
 }
 
-fn compare_pair(
-    x: &Entry,
-    y: &Entry,
-    opts: &FileOptions,
-    targets: [&str; 2],
-    report: &mut FileReport,
-    candidates: &mut Vec<usize>,
-) {
+// Returns the pair if its files have to be hashed.
+fn compare_pair(x: &Entry, y: &Entry, opts: &FileOptions, report: &mut FileReport) -> Option<Pair> {
     let same_kind = x.kind == y.kind;
     let files = same_kind && x.kind == FileKind::Regular;
-    let mut changes = Vec::new();
+    let mut diff = FileDiff::new(&x.path, Presence::Both, x.kind);
+    let changes = &mut diff.changes;
     changes.extend(change("type", Some(x.kind), Some(y.kind), |k| {
         kind_name(k).into()
     }));
@@ -335,10 +386,9 @@ fn compare_pair(
     }));
     changes.extend(change("uid", Some(x.uid), Some(y.uid), |v| v.to_string()));
     changes.extend(change("gid", Some(x.gid), Some(y.gid), |v| v.to_string()));
-    if files {
-        changes.extend(change("size", x.size, y.size, |v| v.to_string()));
-    }
-    let size_differs = changes.iter().any(|c| c.field == "size");
+    let size = files.then(|| change("size", x.size, y.size, |v| v.to_string()));
+    let size_differs = size.as_ref().is_some_and(Option::is_some);
+    changes.extend(size.flatten());
     changes.extend(change("link target", link_target(x), link_target(y), show));
     if same_kind {
         changes.extend(change("device", x.rdev, y.rdev, device));
@@ -349,71 +399,92 @@ fn compare_pair(
         }));
     }
 
-    let mut content_differs = false;
-    let mut skip_reason = None;
+    let mut states = None;
     if files {
-        for (e, t) in [(x, targets[0]), (y, targets[1])] {
-            if let HashState::Error(m) = &e.hash {
-                report.errors.push(FileError {
-                    target: t.to_string(),
-                    path: show(&e.path),
-                    message: format!("cannot hash: {m}"),
-                });
-            }
-        }
-        match (&x.hash, &y.hash) {
-            (HashState::Xxh3(h1), HashState::Xxh3(h2)) => {
-                if h1 != h2 {
-                    content_differs = true;
-                    changes.push(Change {
-                        field: "content",
-                        a: hex(&h1[..6]),
-                        b: hex(&h2[..6]),
-                    });
-                }
-            }
-            (HashState::Withheld, _) | (_, HashState::Withheld) => {
-                skip_reason = Some("sensitive path, content not compared");
-            }
-            (HashState::TooLarge, _) | (_, HashState::TooLarge) => {
-                skip_reason = Some("larger than the hash size limit, content not compared");
-            }
-            (HashState::PseudoFs, _) | (_, HashState::PseudoFs) => {
-                skip_reason =
-                    Some("on a pseudo file system (proc, sysfs, ...), content not compared");
-            }
-            _ => {}
+        match (x.state(), y.state()) {
+            (Some(a), Some(b)) if size_differs => diff.content_differs([a.size, b.size], opts),
+            (Some(a), Some(b)) if a.size <= opts.max_hash_size => states = Some([a, b]),
+            (Some(_), Some(_)) => report.skip(
+                &x.path,
+                "larger than the hash size limit, content not compared",
+            ),
+            _ if size_differs => {}
+            _ => report.skip(&x.path, "sensitive path, content not compared"),
         }
     }
-    if let Some(reason) = skip_reason
-        && !size_differs
-    {
-        report.skipped.push(Skipped {
-            path: show(&x.path),
-            reason: reason.into(),
+    let difference = (!diff.changes.is_empty()).then(|| {
+        report.differences.push(diff);
+        report.differences.len() - 1
+    });
+    states.map(|states| Pair {
+        path: x.path.clone(),
+        states,
+        difference,
+    })
+}
+
+// Compares the hashes of a pair. What it adds to the report comes after everything else, whatever its path.
+fn compare_hashes(
+    pair: &Pair,
+    results: [HashResult; 2],
+    opts: &FileOptions,
+    targets: &[String; 2],
+    report: &mut FileReport,
+) {
+    let mut difference = pair.difference;
+    if let [Ok((a, _)), Ok((b, _))] = &results {
+        if a == b {
+            return;
+        }
+        let i = *difference.get_or_insert_with(|| {
+            let diff = FileDiff::new(&pair.path, Presence::Both, FileKind::Regular);
+            report.differences.push(diff);
+            report.differences.len() - 1
+        });
+        let diff = &mut report.differences[i];
+        diff.changes.push(Change {
+            field: "content",
+            a: hex(&a[..6]),
+            b: hex(&b[..6]),
+        });
+        diff.content_differs(pair.states.map(|s| s.size), opts);
+    }
+    let (changed, mut pseudo) = (report.changed_during_run.len(), false);
+    for ((result, state), target) in results.into_iter().zip(pair.states).zip(targets) {
+        let change = match result {
+            Ok((_, now)) if now == state => continue,
+            Err((ErrorKind::PseudoFs, _)) => {
+                pseudo = true;
+                continue;
+            }
+            // Too large: it has grown. Sensitive: it is now a hard link to a sensitive file.
+            Ok(_) | Err((ErrorKind::TooLarge | ErrorKind::Sensitive, _)) => RunChange::Changed,
+            Err((ErrorKind::NotFound, _)) => RunChange::Vanished,
+            Err((ErrorKind::NotRegular, _)) => RunChange::OtherType,
+            Err((_, message)) => {
+                report.errors.push(FileError {
+                    target: target.clone(),
+                    path: show(&pair.path),
+                    message: format!("cannot hash: {message}"),
+                });
+                continue;
+            }
+        };
+        report.changed_during_run.push(ChangedFile {
+            target: target.clone(),
+            path: show(&pair.path),
+            change,
         });
     }
-    if changes.is_empty() {
-        return;
+    if difference.is_none() && report.changed_during_run.len() > changed {
+        report.only_changed += 1;
     }
-    let idx = report.differences.len();
-    let sensitive = x.sensitive || y.sensitive;
-    let fits = |e: &Entry| e.size.is_some_and(|s| s <= opts.max_content_size);
-    let content = if !content_differs || !opts.content {
-        None
-    } else if sensitive {
-        Some(Content::Sensitive)
-    } else if !(fits(x) && fits(y)) {
-        Some(Content::TooLarge)
-    } else {
-        candidates.push(idx);
-        None
-    };
-    report.differences.push(FileDiff {
-        changes,
-        content,
-        ..FileDiff::new(&x.path, Presence::Both, x.kind)
-    });
+    if pseudo {
+        report.skip(
+            &pair.path,
+            "on a pseudo file system (proc, sysfs, ...), content not compared",
+        );
+    }
 }
 
 // `None` for binary content.
@@ -461,8 +532,8 @@ impl Iterator for Stream {
     }
 }
 
-// Walks both targets in parallel and compares, then fetches the contents of
-// differing text files.
+// Walks both targets in parallel and compares, then hashes the files that only
+// their content can tell apart, and fetches the contents of differing text files.
 pub(crate) fn compare<C: Client + Send>(
     conns: [&mut C; 2],
     opts: &FileOptions,
@@ -470,14 +541,14 @@ pub(crate) fn compare<C: Client + Send>(
     let req = WalkRequest {
         path: ROOT.to_vec(),
         excludes: opts.excludes.clone(),
-        hash: true,
-        max_hash_size: opts.max_hash_size,
+        hash: false,
+        max_hash_size: 0,
         sensitive: opts.sensitive.clone(),
         batch_size: 0,
     };
     let targets = conns.each_ref().map(|c| c.hostname().to_string());
     let [ca, cb] = conns;
-    let merged = std::thread::scope(|s| -> Result<Merged> {
+    let (merged, walk_errors) = std::thread::scope(|s| -> Result<_> {
         let [(mut sa, ha), (mut sb, hb)] =
             [(&mut *ca, &targets[0]), (&mut *cb, &targets[1])].map(|(c, t)| {
                 let (tx, rx) = sync_channel(16);
@@ -497,26 +568,17 @@ pub(crate) fn compare<C: Client + Send>(
                 };
                 (stream, walk)
             });
-        let mut m = merge(&mut sa, &mut sb, opts, [&targets[0], &targets[1]]);
+        let merged = merge(&mut sa, &mut sb, opts);
         for h in [ha, hb] {
             h.join().expect("walk thread panicked")?;
         }
-        m.report.errors.extend(sa.errors);
-        m.report.errors.extend(sb.errors);
-        Ok(m)
+        Ok((merged, sa.errors.into_iter().chain(sb.errors)))
     })?;
     // The connections are free again after the scope.
-    let Merged {
-        mut report,
-        content_candidates,
-    } = merged;
-    fetch_contents(
-        &mut report.differences,
-        &content_candidates,
-        [ca, cb],
-        opts,
-        &targets,
-    )?;
+    let Merged { mut report, pairs } = merged;
+    hash_pairs(&mut report, &pairs, [&mut *ca, &mut *cb], opts, &targets)?;
+    report.errors.extend(walk_errors);
+    fetch_contents(&mut report.differences, [ca, cb], opts, &targets)?;
     report.differences = add_parents(report.differences);
     Ok(report)
 }
@@ -559,49 +621,120 @@ fn add_parents(differences: Vec<FileDiff>) -> Vec<FileDiff> {
     out
 }
 
-// Requests for contents that go ahead of the answers, in bytes: half of what a pipe holds (pipe(7)), for `Client::read_files`.
-const READ_AHEAD: usize = 32 << 10;
-
-// Reads the contents of the `candidates` among `differences` from both targets at once and compares each pair as it arrives, so that
-// only a few are in memory.
-fn fetch_contents<C: Client + Send>(
-    differences: &mut [FileDiff],
-    candidates: &[usize],
+// Runs `read` on both connections at once and gives `compare` the two answers for each of `items` as soon as both arrived. A target is
+// at most `ahead` answers ahead of the other, and stops when the other failed.
+fn read_pairs<C: Client + Send, I, T: Send, R>(
     conns: [&mut C; 2],
-    opts: &FileOptions,
-    targets: &[String; 2],
-) -> Result<()> {
-    let paths = candidates
-        .iter()
-        .map(|&i| differences[i].raw_path.as_slice());
-    let contents: Vec<Content> = std::thread::scope(|s| {
+    ahead: usize,
+    read: impl Fn(&mut C, &mut dyn FnMut(T) -> Result<()>) -> Result<()> + Sync,
+    items: impl Iterator<Item = I>,
+    mut compare: impl FnMut(I, T, T) -> R,
+) -> Result<Vec<R>> {
+    std::thread::scope(|s| {
         let [ra, rb] = conns.map(|c| {
-            let (tx, rx) = sync_channel(1);
-            let reqs = paths.clone().map(|p| ReadFileRequest {
-                path: p.to_vec(),
-                max_size: opts.max_content_size,
-                sensitive: opts.sensitive.clone(),
-            });
+            let (tx, rx) = sync_channel(ahead);
+            let read = &read;
             s.spawn(move || {
-                let read = c.read_files(reqs, READ_AHEAD, |file| {
+                let mut sink = |answer| {
                     // The receiver goes away when the other target failed.
-                    tx.send(Ok(file))
+                    tx.send(Ok(answer))
                         .map_err(|_| Error("the comparison ended".into()))
-                });
-                if let Err(e) = read {
+                };
+                if let Err(e) = read(c, &mut sink) {
                     let _ = tx.send(Err(e));
                 }
             });
             rx
         });
-        let pairs = paths.clone().zip(ra).zip(rb);
+        let pairs = items.zip(ra).zip(rb);
         pairs
-            .map(|((path, a), b)| Ok(compare_contents(path, a?, b?, targets)))
-            .collect::<Result<_>>()
+            .map(|((item, a), b)| Ok(compare(item, a?, b?)))
+            .collect()
+    })
+}
+
+// Bytes of paths in one request for hashes, so that a request costs few round trips and fits in a frame (docs/protocol.md, Framing).
+const HASH_BATCH: usize = 512 << 10;
+
+// Hashes that one target may be ahead of the other, so that a slow file on one does not stop the other.
+const HASHES_AHEAD: usize = 16_384;
+
+// The paths of `pairs` in requests of at most `max` bytes of paths, but at least one path.
+fn batches(pairs: &[Pair], max: usize) -> impl Iterator<Item = &[Pair]> {
+    let mut rest = pairs;
+    std::iter::from_fn(move || {
+        let mut bytes = 0;
+        let fitting = rest.iter().take_while(|p| {
+            bytes += p.path.len();
+            bytes <= max
+        });
+        let n = fitting.count().max(1);
+        // None after the last path.
+        let (batch, tail) = rest.split_at_checked(n)?;
+        rest = tail;
+        Some(batch)
+    })
+}
+
+// Hashes `pairs` on both targets at once and adds what differs to `report`.
+fn hash_pairs<C: Client + Send>(
+    report: &mut FileReport,
+    pairs: &[Pair],
+    conns: [&mut C; 2],
+    opts: &FileOptions,
+    targets: &[String; 2],
+) -> Result<()> {
+    let hash = |c: &mut C, sink: &mut dyn FnMut(HashResult) -> Result<()>| {
+        batches(pairs, HASH_BATCH).try_for_each(|batch| {
+            let req = HashFilesRequest {
+                paths: batch.iter().map(|p| p.path.clone()).collect(),
+                max_size: opts.max_hash_size,
+                sensitive: opts.sensitive.clone(),
+            };
+            c.hash_files(req, &mut *sink)
+        })
+    };
+    read_pairs(conns, HASHES_AHEAD, hash, pairs.iter(), |pair, a, b| {
+        compare_hashes(pair, [a, b], opts, targets, report);
     })?;
-    for (&i, content) in candidates.iter().zip(contents) {
-        differences[i].content = Some(content);
-    }
+    // Back into the order of the walk.
+    report
+        .differences
+        .sort_by(|x, y| path_cmp(&x.raw_path, &y.raw_path));
+    report
+        .skipped
+        .sort_by(|x, y| path_cmp(&x.raw_path, &y.raw_path));
+    Ok(())
+}
+
+// Requests for contents that go ahead of the answers, in bytes: half of what a pipe holds (pipe(7)), for `Client::read_files`.
+const READ_AHEAD: usize = 32 << 10;
+
+// Reads the contents of the `differences` marked for it from both targets at once and compares each pair as it arrives, so that only a
+// few are in memory.
+fn fetch_contents<C: Client + Send>(
+    differences: &mut [FileDiff],
+    conns: [&mut C; 2],
+    opts: &FileOptions,
+    targets: &[String; 2],
+) -> Result<()> {
+    let paths: Vec<Vec<u8>> = differences
+        .iter()
+        .filter(|d| d.fetch)
+        .map(|d| d.raw_path.clone())
+        .collect();
+    let read = |c: &mut C, sink: &mut dyn FnMut(FileResult) -> Result<()>| {
+        let reqs = paths.iter().map(|p| ReadFileRequest {
+            path: p.clone(),
+            max_size: opts.max_content_size,
+            sensitive: opts.sensitive.clone(),
+        });
+        c.read_files(reqs, READ_AHEAD, &mut *sink)
+    };
+    let marked = differences.iter_mut().filter(|d| d.fetch);
+    read_pairs(conns, 1, read, marked, |d, a, b| {
+        d.content = Some(compare_contents(&d.raw_path, a, b, targets));
+    })?;
     Ok(())
 }
 
@@ -628,6 +761,7 @@ mod tests {
     use super::*;
     use crate::client::fake::{FakeConnection, entry};
     use parity_proto::pattern::PatternError;
+    use parity_proto::{Request, Response};
 
     fn opts() -> FileOptions {
         FileOptions {
@@ -652,7 +786,36 @@ mod tests {
     }
 
     fn run(a: Vec<Entry>, b: Vec<Entry>, o: &FileOptions) -> Merged {
-        merge(a.into_iter(), b.into_iter(), o, ["a", "b"])
+        merge(a.into_iter(), b.into_iter(), o)
+    }
+
+    // As collect mode sends a sensitive path without the metadata opt-in.
+    fn sensitive(path: &str) -> Entry {
+        Entry {
+            size: None,
+            mtime: None,
+            ctime: None,
+            ino: None,
+            sensitive: true,
+            ..f(path)
+        }
+    }
+
+    fn sized(path: &str, size: u64) -> Entry {
+        Entry {
+            size: Some(size),
+            ..f(path)
+        }
+    }
+
+    // The differences whose contents are fetched.
+    fn fetched(r: &FileReport) -> Vec<&str> {
+        let marked = r.differences.iter().filter(|d| d.fetch);
+        marked.map(|d| d.path.as_str()).collect()
+    }
+
+    fn pair_paths(m: &Merged) -> Vec<String> {
+        m.pairs.iter().map(|p| show(&p.path)).collect()
     }
 
     #[test]
@@ -685,7 +848,13 @@ mod tests {
         let t = || vec![d("/etc"), f("/etc/a"), f("/etc/b")];
         let m = run(t(), t(), &opts());
         assert!(!m.report.has_differences());
-        assert_eq!(m.content_candidates, Vec::<usize>::new());
+        let state = f("/etc/a").state().unwrap();
+        let pair = |path: &[u8]| Pair {
+            path: path.to_vec(),
+            states: [state; 2],
+            difference: None,
+        };
+        assert_eq!(m.pairs, [pair(b"/etc/a"), pair(b"/etc/b")]);
     }
 
     #[test]
@@ -713,6 +882,8 @@ mod tests {
                 ("/etc/only", Presence::OnlyA, Some(3)),
             ]
         );
+        assert_eq!(pair_paths(&m), ["/etc/z"]);
+        assert_eq!(fetched(&m.report), Vec::<&str>::new());
     }
 
     #[test]
@@ -720,12 +891,20 @@ mod tests {
         let mut x = f("/etc/a");
         x.mode = 0o600;
         x.uid = 5;
-        x.size = Some(2);
-        x.hash = HashState::Xxh3([2; 16]);
         x.mtime = Some((2, 0));
-        let m = run(vec![x], vec![f("/etc/a")], &opts());
-        assert_eq!(fields(&m), ["mode", "uid", "size", "content"]);
-        assert_eq!(m.content_candidates, vec![0]);
+        let m = run(
+            vec![d("/etc"), x.clone()],
+            vec![f("/etc"), f("/etc/a")],
+            &opts(),
+        );
+        assert_eq!(fields(&m), ["type", "mode", "uid"]);
+        let pair = Pair {
+            path: b"/etc/a".to_vec(),
+            states: [x.state().unwrap(), f("/etc/a").state().unwrap()],
+            difference: Some(1),
+        };
+        assert_eq!(m.pairs, [pair]);
+        assert_eq!(fetched(&m.report), Vec::<&str>::new());
 
         let mut o = opts();
         o.compare_mtime = true;
@@ -747,44 +926,249 @@ mod tests {
         assert_eq!(m.report.differences[0].changes[0].field, "type");
     }
 
+    // Their contents differ for sure: no hash, but a diff.
     #[test]
-    fn skipped_files_are_listed_not_different() {
-        let mut big = f("/etc/big");
-        big.hash = HashState::TooLarge;
-        let mut s = f("/etc/shadow");
-        s.hash = HashState::Withheld;
-        s.size = None;
-        s.sensitive = true;
-        let m = run(vec![big.clone(), s.clone()], vec![big, s], &opts());
-        assert!(!m.report.has_differences());
-        assert_eq!(m.report.skipped.len(), 2);
+    fn files_of_different_sizes_are_not_hashed() {
+        let m = run(vec![sized("/etc/a", 2)], vec![f("/etc/a")], &opts());
+        assert_eq!(fields(&m), ["size"]);
+        assert_eq!(m.pairs, []);
+        assert_eq!(fetched(&m.report), ["/etc/a"]);
+        assert_eq!(m.report.differences[0].content, None);
     }
 
     #[test]
-    fn sensitive_and_large_content_is_not_fetched() {
-        let mut x = f("/etc/s");
-        x.sensitive = true;
-        x.hash = HashState::Xxh3([3; 16]);
-        let mut y = f("/etc/s");
-        y.sensitive = true;
-        let mut big = f("/etc/t");
-        big.size = Some(10 << 20);
-        big.hash = HashState::Xxh3([3; 16]);
-        let mut big2 = big.clone();
-        big2.hash = HashState::Xxh3([4; 16]);
-        let m = run(vec![x, big], vec![y, big2], &opts());
-        assert_eq!(m.content_candidates, Vec::<usize>::new());
-        assert_eq!(m.report.differences[0].content, Some(Content::Sensitive));
-        assert_eq!(m.report.differences[1].content, Some(Content::TooLarge));
+    fn skipped_files_are_listed_not_different() {
+        let t = || {
+            vec![
+                sized("/etc/big", (1 << 20) + 1),
+                sized("/etc/fits", 1 << 20),
+                sensitive("/etc/shadow"),
+            ]
+        };
+        let m = run(t(), t(), &opts());
+        assert!(!m.report.has_differences());
+        let skipped: Vec<_> = m
+            .report
+            .skipped
+            .iter()
+            .map(|s| (s.path.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                (
+                    "/etc/big",
+                    "larger than the hash size limit, content not compared"
+                ),
+                ("/etc/shadow", "sensitive path, content not compared"),
+            ]
+        );
+        assert_eq!(pair_paths(&m), ["/etc/fits"]);
+    }
+
+    // Also if it is sensitive on one target only, and with the metadata opt-in, where the sizes can differ.
+    #[test]
+    fn sensitive_files_are_never_read() {
+        let revealed = |size| Entry {
+            ctime: None,
+            ino: None,
+            sensitive: true,
+            ..sized("/etc/s", size)
+        };
+        for (a, b, expected, skipped) in [
+            (sensitive("/etc/s"), f("/etc/s"), vec![], 1),
+            (f("/etc/s"), sensitive("/etc/s"), vec![], 1),
+            (revealed(1), revealed(1), vec![], 1),
+            (revealed(1), revealed(2), vec!["size"], 0),
+            (revealed(1), sized("/etc/s", 2), vec!["size"], 0),
+        ] {
+            let m = run(vec![a], vec![b], &opts());
+            assert_eq!(fields(&m), expected);
+            assert_eq!(m.report.skipped.len(), skipped);
+            assert_eq!(m.pairs, []);
+            assert_eq!(fetched(&m.report), Vec::<&str>::new());
+        }
+    }
+
+    #[test]
+    fn large_contents_are_not_fetched() {
+        let large = |max_content_size, max_hash_size, content| FileOptions {
+            max_hash_size,
+            content,
+            max_content_size,
+            ..opts()
+        };
+        for (o, sizes, fetch, content) in [
+            (large(9, 99, true), [9, 8], true, None),
+            (large(9, 99, true), [10, 8], false, Some(Content::TooLarge)),
+            (large(9, 99, true), [8, 10], false, Some(Content::TooLarge)),
+            // No hash means no diff either.
+            (large(99, 9, true), [9, 8], true, None),
+            (large(99, 9, true), [8, 10], false, Some(Content::TooLarge)),
+            (large(9, 99, false), [9, 8], false, None),
+            (large(9, 99, false), [10, 8], false, None),
+        ] {
+            let [a, b] = sizes.map(|s| vec![sized("/etc/a", s)]);
+            let d = run(a, b, &o).report.differences.remove(0);
+            assert_eq!((d.fetch, d.content), (fetch, content), "{sizes:?}");
+        }
+    }
+
+    // The report of one pair without other differences.
+    fn hashed(results: [HashResult; 2]) -> FileReport {
+        let mut m = run(vec![f("/etc/a")], vec![f("/etc/a")], &opts());
+        let targets = ["a", "b"].map(String::from);
+        compare_hashes(&m.pairs[0], results, &opts(), &targets, &mut m.report);
+        m.report
+    }
+
+    fn state() -> FileState {
+        f("/etc/a").state().unwrap()
+    }
+
+    fn failed(kind: ErrorKind) -> HashResult {
+        Err((kind, "message".into()))
+    }
+
+    #[test]
+    fn hashes_tell_files_apart() {
+        let r = hashed([Ok(([1; 16], state())), Ok(([1; 16], state()))]);
+        assert!(!r.has_differences());
+
+        let r = hashed([Ok(([0xab; 16], state())), Ok(([1; 16], state()))]);
+        let content = Change {
+            field: "content",
+            a: "abababababab".into(),
+            b: "010101010101".into(),
+        };
+        assert_eq!(r.differences[0].path, "/etc/a");
+        assert_eq!(r.differences[0].kind, "file");
+        assert_eq!(r.differences[0].changes, [content]);
+        assert_eq!(fetched(&r), ["/etc/a"]);
+        assert_eq!((r.count(), r.only_changed), (1, 0));
+        assert_eq!(r.changed_during_run, []);
+    }
+
+    #[test]
+    fn files_that_change_during_the_run_are_listed() {
+        let now = [
+            FileState { size: 2, ..state() },
+            FileState {
+                mtime: (2, 0),
+                ..state()
+            },
+            FileState {
+                ctime: (2, 0),
+                ..state()
+            },
+            FileState { ino: 2, ..state() },
+        ];
+        let changed = |r: &FileReport| -> Vec<(String, RunChange)> {
+            let listed = r.changed_during_run.iter();
+            listed
+                .inspect(|c| assert_eq!(c.path, "/etc/a"))
+                .map(|c| (c.target.clone(), c.change))
+                .collect()
+        };
+        let on = |target: &str, change| (target.to_string(), change);
+        for s in now {
+            // Nothing to report when the contents are equal.
+            let r = hashed([Ok(([1; 16], s)), Ok(([1; 16], s))]);
+            assert!(!r.has_differences());
+            let r = hashed([Ok(([1; 16], state())), Ok(([2; 16], s))]);
+            assert_eq!(changed(&r), [on("b", RunChange::Changed)]);
+            assert_eq!(r.count(), 1);
+        }
+        for (kind, change) in [
+            (ErrorKind::NotFound, RunChange::Vanished),
+            (ErrorKind::NotRegular, RunChange::OtherType),
+            (ErrorKind::TooLarge, RunChange::Changed),
+            (ErrorKind::Sensitive, RunChange::Changed),
+        ] {
+            let r = hashed([failed(kind), Ok(([1; 16], state()))]);
+            assert_eq!(changed(&r), [on("a", change)]);
+            assert!(r.has_differences());
+            assert_eq!((r.differences.len(), r.count()), (0, 1));
+            assert_eq!(r.errors, []);
+        }
+        let r = hashed([failed(ErrorKind::NotFound), Ok(([1; 16], now[0]))]);
+        let both = [on("a", RunChange::Vanished), on("b", RunChange::Changed)];
+        assert_eq!(changed(&r), both);
+        assert_eq!(r.count(), 1);
     }
 
     #[test]
     fn hash_errors_are_errors() {
+        for kind in [ErrorKind::Io, ErrorKind::InvalidRequest] {
+            let r = hashed([Ok(([1; 16], state())), failed(kind)]);
+            let error = FileError {
+                target: "b".into(),
+                path: "/etc/a".into(),
+                message: "cannot hash: message".into(),
+            };
+            assert_eq!(r.errors, [error]);
+            assert!(!r.has_differences());
+            assert_eq!(r.count(), 0);
+        }
+    }
+
+    #[test]
+    fn files_on_pseudo_file_systems_are_skipped() {
+        let pseudo = || failed(ErrorKind::PseudoFs);
+        for results in [
+            [pseudo(), pseudo()],
+            [pseudo(), Ok(([1; 16], state()))],
+            [Ok(([1; 16], state())), pseudo()],
+        ] {
+            let r = hashed(results);
+            assert!(!r.has_differences());
+            assert_eq!(r.skipped.len(), 1);
+            assert_eq!(
+                r.skipped[0].reason,
+                "on a pseudo file system (proc, sysfs, ...), content not compared"
+            );
+        }
+    }
+
+    // The metadata of a file that then vanished stays, and it counts once.
+    #[test]
+    fn hashes_add_to_a_known_difference() {
         let mut x = f("/etc/a");
-        x.hash = HashState::Error("I/O error".into());
-        let m = run(vec![x], vec![f("/etc/a")], &opts());
-        assert_eq!(m.report.errors.len(), 1);
-        assert_eq!(m.report.errors[0].target, "a");
+        x.mode = 0o600;
+        let targets = ["a", "b"].map(String::from);
+        let same = || Ok(([1; 16], state()));
+        for (result, expected, listed) in [
+            (Ok(([2; 16], state())), vec!["mode", "content"], 0),
+            (failed(ErrorKind::NotFound), vec!["mode"], 1),
+        ] {
+            let mut m = run(vec![x.clone()], vec![f("/etc/a")], &opts());
+            compare_hashes(
+                &m.pairs[0],
+                [result, same()],
+                &opts(),
+                &targets,
+                &mut m.report,
+            );
+            assert_eq!(fields(&m), expected);
+            assert_eq!(m.report.changed_during_run.len(), listed);
+            assert_eq!(m.report.count(), 1);
+        }
+    }
+
+    #[test]
+    fn batches_hold_paths_up_to_their_size() {
+        let pairs: Vec<Pair> = ["/aa", "/bb", "/cccccccc", "/d", "/e"]
+            .map(|p| Pair {
+                path: p.as_bytes().to_vec(),
+                states: [state(); 2],
+                difference: None,
+            })
+            .into();
+        let sizes = |max| batches(&pairs, max).map(<[Pair]>::len).collect::<Vec<_>>();
+        assert_eq!(sizes(5), [1, 1, 1, 2]);
+        assert_eq!(sizes(6), [2, 1, 2]);
+        assert_eq!(sizes(100), [5]);
+        assert_eq!(batches(&[], 100).count(), 0);
     }
 
     #[test]
@@ -888,6 +1272,7 @@ mod tests {
                 vec![]
             },
             content: None,
+            fetch: false,
         };
         let paths = [
             ("/etc/a/b/c", false),
@@ -966,98 +1351,92 @@ mod tests {
 
     #[test]
     fn content_only_between_regular_files() {
-        let mut x = f("/etc/a");
-        x.hash = HashState::Error("I/O error".into());
-        let m = run(vec![x], vec![d("/etc/a")], &opts());
-        assert_eq!(m.report.errors, Vec::<FileError>::new());
+        let m = run(vec![sized("/etc/a", 2)], vec![d("/etc/a")], &opts());
         assert_eq!(fields(&m), ["type"]);
+        assert_eq!(m.pairs, []);
+        assert_eq!(m.report.skipped, []);
+        assert_eq!(fetched(&m.report), Vec::<&str>::new());
+    }
+
+    // A target whose walk gives `entries`, then `walk_errors`. `hash` and `text` answer for each path.
+    fn target(
+        name: &'static str,
+        entries: Vec<Entry>,
+        walk_errors: &[&'static str],
+        hash: impl Fn(&str) -> HashResult + Send + 'static,
+        text: impl Fn(&str) -> FileResult + Send + 'static,
+    ) -> FakeConnection {
+        let mut walk = vec![Response::Entries(entries)];
+        walk.extend(walk_errors.iter().map(|p| Response::WalkError {
+            path: p.as_bytes().to_vec(),
+            message: "denied".into(),
+        }));
+        walk.push(Response::WalkEnd);
+        let error = |(kind, message)| Response::Error { kind, message };
+        FakeConnection::new(name, move |r| match r {
+            Request::Walk(w) => {
+                assert_eq!((w.path.as_slice(), w.hash), (ROOT, false));
+                walk.clone()
+            }
+            Request::HashFiles(r) => {
+                assert_eq!(r.max_size, 1 << 20);
+                vec![Response::Hashes(
+                    r.paths.iter().map(|p| hash(&show(p))).collect(),
+                )]
+            }
+            Request::ReadFile(r) => match text(&show(&r.path)) {
+                Ok(text) => vec![Response::Chunk(text), Response::ChunkEnd],
+                Err(e) => vec![error(e)],
+            },
+            other => panic!("unexpected request {other:?}"),
+        })
+    }
+
+    // The paths a target was asked to hash, and those it was asked to send.
+    fn asked(c: &FakeConnection) -> [Vec<String>; 2] {
+        let (mut hashed, mut read) = (Vec::new(), Vec::new());
+        for r in &c.sent {
+            match r {
+                Request::HashFiles(r) => hashed.extend(r.paths.iter().map(|p| show(p))),
+                Request::ReadFile(r) => read.push(show(&r.path)),
+                _ => {}
+            }
+        }
+        [hashed, read]
     }
 
     #[test]
-    fn content_change_shows_hash_prefixes() {
-        let mut x = f("/etc/a");
-        x.hash = HashState::Xxh3([0xab; 16]);
-        let m = run(vec![x], vec![f("/etc/a")], &opts());
-        let c = &m.report.differences[0].changes[0];
-        assert_eq!(
-            (c.a.as_str(), c.b.as_str()),
-            ("abababababab", "010101010101")
-        );
-    }
-
-    #[test]
-    fn skipped_unless_the_size_differs() {
-        let mut x = f("/etc/p");
-        x.hash = HashState::PseudoFs;
-        let m = run(vec![x.clone()], vec![x.clone()], &opts());
-        assert_eq!(m.report.skipped.len(), 1);
-        let mut y = x.clone();
-        y.mode = 0o600;
-        let m = run(vec![x.clone()], vec![y], &opts());
-        assert_eq!(m.report.skipped.len(), 1);
-        let mut y = x.clone();
-        y.size = Some(2);
-        let m = run(vec![x], vec![y], &opts());
-        assert_eq!(m.report.skipped, Vec::<Skipped>::new());
-    }
-
-    #[test]
-    fn content_fetched_only_when_wanted() {
-        let mut x = f("/etc/a");
-        x.hash = HashState::Xxh3([2; 16]);
-        let mut o = opts();
-        o.content = false;
-        let m = run(vec![x.clone()], vec![f("/etc/a")], &o);
-        assert_eq!(m.content_candidates, Vec::<usize>::new());
-        assert_eq!(m.report.differences[0].content, None);
-
-        // One side sensitive or too large is enough.
-        let mut s = x.clone();
-        s.sensitive = true;
-        let mut big = x;
-        big.size = Some(10 << 20);
-        let mut small = f("/etc/a");
-        small.size = Some(10 << 20);
-        let m = run(vec![s], vec![f("/etc/a")], &opts());
-        assert_eq!(m.report.differences[0].content, Some(Content::Sensitive));
-        let m = run(vec![big], vec![f("/etc/a")], &opts());
-        assert_eq!(m.report.differences[0].content, Some(Content::TooLarge));
-    }
-
-    #[test]
-    fn compare_fetches_differing_contents() {
-        use parity_proto::{Request, Response};
-
-        // Each side has its own hashes and contents of /etc/a and /etc/s.
-        let side = |target: &str, hash: u8, text: &'static str, walk_error: bool| {
-            FakeConnection::new(target, move |r| match r {
-                Request::Walk(w) => {
-                    assert_eq!(w.path, ROOT);
-                    let mut a = f("/etc/a");
-                    a.hash = HashState::Xxh3([hash; 16]);
-                    let mut s = f("/etc/s");
-                    s.hash = HashState::Xxh3([hash; 16]);
-                    let mut v = vec![Response::Entries(vec![d("/"), d("/etc"), a, s])];
-                    if walk_error {
-                        v.push(Response::WalkError {
-                            path: b"/etc/x".to_vec(),
-                            message: "denied".into(),
-                        });
-                    }
-                    v.push(Response::WalkEnd);
-                    v
-                }
-                Request::ReadFile(r) if r.path == b"/etc/a" => {
-                    vec![Response::Chunk(text.into()), Response::ChunkEnd]
-                }
-                Request::ReadFile(r) if r.path == b"/etc/s" => vec![Response::Error {
-                    kind: ErrorKind::Sensitive,
-                    message: "sensitive".into(),
-                }],
-                other => panic!("unexpected request {other:?}"),
-            })
+    fn compare_reads_only_what_it_needs() {
+        let side = |name: &'static str, own_size, only: &str, walk_errors: &[&'static str]| {
+            let n = name.as_bytes()[0];
+            let mut entries = vec![
+                d("/"),
+                d("/etc"),
+                f("/etc/a"),
+                f("/etc/gone"),
+                f("/etc/proc"),
+                f("/etc/s"),
+                f("/etc/same"),
+                sized("/etc/size", own_size),
+                sized("/etc/z", (1 << 20) + 1),
+                d(only),
+                f(&format!("{only}/x")),
+            ];
+            entries[3].mode = u32::from(n);
+            let hash = move |p: &str| match p {
+                "/etc/same" => Ok(([0; 16], state())),
+                "/etc/gone" if n == b'b' => failed(ErrorKind::NotFound),
+                "/etc/proc" => failed(ErrorKind::PseudoFs),
+                _ => Ok(([n; 16], state())),
+            };
+            let text = move |p: &str| match p {
+                "/etc/s" => Err((ErrorKind::Sensitive, "sensitive".into())),
+                _ => Ok(format!("{name}\n").into_bytes()),
+            };
+            target(name, entries, walk_errors, hash, text)
         };
-        let (mut a, mut b) = (side("a", 1, "one\n", true), side("b", 2, "two\n", false));
+        let mut a = side("a", 2, "/srv", &["/etc/x"]);
+        let mut b = side("b", 3, "/var", &[]);
         let r = compare([&mut a, &mut b], &opts()).unwrap();
 
         let contents: Vec<_> = r
@@ -1065,45 +1444,69 @@ mod tests {
             .iter()
             .map(|d| (d.path.as_str(), d.content.as_ref()))
             .collect();
-        let diff = "--- a:/etc/a\n+++ b:/etc/a\n@@ -1 +1 @@\n-one\n+two\n".to_string();
+        let diff = |p| Content::Diff {
+            diff: format!("--- a:{p}\n+++ b:{p}\n@@ -1 +1 @@\n-a\n+b\n"),
+        };
+        // In the order of the walk, although the hashes came after it.
         assert_eq!(
             contents,
             [
                 ("/", None),
                 ("/etc", None),
-                ("/etc/a", Some(&Content::Diff { diff })),
+                ("/etc/a", Some(&diff("/etc/a"))),
+                ("/etc/gone", None),
                 ("/etc/s", Some(&Content::Sensitive)),
+                ("/etc/size", Some(&diff("/etc/size"))),
+                ("/srv", None),
+                ("/var", None),
             ]
         );
+        let skipped: Vec<_> = r.skipped.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(skipped, ["/etc/proc", "/etc/z"]);
+        let gone = ChangedFile {
+            target: "b".into(),
+            path: "/etc/gone".into(),
+            change: RunChange::Vanished,
+        };
+        assert_eq!(r.changed_during_run, [gone]);
         let errors: Vec<_> = r
             .errors
             .iter()
             .map(|e| (e.target.as_str(), e.path.as_str(), e.message.as_str()))
             .collect();
         assert_eq!(errors, [("a", "/etc/x", "denied")]);
+
+        // Nothing below a directory on one target only, and no hash where the sizes differ.
+        for c in [a, b] {
+            assert_eq!(
+                asked(&c),
+                [
+                    vec!["/etc/a", "/etc/gone", "/etc/proc", "/etc/s", "/etc/same"],
+                    vec!["/etc/a", "/etc/s", "/etc/size"],
+                ]
+            );
+        }
     }
 
-    // A target with `n` regular files, whose hashes and contents differ from those of another `target`.
-    fn target_with_files(target: &'static str, n: usize) -> FakeConnection {
-        use parity_proto::{Request, Response};
-        FakeConnection::new(target, move |r| match r {
-            Request::Walk(_) => {
-                let files = (0..n).map(|i| {
-                    let mut e = f(&format!("/f{i:03}"));
-                    e.hash = HashState::Xxh3([target.as_bytes()[0]; 16]);
-                    e
-                });
-                vec![
-                    Response::Entries([d("/")].into_iter().chain(files).collect()),
-                    Response::WalkEnd,
-                ]
-            }
-            Request::ReadFile(r) => {
-                let text = format!("{target} {}\n", show(&r.path));
-                vec![Response::Chunk(text.into_bytes()), Response::ChunkEnd]
-            }
-            other => panic!("unexpected request {other:?}"),
-        })
+    #[test]
+    fn compare_hashes_nothing_without_pairs() {
+        let side = |name| target(name, vec![d("/")], &[], |_| panic!(), |_| panic!());
+        let (mut a, mut b) = (side("a"), side("b"));
+        let r = compare([&mut a, &mut b], &opts()).unwrap();
+        assert!(!r.has_differences());
+        assert_eq!((a.sent.len(), b.sent.len()), (1, 1));
+    }
+
+    // A target with `n` regular files, whose hashes and contents differ from those of another `name`.
+    fn target_with_files(name: &'static str, n: usize) -> FakeConnection {
+        let files = (0..n).map(|i| f(&format!("/f{i:03}")));
+        target(
+            name,
+            [d("/")].into_iter().chain(files).collect(),
+            &[],
+            |_| Ok(([name.as_bytes()[0]; 16], state())),
+            move |p| Ok(format!("{name} {p}\n").into_bytes()),
+        )
     }
 
     #[test]
@@ -1118,29 +1521,32 @@ mod tests {
             assert_eq!(d.content, Some(Content::Diff { diff }));
         }
         for c in [a, b] {
-            // The walk, then the first files in one go.
-            assert_eq!(c.sent_after[..3], [0, 2, 2]);
+            // The walk, the hashes in one request, then the first files in one go.
+            assert_eq!(c.sent_after[..4], [0, 2, 3, 3]);
         }
     }
 
     #[test]
-    fn compare_stops_fetching_when_a_target_failed() {
-        use parity_proto::{Request, Response};
-        for failing in [0, 1] {
+    fn compare_stops_when_a_target_failed() {
+        // The failing target answers the walk, and with `hashes` the hashes too.
+        for (failing, hashes) in [(0, false), (1, false), (0, true), (1, true)] {
             let mut conns = ["a", "b"].map(|t| target_with_files(t, 100));
-            let mut walk = target_with_files("c", 100);
-            conns[failing] = FakeConnection::new("c", move |r| match r {
-                Request::Walk(_) => {
-                    walk.send(r).unwrap();
-                    vec![walk.recv().unwrap(), walk.recv().unwrap()]
-                }
-                _ => vec![Response::Bye],
+            let mut other = target_with_files("c", 100);
+            conns[failing] = FakeConnection::new("c", move |r| {
+                let answers = match r {
+                    Request::Walk(_) => 2,
+                    Request::HashFiles(_) if hashes => 1,
+                    _ => return vec![Response::Bye],
+                };
+                other.send(r).unwrap();
+                (0..answers).map(|_| other.recv().unwrap()).collect()
             });
             let [a, b] = &mut conns;
             let e = compare([a, b], &opts()).unwrap_err();
             assert_eq!(e.0, "unexpected answer from c: Bye");
-            // Of 2 messages for the walk and 2 for each file.
-            assert!(conns[1 - failing].received < 20);
+            // Of 2 messages for the walk, 1 for the hashes and 200 for the contents, which nobody asks for without the hashes.
+            let most = if hashes { 20 } else { 3 };
+            assert!(conns[1 - failing].received <= most);
         }
     }
 }

@@ -14,6 +14,7 @@ Files below /: 3 differences
 
 ~ /scenario/hash/other-size (file)
     size: 200 -> 300
+    content differs, too large for a diff
 
 ~ /scenario/hash/small (file)
     content: 5c73e7e3dcbb -> ccd433e50931

@@ -37,7 +37,7 @@ Each target only needs `parity-collect`, a running SSH server and sudo or su. No
 
 **Access:** only users who can become root on a target can inspect it with Parity. Parity adds no access of its own. Secrets such as `/etc/shadow` or SSH host keys are left out of reports by default.
 
-**Content:** the collector hashes every file with XXH3-128, a fast hash that is not cryptographic, and the CLI compares the hashes of the same path on both targets. That finds every accidental change, but it is no proof against tampering: someone who can write a file on one target could shape it to hash like the file on the other. Parity is not an integrity checker.
+**Content:** the collector hashes the files that have the same size on both targets with XXH3-128, a fast hash that is not cryptographic, and the CLI compares the hashes of the same path. A file of another size differs anyway, and a file on one target only is never read. That finds every accidental change, but it is no proof against tampering: someone who can write a file on one target could shape it to hash like the file on the other. Parity is not an integrity checker.
 
 ## Installation
 

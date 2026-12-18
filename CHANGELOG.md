@@ -8,6 +8,8 @@ First release.
 
 - `parity compare targets <a> <b>` compares two targets over SSH: the installed Debian packages and the whole file system, with unified diffs of changed text files. `--check` limits it to one of them, `--exclude` leaves out paths, and a list of default excludes leaves out `/proc`, caches, logs and the like.
 - Reports list each difference with its full path and the changes below it, or come as JSON with `--format json`; `compare targets` and `packages` print JSON as objects that start with `"version": 1`. Exit codes: 0 identical, 1 different, 2 error. A closed pipe, for example into `head`, ends the output quietly with the normal exit code.
+- Only files with the same size on both targets are hashed, so large data on one target does not slow the comparison down.
+- A file that changes, vanishes or becomes another type during the run is listed as such, in the report and in JSON, and counts as a difference.
 - Packages are read from the dpkg database including pending journal entries (`/var/lib/dpkg/updates`), as `dpkg-query` sees them; version, architecture and the full status (for example a package on hold) are compared.
 - Before asking for a target's password, the CLI checks that `parity-collect` on that target speaks a protocol it can use, and says what to install or upgrade otherwise.
 - Before it starts `parity-collect` on a target, the CLI checks in the target's shell that only root can change the binary and the directories above it, and refuses any ACL there.

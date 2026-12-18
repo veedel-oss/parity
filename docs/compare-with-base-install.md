@@ -32,6 +32,7 @@ For scripts, `--format json` prints the same result as JSON. The exit code is 0 
 - **Files only on the legacy target**: added configuration, local scripts, data. A directory that exists on one side only is shown once, with the number of entries below it.
 - **Changed files**: type, mode, owner, group, size, link target and content are compared. Text files get a unified diff. A directory with changes below it is listed as changed, with the number of differences below it. Modification times are not compared unless you add `--with-mtime`.
 - **Skipped on purpose**: sensitive paths such as `/etc/shadow` or SSH host keys are compared by type, mode, owner and group only. Their content never leaves the target. Files above the hash size limit (`--max-hash-size`, default 64M) are compared by metadata only.
+- **Changed during the run**: files that changed, vanished or became another type while Parity compared them, such as logs or databases in use. Run the comparison again to see which differences stay.
 - Owners and groups are compared as numeric UIDs and GIDs. System users created in a different order get different numbers and show up as differences.
 
 Expected differences between any two installations: SSH host keys (sensitive, skipped), `/etc/hostname`, `/etc/hosts`, `/etc/machine-id`, network configuration, `/var/lib/dpkg` and `/var/lib/apt` state files.

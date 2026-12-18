@@ -26,7 +26,9 @@ The decisions behind Parity, each with its reason. How Parity works is in [archi
 - **`!` never lifts a built-in sensitive path:** the patterns of `--sensitive` are rules of their own, and a `!` among them lifts only those, so the built-in list always applies. The built-in list holds no `!`.
 - **`!` may lift a default exclude,** such as `!/var/log`: the CLI sends the default excludes first and those of `--exclude` after them.
 - **The scan for hard links to sensitive files has no limit,** so the size of a file system never cuts it short. A sensitive pattern with `**` makes it look at every directory the pattern can reach, so the run takes longer. It stops early only when the session is closed.
-- **File contents only on request,** for the diffs of text files: the CLI fetches only files whose hashes differ, within a size limit.
+- **Files are read only where the comparison needs it.** Collect mode hashes only the files that have the same size on both targets: most of the time of a run goes into reading files, and a file on one target only, or of another size, differs anyway.
+- **File contents only on request,** for the diffs of text files: the CLI fetches only files whose sizes or hashes differ, within a size limit.
+- **A file that changes during the run is a difference, not an error,** and is listed as such: on a target in use some files always change, and the reader can tell them from lasting differences.
 - **UIDs and GIDs as numbers.** Collect mode does no name lookups: no NSS, no libc user database.
 - **Symlinks are never followed, also not on the way to a path that is walked or read.** A symlink is reported with its target and compared with what the other target has at that path.
 - **One file system check for all of `/`, on by default,** configuration directories included: each file is compared and listed once, in one section, and only the default excludes and `--exclude` leave a path out.

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use crate::color::{Colors, Style};
-use crate::files::{Content, FileReport, Presence, show};
+use crate::files::{Content, FileReport, Presence, RunChange, show};
 use crate::packages::{Package, PackageDiff, Status};
 
 // Version of both JSON outputs, see docs/decisions.md, Versions and releases.
@@ -206,7 +206,7 @@ fn text_files(out: &mut String, colors: Colors, f: &FileReport, a: &str, b: &str
     let count = f.count();
     let heading = format!("Files below {}: {}", f.filesystem_root, differences(count));
     let _ = writeln!(out, "\n{}", colors.paint(Style::Bold, &heading));
-    if count > 0 {
+    if !f.differences.is_empty() {
         let _ = writeln!(
             out,
             "({}, {}, {})",
@@ -273,6 +273,18 @@ fn text_files(out: &mut String, colors: Colors, f: &FileReport, a: &str, b: &str
             let _ = writeln!(out, "  {}: {}", s.path, s.reason);
         }
     }
+    if !f.changed_during_run.is_empty() {
+        let heading = format!("Changed during the run ({}):", f.changed_during_run.len());
+        let _ = writeln!(out, "\n{}", colors.paint(Style::BoldYellow, &heading));
+        for c in &f.changed_during_run {
+            let change = match c.change {
+                RunChange::Changed => "changed",
+                RunChange::Vanished => "vanished",
+                RunChange::OtherType => "became another type",
+            };
+            let _ = writeln!(out, "  [{}] {}: {change}", c.target, c.path);
+        }
+    }
     if !f.excludes.is_empty() {
         let _ = writeln!(
             out,
@@ -330,7 +342,7 @@ pub(crate) fn packages_text(list: &[Package], colors: Colors) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::{Change, FileDiff, FileError, Skipped};
+    use crate::files::{Change, ChangedFile, FileDiff, FileError, Skipped};
 
     fn files(differences: Vec<FileDiff>, errors: Vec<FileError>) -> FileReport {
         FileReport {
@@ -339,8 +351,11 @@ mod tests {
             differences,
             skipped: vec![Skipped {
                 path: "/etc/shadow".into(),
+                raw_path: b"/etc/shadow".to_vec(),
                 reason: "sensitive".into(),
             }],
+            changed_during_run: vec![],
+            only_changed: 0,
             errors,
         }
     }
@@ -374,6 +389,15 @@ mod tests {
             content: Some(Content::Diff {
                 diff: "--- a\n+++ b\n-x\n+y\n".into(),
             }),
+            fetch: true,
+        }
+    }
+
+    fn changed_file(path: &str, change: RunChange) -> ChangedFile {
+        ChangedFile {
+            target: "host-b".into(),
+            path: path.into(),
+            change,
         }
     }
 
@@ -400,6 +424,10 @@ mod tests {
             "skipped files do not count"
         );
         let r = files_report(files(vec![diff("/etc/a")], vec![]));
+        assert_eq!(outcome(&r), (1, "different".into()));
+        let mut f = files(vec![], vec![]);
+        f.changed_during_run = vec![changed_file("/etc/a", RunChange::Vanished)];
+        let r = files_report(f);
         assert_eq!(outcome(&r), (1, "different".into()));
         let err = io_error();
         let r = files_report(files(vec![diff("/etc/a")], vec![err]));
@@ -448,7 +476,15 @@ mod tests {
         assert_eq!(f["filesystem_root"], "/");
         assert_eq!(f["differences"][0]["path"], "/etc/a");
         assert_eq!(f["differences"][0]["content"]["status"], "diff");
-        assert!(f["differences"][0].get("raw_path").is_none());
+        for internal in ["raw_path", "fetch"] {
+            assert!(f["differences"][0].get(internal).is_none());
+        }
+        assert_eq!(
+            f["skipped"],
+            serde_json::json!([{"path": "/etc/shadow", "reason": "sensitive"}])
+        );
+        assert_eq!(f["changed_during_run"], serde_json::json!([]));
+        assert!(f.get("only_changed").is_none());
 
         let r = Report::new(t(), Some(PackageDiff::default()), None, vec![]);
         let v: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
@@ -710,6 +746,51 @@ Result: comparison incomplete, see the errors above
         assert!(
             s.ends_with("Files below /: identical\n\nResult: identical\n"),
             "{s}"
+        );
+    }
+
+    #[test]
+    fn files_that_changed_during_the_run() {
+        let mut f = files(vec![], vec![]);
+        f.skipped.clear();
+        f.only_changed = 2;
+        f.changed_during_run = vec![
+            changed_file("/etc/a", RunChange::Changed),
+            changed_file("/etc/b", RunChange::Vanished),
+            changed_file("/etc/c", RunChange::OtherType),
+        ];
+        f.excludes = vec!["/tmp".into()];
+        let r = files_report(f);
+        assert_eq!(
+            r.text(Colors(false)),
+            "Comparing host-a (a) with host-b (b)
+
+Files below /: 2 differences
+
+Changed during the run (3):
+  [host-b] /etc/a: changed
+  [host-b] /etc/b: vanished
+  [host-b] /etc/c: became another type
+
+Excluded: /tmp
+
+Result: differences found
+"
+        );
+        assert!(
+            r.text(Colors(true))
+                .contains("\n\x1b[1;33mChanged during the run (3):\x1b[0m\n")
+        );
+        let json: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
+        let file =
+            |path, change| serde_json::json!({"target": "host-b", "path": path, "change": change});
+        assert_eq!(
+            json["filesystem"]["changed_during_run"],
+            serde_json::json!([
+                file("/etc/a", "changed"),
+                file("/etc/b", "vanished"),
+                file("/etc/c", "other_type"),
+            ])
         );
     }
 

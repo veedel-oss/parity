@@ -140,7 +140,7 @@ struct CompareArgs {
     /// Also report size, modification time and link target of sensitive paths (never their hash or content)
     #[arg(long)]
     reveal_sensitive_metadata: bool,
-    /// Files larger than this are not hashed (suffixes K, M, G)
+    /// Files larger than this are compared by metadata only (suffixes K, M, G)
     #[arg(long, value_name = "SIZE", default_value = "64M", value_parser = parse_size)]
     max_hash_size: u64,
     /// Files larger than this get no content diff, at most 64M (suffixes K, M, G)

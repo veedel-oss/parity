@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use parity_proto::{
-    Entry, ErrorKind, FileKind, MAX_DPKG_STATUS, MAX_READ, ReadFileRequest, Request, Response,
-    SensitivePolicy, WalkRequest,
+    Entry, ErrorKind, FileKind, HashFilesRequest, HashResult, MAX_DPKG_STATUS, MAX_READ,
+    ReadFileRequest, Request, Response, SensitivePolicy, WalkRequest,
 };
 
 use crate::error::{Result, bail};
@@ -174,6 +174,36 @@ pub(crate) trait Client {
         }
     }
 
+    // Hashes the files of `req`, each into `sink`, in their order.
+    fn hash_files(
+        &mut self,
+        req: HashFilesRequest,
+        mut sink: impl FnMut(HashResult) -> Result<()>,
+    ) -> Result<()> {
+        let mut open = req.paths.len();
+        self.send(&Request::HashFiles(req))?;
+        while open > 0 {
+            match self.recv()? {
+                Response::Hashes(v) => {
+                    open = match open.checked_sub(v.len()) {
+                        Some(n) if !v.is_empty() => n,
+                        _ => bail!("{} sent hashes nobody asked for", self.hostname()),
+                    };
+                    v.into_iter().try_for_each(&mut sink)?;
+                }
+                Response::Error { message, .. } => {
+                    bail!("{}", refused(self.hostname(), &message))
+                }
+                other => bail!(
+                    "unexpected answer from {}: {}",
+                    self.hostname(),
+                    kind(&other)
+                ),
+            }
+        }
+        Ok(())
+    }
+
     // Streams the walk to `sink` batch by batch.
     fn walk(&mut self, req: WalkRequest, mut sink: impl FnMut(WalkItem)) -> Result<()> {
         self.send(&Request::Walk(req))?;
@@ -183,11 +213,7 @@ pub(crate) trait Client {
                 Response::WalkError { path, message } => sink(WalkItem::Error { path, message }),
                 Response::WalkEnd => return Ok(()),
                 Response::Error { message, .. } => {
-                    bail!(
-                        "{} refused the request: {}",
-                        self.hostname(),
-                        files::show(message.as_bytes())
-                    )
+                    bail!("{}", refused(self.hostname(), &message))
                 }
                 other => bail!(
                     "unexpected answer from {}: {}",
@@ -197,6 +223,13 @@ pub(crate) trait Client {
             }
         }
     }
+}
+
+fn refused(hostname: &str, message: &str) -> String {
+    format!(
+        "{hostname} refused the request: {}",
+        files::show(message.as_bytes())
+    )
 }
 
 // What an error shows of an unexpected answer: never its content, which can be megabytes.
@@ -249,11 +282,7 @@ pub(crate) mod fake {
             ino: Some(1),
             link_target: None,
             rdev: None,
-            hash: if kind == FileKind::Regular {
-                HashState::Xxh3([1; 16])
-            } else {
-                HashState::None
-            },
+            hash: HashState::None,
             sensitive: false,
         }
     }
@@ -326,6 +355,22 @@ mod tests {
             kind: ErrorKind::NotFound,
             message: "gone".into(),
         }
+    }
+
+    // Three answers in two batches.
+    fn hashes() -> [HashResult; 3] {
+        let state = entry(b"/f", FileKind::Regular).state().unwrap();
+        let gone = (ErrorKind::NotFound, "gone".to_string());
+        [Ok(([1; 16], state)), Err(gone), Ok(([2; 16], state))]
+    }
+
+    fn batches() -> Vec<Response> {
+        let [a, b, c] = hashes();
+        vec![
+            Response::Hashes(vec![a, b]),
+            Response::Hashes(vec![c]),
+            Response::Bye,
+        ]
     }
 
     #[test]
@@ -465,6 +510,48 @@ mod tests {
         let e = c.read_files(vec![read(4); 3], 1 << 10, |_| bail!("enough"));
         assert_eq!(e.unwrap_err().0, "enough");
         assert_eq!(c.received, 1);
+    }
+
+    #[test]
+    fn hash_files_takes_one_answer_for_each_path() {
+        let req = |files| HashFilesRequest {
+            paths: vec![b"/f".to_vec(); files],
+            max_size: 4,
+            sensitive: SensitivePolicy::default(),
+        };
+        let hashed = |files, answers: Vec<Response>| {
+            let mut c = FakeConnection::new("a", move |_| answers.clone());
+            let mut got = Vec::new();
+            let r = c.hash_files(req(files), |h| {
+                got.push(h);
+                Ok(())
+            });
+            (r.map_err(|e| e.0), got, c.received)
+        };
+        assert_eq!(hashed(3, batches()), (Ok(()), hashes().to_vec(), 2));
+        assert_eq!(hashed(0, batches()), (Ok(()), vec![], 0));
+
+        let (r, got, _) = hashed(4, batches());
+        assert_eq!(r, Err("unexpected answer from a: Bye".into()));
+        assert_eq!(got, hashes());
+        let unasked = || Err("a sent hashes nobody asked for".to_string());
+        let (r, got, _) = hashed(1, batches());
+        assert_eq!((r, got), (unasked(), vec![]));
+        // Else a target could answer forever.
+        let (r, ..) = hashed(1, vec![Response::Hashes(vec![])]);
+        assert_eq!(r, unasked());
+
+        let (r, ..) = hashed(1, vec![not_found()]);
+        assert_eq!(r, Err("a refused the request: gone".into()));
+
+        let mut c = FakeConnection::new("a", |_| batches());
+        let mut taken = 0;
+        let e = c.hash_files(req(3), |_| {
+            taken += 1;
+            bail!("enough")
+        });
+        assert_eq!(e.unwrap_err().0, "enough");
+        assert_eq!((taken, c.received), (1, 1));
     }
 
     #[test]

@@ -140,7 +140,11 @@ Packages are matched by name and architecture. A package differs if it is on one
 
 `--check filesystem` walks the whole file system from `/`. It leaves out the paths that the patterns of `DEFAULT_FS_EXCLUDES` in [default.rs](../crates/parity-analyze/src/default.rs) cover, followed by those of `--exclude`, so a `!` in `--exclude` can lift a default ([collect-mode.md](collect-mode.md#patterns-and-sensitive-paths)).
 
-Both targets get the same walk, so the two entry streams arrive in the same order and are merged like sorted lists. The CLI holds neither tree in memory.
+The comparison has three steps:
+
+1. Both targets get the same walk, which reads no file content. The two entry streams arrive in the same order and are merged like sorted lists, so the CLI holds neither tree in memory, only the differences and the files to hash.
+2. Both targets hash the files that need it ([Content hash](#content-hash)).
+3. The CLI fetches the contents it shows as a diff ([Content diffs](#content-diffs)).
 
 Compared for each path:
 
@@ -150,24 +154,42 @@ Compared for each path:
 | link target | for symlinks, also against another type, so a symlink is shown with its target |
 | device number (shown as major:minor) | for devices |
 | size | for regular files; directory sizes never |
-| content hash | for regular files up to `--max-hash-size`, hashed while walking; larger ones are compared by metadata and listed as skipped |
+| content hash | for regular files of the same size on both targets, up to `--max-hash-size`; larger ones are compared by metadata and listed as skipped |
 | modification time | only with `--with-mtime`, since it differs between any two installations |
 
 A directory present on one side only is reported once, with the number of entries below it. A directory with differences below it is listed as changed, in the text report and in JSON, with the number of differences below it. A directory counts as a difference only when it has changes of its own.
 
 ### Content hash
 
+Only a regular file that has the same size on both targets is hashed: of any other file the walk already shows that it differs. So a file on one target only is never read, however large it is. The same size alone never counts as the same content.
+
+The CLI sends the paths in lists of up to 512 KiB, so a file does not cost a round trip, and both targets hash at the same time.
+
 The content hash is XXH3-128 (`xxhash-rust`), which is not a cryptographic hash. Parity compares the same path on two targets whose root it trusts anyway: whoever can change `/etc` or `/usr` can also change what collect mode reports. The chance that two different files at one path get the same 128-bit hash by accident is about 2⁻¹²⁸. XXH3 is much faster than SHA-256 and needs no further crates on the root side.
 
-It does not resist deliberately crafted collisions: someone who can write a file on one target could shape it to hash like the file on the other, and Parity would report both as identical. Parity is therefore no integrity checker. Hashes of sensitive paths are never sent (see [decisions.md](decisions.md#reading-the-target)). For a file whose content differs, the report shows the first 6 bytes of both hashes.
+It does not resist deliberately crafted collisions: someone who can write a file on one target could shape it to hash like the file on the other, and Parity would report both as identical. Parity is therefore no integrity checker. Hashes of sensitive paths are never sent (see [decisions.md](decisions.md#reading-the-target)). For a file whose hashes differ, the report shows the first 6 bytes of both.
 
 ### Content diffs
 
-Only regular files get a content diff: those whose hashes differ, that are not sensitive and not larger than `--max-diff-size` on either side, and at most 64 MiB, the limit of `ReadFile`. The CLI fetches their contents from both targets in parallel. It sends up to 32 KiB of requests before it reads the answers, so a file does not cost a round trip, and compares each pair of files as soon as both arrived, so only a few are in memory. Text, that is valid UTF-8 without NUL bytes, gets a unified diff; anything else is reported as binary.
+Only regular files get a content diff: those whose sizes or hashes differ, that are not sensitive and not larger than `--max-diff-size` or `--max-hash-size` on either side, and at most 64 MiB, the limit of `ReadFile`. The CLI fetches their contents from both targets in parallel. It sends up to 32 KiB of requests before it reads the answers, so a file does not cost a round trip, and compares each pair of files as soon as both arrived, so only a few are in memory. Text, that is valid UTF-8 without NUL bytes, gets a unified diff; anything else is reported as binary.
+
+### Files that change during the run
+
+A file can change between its walk and its hash. Collect mode sends the size, modification time, ctime and inode number of a file with the walk, and again after it read the file for the hash. If they differ, the file changed or was replaced in between, also if its modification time was set back.
+
+The report lists a file under "Changed during the run", and JSON in `changed_during_run`, with its target and what happened:
+
+| Listed as | When |
+| --- | --- |
+| changed | it changed and the hashes differ, or it is now larger than `--max-hash-size` |
+| vanished | it no longer exists |
+| became another type | it is no longer a regular file |
+
+A file whose hashes are equal is not listed. A listed file counts as a difference, never as an error: the exit code is 1.
 
 ### Errors and output
 
-An error for a single path, for example while hashing, is listed and makes the exit code 2, since the comparison is then incomplete. Files that vanish during the walk are ignored.
+An error for a single path, for example while hashing, is listed and makes the exit code 2, since the comparison is then incomplete. Files that vanish during the walk are ignored. A content that cannot be fetched for a diff is no error: the file differs anyway, and the report gives the reason instead of the diff.
 
 A reader that closes the pipe early, such as `head`, ends the output quietly: no message, and the command's normal exit code. Any other error while writing the output, such as a full disk, is an error with exit code 2.
 
@@ -223,7 +245,6 @@ There are no man pages: `parity <command> --help` is the reference.
 
 - Further architectures (see [decisions.md](decisions.md#where-it-runs)), and how the right binary for a target is chosen once there is more than one.
 - Package state collection beyond Debian.
-- Hashing on large file systems: hashing only where the sizes match, or in a second pass. A new request for it raises only the minor of the protocol, a new field in `Walk` its major ([protocol.md](protocol.md#session)).
 
 ## Other documents
 
