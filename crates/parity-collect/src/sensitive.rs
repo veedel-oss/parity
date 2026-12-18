@@ -77,7 +77,7 @@ impl Sensitive {
         if self.may_cover(root)
             && let Ok(fd) = fs::open_dir(root)
         {
-            self.scan(fd, root, closed, &mut linked)?;
+            self.scan(fd, root, self.matches(root, true), closed, &mut linked)?;
         }
         self.linked = linked;
         Ok(())
@@ -117,11 +117,12 @@ impl Sensitive {
     }
 
     // Notes the sensitive regular files below the directory `fd` at `p`. Stats only names a rule can reach, which
-    // includes every name below a sensitive directory.
+    // includes every name below a sensitive directory. `covered`: what `matches` gave for `p`.
     fn scan(
         &self,
         fd: OwnedFd,
         p: &[u8],
+        covered: bool,
         closed: fn() -> bool,
         linked: &mut HashSet<(u64, u64)>,
     ) -> Result<(), String> {
@@ -130,7 +131,7 @@ impl Sensitive {
         };
         for name in names {
             let child = path::join(p, name.as_bytes());
-            if path::too_long(&child) || !self.may_cover(&child) {
+            if path::too_long(&child) || !(covered || self.may_cover(&child)) {
                 continue;
             }
             if closed() {
@@ -139,11 +140,13 @@ impl Sensitive {
             let Ok(st) = sys::fstatat(dir.fd(), &name) else {
                 continue;
             };
-            if sys::file_kind(st.st_mode) == FileKind::Directory {
+            let is_dir = sys::file_kind(st.st_mode) == FileKind::Directory;
+            let sensitive = self.matches_below(covered.then_some(true), &child, is_dir);
+            if is_dir {
                 if let Ok(sub) = sys::openat(dir.fd(), &name, sys::DIR_FLAGS) {
-                    self.scan(sub, &child, closed, linked)?;
+                    self.scan(sub, &child, sensitive, closed, linked)?;
                 }
-            } else if self.matches(&child, false) {
+            } else if sensitive {
                 note(&st, linked);
             }
         }
