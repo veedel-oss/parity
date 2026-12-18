@@ -145,15 +145,19 @@ impl LastDir {
     ) -> Result<(std::fs::File, libc::stat), OpenError> {
         let (parent, name) = split(p);
         let name = sys::cstring(name)?;
-        let (_, dir, known) = match self.0.take() {
-            Some(last) if last.0 == parent => self.0.insert(last),
-            _ => {
-                let dir = open_path_dir(parent).map_err(parent_error)?;
-                let st = sys::fstatat(dir.as_fd(), c".")?;
-                self.0
-                    .insert((parent.to_vec(), dir, KnownFs::of(st.st_dev)))
+        if let Some((_, dir, known)) = self.0.as_mut().filter(|last| last.0 == parent) {
+            match open_regular_at(dir.as_fd(), &name, max, Some(known)) {
+                // The path may lead to another directory by now.
+                Err(OpenError::Io(_)) => {}
+                opened => return opened,
             }
-        };
+        }
+        self.0 = None;
+        let dir = open_path_dir(parent).map_err(parent_error)?;
+        let st = sys::fstatat(dir.as_fd(), c".")?;
+        let (_, dir, known) = self
+            .0
+            .insert((parent.to_vec(), dir, KnownFs::of(st.st_dev)));
         open_regular_at(dir.as_fd(), &name, max, Some(known))
     }
 }

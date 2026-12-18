@@ -1460,6 +1460,35 @@ fn hash_files_keeps_the_directory_open() {
     assert_eq!(found, [Ok(3), Ok(3), Ok(5000), Err(ErrorKind::NotFound)]);
 }
 
+// The check for the end of the session, after the first file, replaces the directory.
+#[test]
+fn hash_files_finds_a_replaced_directory() {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let t = fixture("hashreplaced");
+    std::fs::write(t.path("sub/gone"), b"gone").unwrap();
+    std::fs::create_dir(t.path("sub.new")).unwrap();
+    std::fs::write(t.path("sub.new/a.conf"), b"after").unwrap();
+    DIR.set(t.path("sub")).unwrap();
+    let replacing = Config {
+        output_closed: || {
+            let dir = DIR.get().unwrap();
+            let new = dir.with_extension("new");
+            if new.exists() {
+                std::fs::remove_dir_all(dir).unwrap();
+                std::fs::rename(new, dir).unwrap();
+            }
+            false
+        },
+        ..config()
+    };
+    let paths = ["sub/a.conf", "sub/a.conf", "sub/gone", "sub/a.conf"];
+    let found: Vec<_> = hash(&replacing, paths.map(|p| t.bytes(p)).to_vec(), 100, vec![])
+        .into_iter()
+        .map(|a| a.map(|(_, state)| state.size))
+        .collect();
+    assert_eq!(found, [Ok(3), Ok(5), Err(ErrorKind::NotFound), Ok(5)]);
+}
+
 // Half of the chunks are read before the session ends, the other file not at all.
 #[test]
 fn hash_files_stops_when_the_session_has_ended() {

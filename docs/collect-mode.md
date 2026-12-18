@@ -25,7 +25,7 @@ Paths are opened step by step from `/` with `openat` and `O_NOFOLLOW`, so a syml
 
 Files are opened with `O_NONBLOCK` and checked with `fstat` after opening, so a FIFO swapped in after the `stat` cannot block the walk.
 
-`HashFiles` and `ReadFile` make the same checks for each file: the path, the sensitive paths, the size limit, and that it is a regular file on no pseudo file system. `HashFiles` keeps the directory of the last file open, so that the files of one directory are opened without passing through the directories above it again.
+`HashFiles` and `ReadFile` make the same checks for each file: the path, the sensitive paths, the size limit, and that it is a regular file on no pseudo file system. `HashFiles` keeps the directory of the last file open, so that the files of one directory are opened without passing through the directories above it again. If opening a file there fails with a system error, for example because the file does not exist, it passes through them once more before it answers, since the directory may have been replaced.
 
 Files on pseudo file systems are never read, since reading them can block (`/proc/kmsg`) or have side effects: proc, sysfs, debugfs, tracefs, securityfs, cgroup, bpf, pstore, configfs, efivarfs, devpts and similar, detected with `fstatfs`: once for the file system of the start of a walk and for each one the walk enters at a directory, which stays open so that its device number names no other file system meanwhile, and for every file that is on another file system than these. The walk still lists them, with the hash state "pseudo file system".
 
