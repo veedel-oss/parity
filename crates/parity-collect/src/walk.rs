@@ -4,7 +4,7 @@ use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 
-use parity_proto::pattern::RuleSet;
+use parity_proto::pattern::{Decision, RuleSet};
 use parity_proto::{Entry, ErrorKind, FileKind, HashState, Response, WalkRequest};
 use xxhash_rust::xxh3::Xxh3;
 
@@ -126,7 +126,13 @@ impl Walker<'_, '_> {
         }
     }
 
-    fn visit(&mut self, dir: &OwnedFd, name: &CStr, p: Vec<u8>) -> io::Result<()> {
+    fn visit(
+        &mut self,
+        dir: &OwnedFd,
+        name: &CStr,
+        p: Vec<u8>,
+        excluded: Decision,
+    ) -> io::Result<()> {
         let st = match sys::fstatat(dir.as_raw_fd(), name) {
             Ok(st) => st,
             // Of unknown kind: excluded as a file and as a directory, it is skipped before the stat (`descend`).
@@ -138,7 +144,7 @@ impl Walker<'_, '_> {
             }
         };
         let is_dir = sys::file_kind(st.st_mode) == FileKind::Directory;
-        if self.excludes.decide(&p, is_dir) == Some(true) {
+        if excluded.of(is_dir) == Some(true) {
             return Ok(());
         }
         let e = self.entry(Some((dir, name)), p, &st);
@@ -165,9 +171,8 @@ impl Walker<'_, '_> {
         for name in names {
             let child = path::join(p, &name);
             // Excluded as a file and as a directory, the kind does not matter: skip it unstat'ed, as a mount point whose server is gone would hang.
-            if self.excludes.decide(&child, false) == Some(true)
-                && self.excludes.decide(&child, true) == Some(true)
-            {
+            let excluded = self.excludes.decide_kinds(&child);
+            if excluded.file == Some(true) && excluded.dir == Some(true) {
                 continue;
             }
             if path::too_long(&child) {
@@ -175,7 +180,7 @@ impl Walker<'_, '_> {
                 continue;
             }
             match sys::cstring(&name) {
-                Ok(c) => self.visit(fd, &c, child)?,
+                Ok(c) => self.visit(fd, &c, child, excluded)?,
                 Err(e) => self.error(&child, e)?,
             }
         }

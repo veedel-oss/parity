@@ -16,6 +16,20 @@ pub struct Rule {
     names: Vec<Name>,
 }
 
+// What the last rule that matches a path itself decides, as a file and as a directory: `Some(true)` covered, `Some(false)` lifted by
+// `!`, `None` no rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decision {
+    pub file: Option<bool>,
+    pub dir: Option<bool>,
+}
+
+impl Decision {
+    pub fn of(self, is_dir: bool) -> Option<bool> {
+        if is_dir { self.dir } else { self.file }
+    }
+}
+
 // Ordered rules: the last rule that matches a path wins, as in a `.gitignore`.
 #[derive(Debug)]
 pub struct RuleSet {
@@ -38,21 +52,37 @@ impl RuleSet {
         self.rules.iter().any(|r| r.negated)
     }
 
-    // The last rule that matches `path` itself: `Some(true)` covered, `Some(false)` lifted by `!`, `None` no rule.
     pub fn decide(&self, path: &[u8], is_dir: bool) -> Option<bool> {
+        self.decide_kinds(path).of(is_dir)
+    }
+
+    // In one pass over the rules, for a name whose kind is not known yet.
+    pub fn decide_kinds(&self, path: &[u8]) -> Decision {
+        let mut decision = Decision {
+            file: None,
+            dir: None,
+        };
         if self.rules.is_empty() {
-            return None;
+            return decision;
         }
         let names = names(path);
-        self.rules.iter().rev().find_map(|rule| {
+        for rule in self.rules.iter().rev() {
             let mut matched = false;
-            rule.decide_depths(&names, is_dir, |depth| {
+            rule.decide_depths(&names, true, |depth| {
                 if depth == names.len() {
                     matched = true;
                 }
             });
-            matched.then_some(!rule.negated)
-        })
+            if matched {
+                let verdict = Some(!rule.negated);
+                decision.dir = decision.dir.or(verdict);
+                if !rule.dir_only {
+                    decision.file = verdict;
+                    break;
+                }
+            }
+        }
+        decision
     }
 
     // As Git decides: from the top, the first directory above `path` that is covered decides; else `decide(path)`.
