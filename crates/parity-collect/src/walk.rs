@@ -2,7 +2,7 @@
 
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
 use parity_proto::pattern::{Decision, RuleSet};
 use parity_proto::{Entry, FileKind, HashState, Response, WalkRequest};
@@ -125,7 +125,7 @@ impl Walker<'_, '_> {
         let covered = self.sensitive.matches(start, true);
         let e = self.entry(None, start.to_vec(), &st, covered);
         self.push(e)?;
-        self.descend(&fd, start, covered)
+        self.descend(fd, start, covered)
     }
 
     // Nothing for a path that vanished or a missing start.
@@ -138,13 +138,13 @@ impl Walker<'_, '_> {
 
     fn visit(
         &mut self,
-        dir: &OwnedFd,
+        dir: RawFd,
         name: &CStr,
         p: Vec<u8>,
         excluded: Decision,
         parent_covered: bool,
     ) -> io::Result<()> {
-        let st = match sys::fstatat(dir.as_raw_fd(), name) {
+        let st = match sys::fstatat(dir, name) {
             Ok(st) => st,
             // Of unknown kind: excluded as a file and as a directory, it is skipped before the stat (`descend`).
             Err(e) => return self.report(&p, unless_vanished(e)),
@@ -160,16 +160,16 @@ impl Walker<'_, '_> {
         }
         let p = e.path.clone();
         self.push(e)?;
-        match sys::openat(dir.as_raw_fd(), name, sys::DIR_FLAGS) {
-            Ok(fd) => self.descend(&fd, &p, covered),
+        match sys::openat(dir, name, sys::DIR_FLAGS) {
+            Ok(fd) => self.descend(fd, &p, covered),
             Err(e) => self.report(&p, unless_vanished(e)),
         }
     }
 
     // `covered`: whether a sensitive pattern covers the directory `p`.
-    fn descend(&mut self, fd: &OwnedFd, p: &[u8], covered: bool) -> io::Result<()> {
-        let names = match sys::read_dir_names(fd) {
-            Ok(n) => n,
+    fn descend(&mut self, fd: OwnedFd, p: &[u8], covered: bool) -> io::Result<()> {
+        let (dir, names) = match sys::Dir::read(fd) {
+            Ok(x) => x,
             Err(e) => return self.error(p, e),
         };
         for name in names {
@@ -183,7 +183,7 @@ impl Walker<'_, '_> {
                 self.error(&child, "path too long")?;
                 continue;
             }
-            self.visit(fd, &name, child, excluded, covered)?;
+            self.visit(dir.fd(), &name, child, excluded, covered)?;
         }
         Ok(())
     }
@@ -191,7 +191,7 @@ impl Walker<'_, '_> {
     // `at` is the parent directory and name, `None` for the start. `covered`: whether a sensitive pattern covers `p`.
     fn entry(
         &mut self,
-        at: Option<(&OwnedFd, &CStr)>,
+        at: Option<(RawFd, &CStr)>,
         p: Vec<u8>,
         st: &libc::stat,
         covered: bool,
@@ -200,9 +200,7 @@ impl Walker<'_, '_> {
         let sensitive = covered || self.sensitive.is_link_of_sensitive(st);
         let reveal = !sensitive || self.req.sensitive.metadata;
         let link_target = match (kind, at, reveal) {
-            (FileKind::Symlink, Some((dir, name)), true) => {
-                sys::readlinkat(dir.as_raw_fd(), name).ok()
-            }
+            (FileKind::Symlink, Some((dir, name)), true) => sys::readlinkat(dir, name).ok(),
             _ => None,
         };
         let hash = match (kind, at) {
@@ -271,7 +269,7 @@ fn hash_error(e: OpenError) -> HashState {
 }
 
 fn hash_file(
-    dir: &OwnedFd,
+    dir: RawFd,
     name: &CStr,
     max: u64,
     closed: fn() -> bool,

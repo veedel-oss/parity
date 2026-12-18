@@ -133,44 +133,68 @@ pub(crate) fn lgetxattr(path: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-// Names in a directory, without `.` and `..`, sorted bytewise.
-pub(crate) fn read_dir_names(dir: &OwnedFd) -> io::Result<Vec<CString>> {
-    let dup = dir.try_clone()?;
-    // SAFETY: dup is a valid directory fd we own.
-    let d = unsafe { libc::fdopendir(dup.as_raw_fd()) };
-    if d.is_null() {
-        return Err(io::Error::last_os_error());
+// An open directory whose names were read. Its stream owns the descriptor, so reading needs no duplicate, and the descriptor stays
+// good for `openat` and `fstatat` until the value is dropped.
+pub(crate) struct Dir(*mut libc::DIR);
+
+impl Dir {
+    // Takes the directory `fd` and returns it with its names, without `.` and `..`, sorted bytewise.
+    pub(crate) fn read(fd: OwnedFd) -> io::Result<(Dir, Vec<CString>)> {
+        // SAFETY: fd is a valid directory fd we own.
+        let d = unsafe { libc::fdopendir(fd.as_raw_fd()) };
+        if d.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // The stream owns the descriptor now: closedir closes it.
+        let _ = fd.into_raw_fd();
+        let dir = Dir(d);
+        let names = dir.names()?;
+        Ok((dir, names))
     }
-    // The DIR owns the duplicate now: closedir closes it.
-    let _ = dup.into_raw_fd();
-    let mut names = Vec::new();
-    let result = loop {
-        // Lets us tell the end of the directory from an error.
-        set_errno(0);
-        // SAFETY: d is a valid DIR*.
-        let ent = unsafe { libc::readdir(d) };
-        if ent.is_null() {
-            let e = io::Error::last_os_error();
-            break if e.raw_os_error() == Some(0) {
-                Ok(())
-            } else {
-                Err(e)
-            };
-        }
-        // SAFETY: readdir returned a dirent that stays valid until the next
-        // readdir or closedir.
-        let ent = unsafe { &*ent };
-        // SAFETY: d_name is a NUL-terminated string inside the dirent.
-        let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) };
-        if name.to_bytes() != b"." && name.to_bytes() != b".." {
-            names.push(name.to_owned());
-        }
-    };
-    // SAFETY: d is valid and closed exactly once.
-    unsafe { libc::closedir(d) };
-    result?;
-    names.sort();
-    Ok(names)
+
+    pub(crate) fn fd(&self) -> RawFd {
+        // SAFETY: self.0 is a valid DIR*.
+        unsafe { libc::dirfd(self.0) }
+    }
+
+    fn names(&self) -> io::Result<Vec<CString>> {
+        let d = self.0;
+        let mut names = Vec::new();
+        let result = loop {
+            // Lets us tell the end of the directory from an error.
+            set_errno(0);
+            // SAFETY: d is a valid DIR*.
+            let ent = unsafe { libc::readdir(d) };
+            if ent.is_null() {
+                let e = io::Error::last_os_error();
+                break if e.raw_os_error() == Some(0) {
+                    Ok(())
+                } else {
+                    Err(e)
+                };
+            }
+            // SAFETY: readdir returned a dirent that stays valid until the next
+            // readdir or closedir.
+            let ent = unsafe { &*ent };
+            // SAFETY: d_name is a NUL-terminated string inside the dirent.
+            let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) };
+            if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                names.push(name.to_owned());
+            }
+        };
+        result?;
+        names.sort();
+        Ok(names)
+    }
+}
+
+impl Drop for Dir {
+    // Not unit tested: whether a descriptor is closed shows only in its number, which another thread of the tests can take at once.
+    #[cfg_attr(test, mutants::skip)]
+    fn drop(&mut self) {
+        // SAFETY: self.0 is valid and closed exactly once.
+        unsafe { libc::closedir(self.0) };
+    }
 }
 
 fn set_errno(v: libc::c_int) {

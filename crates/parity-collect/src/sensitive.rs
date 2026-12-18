@@ -1,7 +1,7 @@
 //! Sensitive paths: `docs/collect-mode.md`, Patterns and sensitive paths.
 
 use std::collections::HashSet;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 
 use parity_proto::FileKind;
 use parity_proto::pattern::RuleSet;
@@ -77,7 +77,7 @@ impl Sensitive {
         if self.may_cover(root)
             && let Ok(fd) = fs::open_dir(root)
         {
-            self.scan(&fd, root, closed, &mut linked)?;
+            self.scan(fd, root, closed, &mut linked)?;
         }
         self.linked = linked;
         Ok(())
@@ -107,12 +107,12 @@ impl Sensitive {
     // includes every name below a sensitive directory.
     fn scan(
         &self,
-        fd: &OwnedFd,
+        fd: OwnedFd,
         p: &[u8],
         closed: fn() -> bool,
         linked: &mut HashSet<(u64, u64)>,
     ) -> Result<(), String> {
-        let Ok(names) = sys::read_dir_names(fd) else {
+        let Ok((dir, names)) = sys::Dir::read(fd) else {
             return Ok(());
         };
         for name in names {
@@ -123,12 +123,12 @@ impl Sensitive {
             if closed() {
                 return Err("session closed".into());
             }
-            let Ok(st) = sys::fstatat(fd.as_raw_fd(), &name) else {
+            let Ok(st) = sys::fstatat(dir.fd(), &name) else {
                 continue;
             };
             if sys::file_kind(st.st_mode) == FileKind::Directory {
-                if let Ok(sub) = sys::openat(fd.as_raw_fd(), &name, sys::DIR_FLAGS) {
-                    self.scan(&sub, &child, closed, linked)?;
+                if let Ok(sub) = sys::openat(dir.fd(), &name, sys::DIR_FLAGS) {
+                    self.scan(sub, &child, closed, linked)?;
                 }
             } else if self.matches(&child, false) {
                 note(&st, linked);

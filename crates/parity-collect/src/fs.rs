@@ -4,7 +4,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
 use parity_proto::FileKind;
 
@@ -89,12 +89,12 @@ fn is_pseudo(
 // checks its size against `max`. Files on pseudo file systems are refused:
 // reading them can block (`/proc/kmsg`) or have side effects.
 pub(crate) fn open_regular_at(
-    dir: &OwnedFd,
+    dir: RawFd,
     name: &CStr,
     max: u64,
     known: Option<&mut KnownFs>,
 ) -> Result<(std::fs::File, libc::stat), OpenError> {
-    let fd = match sys::openat(dir.as_raw_fd(), name, sys::FILE_FLAGS) {
+    let fd = match sys::openat(dir, name, sys::FILE_FLAGS) {
         Ok(fd) => fd,
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(OpenError::NotRegular),
         Err(e) => return Err(e.into()),
@@ -124,7 +124,7 @@ pub(crate) fn open_regular(p: &[u8], max: u64) -> Result<(std::fs::File, libc::s
         }
         Err(e) => return Err(e.into()),
     };
-    open_regular_at(&dir, &name, max, None)
+    open_regular_at(dir.as_raw_fd(), &name, max, None)
 }
 
 // Reads a file in chunks of at most `buf`, stopping with an error if it grows
