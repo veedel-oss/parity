@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
+use std::time::Instant;
 
 use parity_proto::{
     ErrorKind, HashFilesRequest, Hello, MAX_DPKG_STATUS, MAX_REQUEST_FRAME, PROTOCOL, Request,
@@ -26,6 +27,7 @@ pub struct Config {
     pub scan_root: Vec<u8>,
     // Whether nobody reads the output any more.
     pub output_closed: fn() -> bool,
+    pub now: fn() -> Instant,
 }
 
 impl Config {
@@ -35,6 +37,7 @@ impl Config {
             sensitive: sensitive::builtin(),
             scan_root: b"/".to_vec(),
             output_closed: sys::output_closed,
+            now: Instant::now,
         }
     }
 }
@@ -50,7 +53,7 @@ pub enum End {
 
 pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Result<End, String> {
     let werr = |e: io::Error| format!("cannot write to stdout: {e}");
-    let mut out = Output::new(output, config.output_closed);
+    let mut out = Output::new(output, config.output_closed, config.now);
     out.write(&Hello::new(env!("CARGO_PKG_VERSION")).encode())
         .map_err(werr)?;
     let hello = match read_frame(input, MAX_REQUEST_FRAME) {

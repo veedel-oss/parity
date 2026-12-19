@@ -1,10 +1,12 @@
 //! Collect mode over byte streams. The root check is bypassed by calling the
 //! session directly; everything else is the real code path.
 
+use std::cell::Cell;
 use std::io::{self, Cursor, Write};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use parity_collect::session::{self, Config, End};
 use parity_proto::*;
@@ -88,6 +90,21 @@ fn config() -> Config {
         sensitive: Vec::new(),
         scan_root: b"/nonexistent/parity-test/scan-root".to_vec(),
         output_closed: || false,
+        now: || CLOCK.get(),
+    }
+}
+
+// Stands still, except in `ticking`. A session runs in the thread of its test, so each test has its own.
+thread_local!(static CLOCK: Cell<Instant> = Cell::new(Instant::now()));
+
+// The clock goes on by 5 seconds with every check for the end of the session, and only then.
+fn ticking(config: Config) -> Config {
+    Config {
+        output_closed: || {
+            CLOCK.set(CLOCK.get() + Duration::from_secs(5));
+            false
+        },
+        ..config
     }
 }
 
@@ -1508,6 +1525,116 @@ fn hash_files_stops_when_the_session_has_ended() {
     assert_eq!(r, Err("cannot write to stdout: session closed".into()));
     assert_eq!(resp, []);
     assert_eq!(CHECKS.load(Ordering::SeqCst), 1);
+}
+
+// Checked 4 times in the file, of 1024 chunks, and once after it: the second check comes 10 seconds after the hello.
+#[test]
+fn hash_files_shows_that_it_is_alive() {
+    let t = TempDir::new("hashalive");
+    let f = std::fs::File::create(t.path("f")).unwrap();
+    f.set_len(1024 << 16).unwrap();
+    let req = hash_request(vec![t.bytes("f")], u64::MAX, vec![]);
+    let (r, _, resp) = session_in(&ticking(config()), &[req, Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    assert_eq!(resp[..2], [Response::Alive, Response::Alive]);
+    assert!(matches!(&resp[2..], [Response::Hashes(v), Response::Bye] if v.len() == 1));
+}
+
+// The path and 159 files: checked 5 times, at every 32nd entry.
+#[test]
+fn walk_shows_that_it_is_alive() {
+    let t = TempDir::new("walkalive");
+    for i in 0..159 {
+        std::fs::write(t.path(&format!("f{i:03}")), b"").unwrap();
+    }
+    let req = WalkRequest {
+        path: t.bytes(""),
+        ..Default::default()
+    };
+    let (_, _, resp) = session_in(&ticking(config()), &[Request::Walk(req), Request::End]);
+    assert_eq!(resp[..2], [Response::Alive, Response::Alive]);
+    assert!(matches!(
+        &resp[2..],
+        [Response::Entries(v), Response::WalkEnd, Response::Bye] if v.len() == 160
+    ));
+}
+
+#[test]
+fn the_scan_for_hard_links_shows_that_it_is_alive() {
+    let t = TempDir::new("scanalive");
+    for name in ["f1", "f2", "f3", "f4", "f5", "plain"] {
+        std::fs::write(t.path(name), name).unwrap();
+    }
+    let req = read_request(t.bytes("plain"), 100, vec![t.pattern("f*")], false);
+    let (_, _, resp) = session_in(&ticking(scanning(&t)), &[req, Request::End]);
+    assert_eq!(
+        resp,
+        [
+            Response::Alive,
+            Response::Alive,
+            Response::Chunk(b"plain".to_vec()),
+            Response::ChunkEnd,
+            Response::Bye
+        ]
+    );
+}
+
+// 3 checks, 15 seconds in all, but never 10 seconds after a batch.
+#[test]
+fn an_answer_restarts_the_time() {
+    let t = TempDir::new("restart");
+    for i in 0..99 {
+        std::fs::write(t.path(&format!("f{i:02}")), b"").unwrap();
+    }
+    let req = WalkRequest {
+        path: t.bytes(""),
+        batch_size: 10,
+        ..Default::default()
+    };
+    let (_, _, resp) = session_in(&ticking(config()), &[Request::Walk(req), Request::End]);
+    assert_eq!(resp.len(), 12);
+    assert!(!resp.contains(&Response::Alive));
+}
+
+#[test]
+fn no_sign_of_life_after_the_session_has_ended() {
+    let t = fixture("closedalive");
+    let closed = Config {
+        output_closed: || {
+            CLOCK.set(CLOCK.get() + Duration::from_secs(60));
+            true
+        },
+        ..config()
+    };
+    let req = hash_request(vec![t.bytes("big")], u64::MAX, vec![]);
+    let (r, _, resp) = session_in(&closed, &[req, Request::End]);
+    assert_eq!(r, Err("cannot write to stdout: session closed".into()));
+    assert_eq!(resp, []);
+}
+
+#[test]
+fn a_sign_of_life_that_cannot_be_written_ends_the_session() {
+    // Fails once, at the frame after the hello.
+    struct FailsOnce(usize);
+    impl Write for FailsOnce {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0 += 1;
+            if self.0 == 2 {
+                return Err(io::Error::other("gone"));
+            }
+            Ok(())
+        }
+    }
+    let t = fixture("failedalive");
+    let req = hash_request(vec![t.bytes("big"), t.bytes("big")], u64::MAX, vec![]);
+    let mut input = Cursor::new(frames(Some(hello()), &[req, Request::End]));
+    let mut output = FailsOnce(0);
+    let r = session::run(&mut input, &mut output, &ticking(config()));
+    assert_eq!(r, Err("cannot write to stdout: gone".into()));
+    assert_eq!(output.0, 2);
 }
 
 #[test]

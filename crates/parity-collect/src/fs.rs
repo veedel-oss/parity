@@ -205,7 +205,7 @@ pub(crate) fn read_chunks(
 // The buffer for `hash`.
 pub(crate) const HASH_BUF: usize = 64 << 10;
 
-// XXH3-128 of a file of at most `max` bytes. The outer error is the end of the session, which a large file does not wait for.
+// XXH3-128 of a file of at most `max` bytes. The outer error comes from the checkpoints while a large file is read.
 pub(crate) fn hash(
     file: &mut impl Read,
     max: u64,

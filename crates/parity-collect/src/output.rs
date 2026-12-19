@@ -1,18 +1,33 @@
 //! What collect mode writes: the answers, as frames on stdout.
 
 use std::io::{self, Write};
+use std::time::{Duration, Instant};
 
 use parity_proto::{Response, write_frame};
+
+const ALIVE_AFTER: Duration = Duration::from_secs(10);
 
 pub(crate) struct Output<'a> {
     writer: &'a mut dyn Write,
     closed: fn() -> bool,
+    now: fn() -> Instant,
+    // When the last message was written.
+    written: Instant,
 }
 
 impl<'a> Output<'a> {
     // `closed`: whether nobody reads `writer` any more.
-    pub(crate) fn new(writer: &'a mut dyn Write, closed: fn() -> bool) -> Self {
-        Output { writer, closed }
+    pub(crate) fn new(
+        writer: &'a mut dyn Write,
+        closed: fn() -> bool,
+        now: fn() -> Instant,
+    ) -> Self {
+        Output {
+            writer,
+            closed,
+            now,
+            written: now(),
+        }
     }
 
     // Writes one payload as a frame.
@@ -20,17 +35,23 @@ impl<'a> Output<'a> {
         write_frame(self.writer, payload).map_err(|e| match e {
             parity_proto::Error::Io(e) => e,
             e => io::Error::other(e.to_string()),
-        })
+        })?;
+        self.written = (self.now)();
+        Ok(())
     }
 
     pub(crate) fn send(&mut self, r: &Response) -> io::Result<()> {
         self.write(&r.encode())
     }
 
-    // Every long loop calls this, so that collect mode exits soon after the session ends, not only at its next write.
+    // Every long loop calls this: collect mode exits soon after the session ends, not only at its next write, and shows that it is
+    // alive, but only while its work goes on (docs/collect-mode.md, Signs of life).
     pub(crate) fn checkpoint(&mut self) -> io::Result<()> {
         if (self.closed)() {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "session closed"));
+        }
+        if (self.now)() - self.written >= ALIVE_AFTER {
+            self.send(&Response::Alive)?;
         }
         Ok(())
     }

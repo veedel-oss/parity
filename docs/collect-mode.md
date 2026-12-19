@@ -87,7 +87,7 @@ A hard link elsewhere to a sensitive file is sensitive too. At the first request
 
 Collect mode makes these system calls itself, all present in Linux 3.2:
 
-`openat`, `open`, `newfstatat`, `fstat`, `fstatfs`, `readlinkat`, `lgetxattr`, `getdents64`, `poll`, `fcntl`, `ioctl` (from `isatty`), `getrlimit`/`setrlimit`, `geteuid`, `setresgid`/`setresuid`, `rt_sigaction` (from `signal`), `fork`, `setsid`, `dup2`, `close`, `exit_group` (from `_exit`).
+`openat`, `open`, `newfstatat`, `fstat`, `fstatfs`, `readlinkat`, `lgetxattr`, `getdents64`, `poll`, `clock_gettime` (mostly answered by the vDSO), `fcntl`, `ioctl` (from `isatty`), `getrlimit`/`setrlimit`, `geteuid`, `setresgid`/`setresuid`, `rt_sigaction` (from `signal`), `fork`, `setsid`, `dup2`, `close`, `exit_group` (from `_exit`).
 
 ## Minimum kernel
 
@@ -124,3 +124,7 @@ The CLI checks the binary itself, in the target's shell, before every session ru
 ## End of a session
 
 Collect mode exits on the end of its input and on a failed write. During a walk and `HashFiles` it also polls stdout for a hangup and ends the session then: after every file it read for a hash and every 16 MiB of one, and after every 32 entries of a walk otherwise, as the poll costs as much as an entry whose file is not read.
+
+## Signs of life
+
+While collect mode works on a request, it sends `Alive` when its last message is 10 seconds old, so that the CLI can tell a slow target from one that hangs. It looks at the time in its loops, where it polls for the end of the session. So if a step hangs in the kernel, for example a `stat` on a network mount whose server is gone, the signs of life stop too. A thread of its own would go on sending them.
