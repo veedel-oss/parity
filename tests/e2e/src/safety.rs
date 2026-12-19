@@ -35,7 +35,17 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
 /// first: then any read would show.
 fn access_times_unchanged(vms: &Vms) -> Result<(), Failed> {
     // Its files are sensitive only by the options of the report tests.
-    let files = "/etc /etc/adduser.conf /etc/debian_version /usr/share/doc /var/lib/dpkg/status";
+    let files = "/etc /etc/adduser.conf /etc/debian_version /usr/share/doc";
+    access_times_after(vms, "packages,filesystem", files)?;
+    // Only dpkg-query changes those of its database.
+    access_times_after(
+        vms,
+        "filesystem",
+        &format!("{files} /var/lib/dpkg/status /var/lib/dpkg/updates"),
+    )
+}
+
+fn access_times_after(vms: &Vms, check: &str, files: &str) -> Result<(), Failed> {
     let stat = format!("stat -c '%X %n' {files}");
     let mut before = Vec::new();
     for vm in NAMES {
@@ -43,7 +53,7 @@ fn access_times_unchanged(vms: &Vms) -> Result<(), Failed> {
         before.push(vms.ssh(vm, &stat)?);
     }
     let out = vms
-        .parity("compare targets vm1 vm2")
+        .parity(&format!("compare targets --check {check} vm1 vm2"))
         .password("testerpw")
         .run()?;
     if out.code > 1 {

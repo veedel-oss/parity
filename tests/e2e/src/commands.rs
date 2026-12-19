@@ -1,4 +1,4 @@
-//! `packages` and `compare targets` with sudo, the JSON of `packages` as root, and `parity-collect` run by hand.
+//! `packages`, `compare targets` with sudo, the JSON of `packages`, and `parity-collect` run by hand.
 
 use std::time::Duration;
 
@@ -6,6 +6,7 @@ use libtest_mimic::Failed;
 use serde_json::Value;
 
 use crate::parity::PROMPT;
+use crate::reports::OUTSIDE;
 use crate::vms::Vms;
 use crate::{Access, Test};
 
@@ -35,18 +36,15 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
 
 fn packages(vms: &Vms) -> Result<(), Failed> {
     vms.parity("packages vm1")
-        .password("testerpw")
         .run()?
         .exit(0)?
         .line_matching(r"^ *ii +bash +amd64")?;
     Ok(())
 }
 
-/// As root without escalation, so without a terminal: the whole output is one JSON document, and the user name of the target is not in it.
+/// The whole output is one JSON document, and the user name of the target is not in it.
 fn packages_json(vms: &Vms) -> Result<(), Failed> {
-    let out = vms
-        .parity("packages --format json --become none root@vm1")
-        .piped()?;
+    let out = vms.parity("packages --format json root@vm1").piped()?;
     let text = &out.exit(0)?.text;
     let json: Value =
         serde_json::from_str(text).map_err(|e| format!("not one JSON document ({e}):\n{text}"))?;
@@ -61,10 +59,12 @@ fn packages_json(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// As `parity packages --format json vm1 >file` on a terminal: the terminal shows sudo's prompt, and the file holds the JSON alone.
+/// As `parity compare targets --format json vm1 vm1 >file` on a terminal: the terminal shows sudo's prompt, and the file holds the JSON alone.
 fn sudo_prompt_not_on_stdout(vms: &Vms) -> Result<(), Failed> {
     let (terminal, stdout) = vms
-        .parity("packages --format json vm1")
+        .parity(&format!(
+            "compare targets --check filesystem {OUTSIDE} --format json vm1 vm1"
+        ))
         .password("testerpw")
         .timeout(PROMPT_TIMEOUT)
         .run_stdout_apart()?;
@@ -83,10 +83,12 @@ fn sudo_prompt_not_on_stdout(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// As `parity packages vm1 2>file` on a terminal: sudo's prompt still reaches the terminal, and the file holds none.
+/// As `parity compare targets vm1 vm1 2>file` on a terminal: sudo's prompt still reaches the terminal, and the file holds none.
 fn sudo_prompt_with_stderr_apart(vms: &Vms) -> Result<(), Failed> {
     let (terminal, stderr) = vms
-        .parity("packages vm1")
+        .parity(&format!(
+            "compare targets --check filesystem {OUTSIDE} vm1 vm1"
+        ))
         .password("testerpw")
         .timeout(PROMPT_TIMEOUT)
         .run_stderr_apart()?;
@@ -97,7 +99,7 @@ fn sudo_prompt_with_stderr_apart(vms: &Vms) -> Result<(), Failed> {
     terminal
         .exit(0)?
         .line_matching(PROMPT)?
-        .line_matching(r"^ *ii +bash +amd64")?;
+        .line("Result: identical")?;
     Ok(())
 }
 

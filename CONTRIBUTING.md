@@ -35,7 +35,7 @@ Open an issue first for:
 - a new dependency of `parity-collect`. Everything there runs as root on the target, so every dependency needs a reason.
 - a change to the protocol (`parity-proto`)
 - a new, renamed or removed command or option. The names are fixed since the first release, and renaming one breaks the scripts that use it.
-- support for a further distribution's package database. Collect mode sends the raw database files and the CLI parses them, as for dpkg today.
+- support for a further distribution's package manager. The CLI runs its query command as the SSH user and parses the output, as with `dpkg-query` (`docs/architecture.md`, Packages).
 
 Additions to the built-in list of sensitive paths (`crates/parity-collect/src/sensitive.rs`) and to the [default excludes](crates/parity-analyze/src/default.rs) are welcome as pull requests. Explain why the path holds secrets or always differs between targets.
 

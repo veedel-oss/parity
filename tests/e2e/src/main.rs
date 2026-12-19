@@ -4,6 +4,7 @@ mod colours;
 mod commands;
 mod escalation;
 mod fresh;
+mod packages;
 mod parity;
 mod reports;
 mod safety;
@@ -51,6 +52,7 @@ fn main() {
         ("commands", commands::TESTS),
         ("colours", colours::TESTS),
         ("fresh", fresh::TESTS),
+        ("packages", packages::TESTS),
         ("reports", reports::TESTS),
         ("safety", safety::TESTS),
     ]

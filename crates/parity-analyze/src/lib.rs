@@ -17,6 +17,7 @@ mod error;
 mod files;
 mod max_time;
 pub mod packages;
+mod query;
 mod report;
 mod ssh;
 mod watched;
@@ -24,10 +25,12 @@ mod watched;
 use client::{Client, on_both};
 use color::{Colors, Style, When};
 use error::{Error, Result};
-use files::FileOptions;
+use files::{FileOptions, FileReport};
 use max_time::within;
+use packages::{Package, PackageDiff};
+use query::PackageQuery;
 use report::{Outcome, Report};
-use ssh::{ConnArgs, Connection, Ssh};
+use ssh::{Become, ConnArgs, Connection, Ssh, SshArgs, hostname, validate_target};
 
 use default::DEFAULT_FS_EXCLUDES;
 
@@ -62,8 +65,11 @@ enum Cmd {
     },
     /// List the installed Debian packages of one target
     Packages {
+        /// How to become root on the target if its package manager needs root, which dpkg-query does not
+        #[arg(long = "become", value_enum, default_value = "sudo")]
+        become_: Become,
         #[command(flatten)]
-        conn: ConnArgs,
+        ssh: SshArgs,
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         format: Format,
@@ -293,26 +299,19 @@ fn run(cli: Cli) -> Result<u8> {
             Ok(0)
         }
         Cmd::Packages {
-            conn,
+            become_: _,
+            ssh,
             format,
             max_time,
             color,
             target,
         } => {
-            let mut c = Connection::open(&target, &conn)?;
-            let (hostname, ssh) = (c.hostname.clone(), c.ssh.clone());
-            let list = within(
-                max_time,
-                || ssh.kill(),
-                move || {
-                    let list = c.dpkg_packages()?;
-                    c.close()?;
-                    Ok(list)
-                },
-            )?;
+            let mut q = PackageQuery::open(&target, &ssh)?;
+            let (hostname, ssh) = (q.hostname.clone(), q.ssh.clone());
+            let list = within(max_time, || ssh.kill(), move || q.read())?;
             let Some(list) = list else {
                 return Err(Error(format!(
-                    "{hostname} has no dpkg database; package collection supports Debian-based systems only"
+                    "{hostname} has no dpkg packages; package collection supports Debian-based systems only"
                 )));
             };
             let text = match format {
@@ -368,52 +367,89 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
     }))
 }
 
-fn compare_targets(a: &CompareArgs) -> Result<u8> {
-    let file_opts = file_options(a)?;
-    let opts = &a.conn;
-    for t in [&a.target_a, &a.target_b] {
-        ssh::validate_target(t)?;
-    }
+// The packages of a target, None if it has no dpkg packages.
+type PackageList = Option<Vec<Package>>;
+
+// The packages of both targets alone need neither root nor parity-collect.
+// Not unit tested: runs over real ssh, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+fn collect_packages(a: &CompareArgs) -> Result<[PackageList; 2]> {
     // One after the other, so password prompts do not mix.
-    let mut ca = Connection::open(&a.target_a, opts)?;
-    let mut cb = Connection::open(&a.target_b, opts)?;
-    let targets = [ca.hostname.clone(), cb.hostname.clone()];
+    let mut qa = PackageQuery::open(&a.target_a, &a.conn.ssh)?;
+    let mut qb = PackageQuery::open(&a.target_b, &a.conn.ssh)?;
+    let ssh = [qa.ssh.clone(), qb.ssh.clone()];
+    within(
+        a.max_time,
+        || ssh.iter().for_each(Ssh::kill),
+        move || on_both(&mut [&mut qa, &mut qb], PackageQuery::read),
+    )
+}
+
+// Not unit tested: runs over real ssh, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+fn collect(
+    a: &CompareArgs,
+    file_opts: FileOptions,
+) -> Result<(Option<[PackageList; 2]>, FileReport)> {
+    // One after the other, so password prompts do not mix.
+    let mut ca = Connection::open(&a.target_a, &a.conn)?;
+    let mut cb = Connection::open(&a.target_b, &a.conn)?;
     let ssh = [ca.ssh.clone(), cb.ssh.clone()];
     let check_packages = a.check.contains(&Check::Packages);
-
-    let (lists, filesystem) = within(
+    within(
         a.max_time,
+        // Ends the sessions over their connections too.
         || ssh.iter().for_each(Ssh::kill),
         move || {
             let lists = check_packages
-                .then(|| on_both(&mut [&mut ca, &mut cb], Client::dpkg_packages))
+                .then(|| on_both(&mut [&mut ca, &mut cb], Connection::packages))
                 .transpose()?;
-            let filesystem = file_opts
-                .map(|o| files::compare([&mut ca, &mut cb], &o))
-                .transpose()?;
+            let filesystem = files::compare([&mut ca, &mut cb], &file_opts)?;
             ca.close()?;
             cb.close()?;
             Ok((lists, filesystem))
         },
-    )?;
+    )
+}
 
-    let mut notes = Vec::new();
-    let packages = match &lists {
-        Some([Some(x), Some(y)]) => Some(packages::compare(x, y)),
-        Some(lists) => {
-            let missing: Vec<&str> = lists
-                .iter()
-                .zip(&targets)
-                .filter(|(list, _)| list.is_none())
-                .map(|(_, t)| t.as_str())
-                .collect();
-            notes.push(format!(
-                "packages not compared: no dpkg database on {} (package collection supports Debian-based systems only)",
-                missing.join(" and ")
-            ));
-            None
+// The differences, or a note that says which targets have no dpkg packages.
+fn compare_packages(
+    lists: &[PackageList; 2],
+    targets: &[String; 2],
+) -> std::result::Result<PackageDiff, String> {
+    if let [Some(a), Some(b)] = lists {
+        return Ok(packages::compare(a, b));
+    }
+    let missing: Vec<&str> = lists
+        .iter()
+        .zip(targets)
+        .filter(|(list, _)| list.is_none())
+        .map(|(_, t)| t.as_str())
+        .collect();
+    Err(format!(
+        "packages not compared: no dpkg packages on {} (package collection supports Debian-based systems only)",
+        missing.join(" and ")
+    ))
+}
+
+fn compare_targets(a: &CompareArgs) -> Result<u8> {
+    let file_opts = file_options(a)?;
+    for t in [&a.target_a, &a.target_b] {
+        validate_target(t)?;
+    }
+    let targets = [hostname(&a.target_a), hostname(&a.target_b)];
+    let (lists, filesystem) = match file_opts {
+        Some(o) => {
+            let (lists, filesystem) = collect(a, o)?;
+            (lists, Some(filesystem))
         }
-        None => None,
+        None => (Some(collect_packages(a)?), None),
+    };
+
+    let (packages, notes) = match lists.map(|l| compare_packages(&l, &targets)) {
+        Some(Ok(diff)) => (Some(diff), Vec::new()),
+        Some(Err(note)) => (None, vec![note]),
+        None => (None, Vec::new()),
     };
 
     let report = Report::new(targets, packages, filesystem, notes);
@@ -428,7 +464,6 @@ fn compare_targets(a: &CompareArgs) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ssh::Become;
 
     #[test]
     fn sizes() {
@@ -730,10 +765,10 @@ mod tests {
                 assert!(script.contains("bash fish zsh"), "{shell:?}");
             }
         }
-        // --become, --parity-collect-path, --ssh-config and --ssh-option on three
-        // commands, --max-time, --format and --color on two and 8 options of
-        // compare targets only, for each of the three shells.
-        assert_eq!(checked, 3 * (4 * 3 + 3 * 2 + 8));
+        // --become, --ssh-config and --ssh-option on three commands,
+        // --parity-collect-path, --max-time, --format and --color on two and
+        // 8 options of compare targets only, for each of the three shells.
+        assert_eq!(checked, 3 * (3 * 3 + 4 * 2 + 8));
     }
 
     #[test]
@@ -796,11 +831,45 @@ mod tests {
         let o = &a.conn;
         assert_eq!(o.become_, Become::Su);
         assert_eq!(o.parity_collect_path, "/opt/parity-collect");
-        assert_eq!(o.ssh_config, Some("/c".into()));
-        assert_eq!(o.ssh_options, ["A=b"]);
+        assert_eq!(o.ssh.ssh_config, Some("/c".into()));
+        assert_eq!(o.ssh.ssh_options, ["A=b"]);
         assert!(!file_options(&a).unwrap().unwrap().content);
         let a = compare_args(&["--become", "none", "a", "b"]);
         assert_eq!(a.conn.become_, Become::None);
         assert!(file_options(&a).unwrap().unwrap().content);
+    }
+
+    #[test]
+    fn packages_needs_no_collector() {
+        let args = ["packages", "--become", "su", "--ssh-config", "/c", "a"];
+        let Cmd::Packages { become_, ssh, .. } = parse(&args).unwrap().cmd else {
+            panic!()
+        };
+        assert_eq!(become_, Become::Su);
+        assert_eq!(ssh.ssh_config, Some("/c".into()));
+        assert!(parse(&["packages", "--parity-collect-path", "/x", "a"]).is_err());
+    }
+
+    #[test]
+    fn packages_of_two_targets() {
+        let bash = || {
+            packages::parse_list(
+                b"bash\tamd64\t5.2\tinstall ok installed\nPARITY-PACKAGES n 0\n",
+                "n",
+            )
+            .unwrap()
+        };
+        let compare = |lists| compare_packages(&lists, &["a".into(), "b".into()]);
+        assert!(compare([bash(), bash()]).unwrap().is_empty());
+        assert_eq!(compare([bash(), Some(vec![])]).unwrap().only_a.len(), 1);
+        let why = "(package collection supports Debian-based systems only)";
+        assert_eq!(
+            compare([bash(), None]).unwrap_err(),
+            format!("packages not compared: no dpkg packages on b {why}")
+        );
+        assert_eq!(
+            compare([None, None]).unwrap_err(),
+            format!("packages not compared: no dpkg packages on a and b {why}")
+        );
     }
 }

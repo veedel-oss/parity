@@ -52,8 +52,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "dpkg_database"
-path = "fuzz_targets/dpkg_database.rs"
+name = "package_list"
+path = "fuzz_targets/package_list.rs"
 test = false
 doc = false
 bench = false

@@ -61,17 +61,21 @@ The CLI runs the system's `ssh`, so the user's keys, agent, ssh config and jump 
 | `su` | targets without sudo; su asks for root's password |
 | `none` | an SSH user who is root |
 
+Packages alone need no root ([Packages](#packages)). `parity packages` still has the option, as the query of another package manager can need root.
+
 The password never passes through Parity. There is no password option, and the prompt of sudo or su appears on the user's terminal, where the user types the password. With two targets the prompts come one after the other, then both are collected in parallel.
 
-A key with a forced command can limit a root login to collect mode. With `--become none` the CLI runs `parity-collect` without arguments over `ssh -T`, so `restrict,command="/usr/bin/parity-collect"` before the key in root's `authorized_keys` (sshd(8)) can take its place: it runs collect mode whatever command the client sends, so `--parity-collect-path` has no effect. `restrict` is needed, as without it the key could still forward ports and sockets as root; it also forbids a terminal and `~/.ssh/rc`, which this session does not use. Such a key needs `--become none`: with sudo or su the CLI waits for the holder's line, which collect mode never sends, and hangs. The CLI's check of the binary does not run with such a key, collect mode's own does ([collect-mode.md](collect-mode.md#the-binary-run-as-root)).
+A key with a forced command can limit a root login to collect mode. With `--become none` the CLI runs `parity-collect` without arguments over `ssh -T`, so `restrict,command="/usr/bin/parity-collect"` before the key in root's `authorized_keys` (sshd(8)) can take its place: it runs collect mode whatever command the client sends, so `--parity-collect-path` has no effect. `restrict` is needed, as without it the key could still forward ports and sockets as root; it also forbids a terminal and `~/.ssh/rc`, which this session does not use. Such a key needs `--become none`: with sudo or su the CLI waits for the holder's line, which collect mode never sends, and hangs. The CLI's check of the binary does not run with such a key, collect mode's own does ([collect-mode.md](collect-mode.md#the-binary-run-as-root)). Nor does the query for the packages, which ends with an error, so a comparison needs `--check filesystem`.
 
 With sudo, a sudoers rule can limit what an SSH user may do as root to collect mode. With sudo or su the CLI runs two commands with a new nonce each time, `parity-collect hold <nonce>` as the SSH user, then `sudo -- <path> attach <pid> <nonce>` or `su -c '<path> attach <pid> <nonce>' root`, so a fixed forced command cannot stand in for them. `<path>` is the absolute path the holder reports (see Version and path), the binary's path with symlinks resolved, `/usr/bin/parity-collect` from the package. A rule with that path, such as `<user> ALL = /usr/bin/parity-collect attach *`, allows the user nothing else as root, unless another rule allows more, such as Debian's for the group `sudo`. The `*` matches any arguments, also across spaces (sudoers(5)); collect mode accepts only a PID and a nonce after `attach` and checks the holder ([collect-mode.md](collect-mode.md#attaching)).
 
 Either way such a login can read as root what collect mode sends: the content of every regular file up to 64 MiB that is neither sensitive nor on a pseudo file system, such as `/etc/sudoers` or `/root/.bash_history`. For it the built-in sensitive list is the only boundary, while for a user who can become root it only keeps secrets out of reports ([decisions.md](decisions.md#reading-the-target)).
 
-### Two sessions over one connection
+### Sessions over one connection
 
-With `--become none`, one session runs `parity-collect`. Its ssh can use a shared connection of the user, but never becomes one (`ControlMaster=no`): other sessions over it would end with the run. With sudo or su, the prompt needs a terminal, but the protocol must not pass through one. So the CLI opens two sessions over one SSH connection, with OpenSSH connection multiplexing and a private control socket on the workstation:
+The CLI runs several sessions over one SSH connection, with OpenSSH connection multiplexing and a private control socket on the workstation, so a target asks only once for a login. No other ssh of the user finds that socket: its session would end with the run. The connection ends with the run too, whatever the user's options for shared connections are.
+
+With `--become none`, one session runs `parity-collect`. With sudo or su, the prompt needs a terminal, but the protocol must not pass through one, so there are two:
 
 ```
 workstation                           target
@@ -92,6 +96,8 @@ CLI  ◀═══════════ protocol ════════▶  
 
 The checks of steps 1 and 3 are in [collect-mode.md](collect-mode.md#attaching).
 
+A further session over the connection lists the packages ([Packages](#packages)). If the target allows no second session at the same time (`MaxSessions 1` in sshd_config(5)), that is an error, not a second login, whose prompts would mix; `--check filesystem` needs no such session.
+
 Everything the escalation session prints, the prompt of sudo or su and their own messages, goes to the terminal, or to the CLI's stderr when there is none, never to its stdout. So stdout carries only the output of the `parity` command: with `--format json > file` the file holds nothing but the JSON document, and the prompt stays on the terminal, also with stderr in a file.
 
 ### Version and path
@@ -106,7 +112,7 @@ Each session runs the binary through the CLI's own check in the target's shell, 
 
 When the session ends or the CLI is interrupted, ssh closes the pipes. Collect mode sees the end of its input or a failed write and exits, also in the middle of a walk, and the holder sees the hangup and exits. No process stays behind, and Parity writes nothing on the target; ssh, sudo and su leave their usual records, such as login records, sudo's timestamp and their logs ([decisions.md](decisions.md#reading-the-target)).
 
-Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
+Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. The same holds for a `dpkg-query` that hangs. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
 
 If ssh does not end within 10 seconds after collect mode's `Bye`, the CLI ends it, says so on stderr and goes on with the report, since it has every answer.
 
@@ -142,9 +148,13 @@ The CLI compares what collect mode sends from both targets. `--check` chooses wh
 
 ### Packages
 
-Packages come from the dpkg database, not from running dpkg on the target: collect mode runs no programs, and `dpkg-query` would change access times. The CLI reads `/var/lib/dpkg/status`, then the pending journal entries in `/var/lib/dpkg/updates`, the files named only with digits, in name order. Each entry replaces the record of its package, as dpkg and `dpkg-query` apply them after an interrupted run.
+Packages come from `dpkg-query`, which the CLI runs on the target as the SSH user with a small script ([list_packages.sh](../crates/parity-analyze/src/list_packages.sh)), not through collect mode (see [decisions.md](decisions.md#reading-the-target)). `dpkg-query` has a fixed path and an empty environment, as `DPKG_ADMINDIR` would make it read another database. It applies the pending journal entries of an interrupted dpkg run itself.
 
-Packages are matched by name and architecture. A package differs if it is on one side only, or has another version or `Status` field. The `Status` field holds want, error flag and state, so a package on hold on one side only is a difference. Packages in state `not-installed` are left out. `parity packages` abbreviates the status as `dpkg -l` does.
+With the file systems, the script runs in a further session over the open connection. Packages alone need neither root nor `parity-collect`: the CLI opens a plain session on each target, one after the other, as ssh can ask for a password. Its ssh can use a shared connection of the user, but never becomes one (`ControlMaster=no`).
+
+The script's first line holds a nonce, so the CLI skips what shell startup files print before it. The last line holds the same nonce and the exit code of `dpkg-query`. A list that is cut off, empty or larger than 8 MiB, or has a line in another format, is an error. So is a session that never prints the first line, for example because the SSH key has a forced command. A target without `dpkg-query` has no packages to compare, and so has one of another distribution that has only the tools of dpkg: an empty list, and no `/etc/debian_version`. The limits on silence and on the run apply as to collect mode.
+
+Packages are matched by name and architecture. A package differs if it is on one side only, or has another version or `Status` field. The `Status` field holds want, error flag and state, so a package on hold on one side only is a difference. `dpkg-query` leaves out packages in state `not-installed`. `parity packages` abbreviates the status as `dpkg -l` does.
 
 ### Files
 

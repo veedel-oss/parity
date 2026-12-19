@@ -1,4 +1,4 @@
-//! Debian packages: parsing the dpkg database and comparing lists.
+//! Debian packages: parsing the list of a target and comparing two.
 
 use std::collections::BTreeMap;
 
@@ -16,16 +16,10 @@ pub struct Status {
 }
 
 impl Status {
-    fn parse(value: &[u8]) -> Status {
-        let mut w = value
-            .split(u8::is_ascii_whitespace)
-            .filter(|w| !w.is_empty())
-            .map(show);
-        Status {
-            want: w.next().unwrap_or_default(),
-            flag: w.next().unwrap_or_default(),
-            state: w.next().unwrap_or_default(),
-        }
+    fn parse(value: &[u8]) -> Option<Status> {
+        let words: Vec<_> = value.split(|&c| c == b' ').map(show).collect();
+        let [want, flag, state] = words.try_into().ok()?;
+        Some(Status { want, flag, state })
     }
 
     // The parts that differ from a normally installed package (`install ok
@@ -79,66 +73,68 @@ pub struct Package {
     pub status: Status,
 }
 
-// Path of the journal of the dpkg status database.
-pub const UPDATES_DIR: &[u8] = b"/var/lib/dpkg/updates";
-
-// Whether a file in the journal directory is a journal entry. dpkg only
-// reads files whose names consist of digits, in name order.
-pub fn is_journal_entry(name: &[u8]) -> bool {
-    !name.is_empty() && name.iter().all(u8::is_ascii_digit)
+// The first line that list_packages.sh prints. Its last line goes on with what became of the query.
+pub fn start_line(nonce: &str) -> String {
+    format!("PARITY-PACKAGES {nonce}")
 }
 
-// As dpkg-query sees them: each journal entry, in order, replaces the record
-// of its package. Without `not-installed`, sorted by name and architecture.
-pub fn parse_database(status: &[u8], updates: &[Vec<u8>]) -> Vec<Package> {
-    let mut db = BTreeMap::new();
-    for data in std::iter::once(status).chain(updates.iter().map(Vec::as_slice)) {
-        for p in parse_records(data) {
-            db.insert((p.name.clone(), p.arch.clone()), p);
-        }
-    }
-    db.into_values()
-        .filter(|p| p.status.state != "not-installed")
-        .collect()
-}
-
-// Field values come from the target and are quoted as paths are
-// (`files::show`).
-fn parse_records(data: &[u8]) -> Vec<Package> {
-    let mut out = Vec::new();
-    let mut name = None;
-    let mut arch = String::new();
-    let mut version = String::new();
-    let mut status = Status::default();
-    // An empty line ends a record; the one added at the end ends the last.
-    for line in data.split(|&c| c == b'\n').chain([&b""[..]]) {
-        if line.is_empty() {
-            let arch = std::mem::take(&mut arch);
-            let version = std::mem::take(&mut version);
-            let status = std::mem::take(&mut status);
-            out.extend(name.take().map(|name| Package {
-                name,
-                arch,
-                version,
-                status,
-            }));
-            continue;
-        }
-        // A continuation line starts with a space or tab, so it never
-        // matches a field name below. Verified by test ignores_continuation_lines.
-        let Some(i) = line.iter().position(|&c| c == b':') else {
-            continue;
+// What list_packages.sh prints after its first line, sorted by name and architecture. None if the target has no dpkg packages.
+pub fn parse_list(data: &[u8], nonce: &str) -> Result<Option<Vec<Package>>, String> {
+    let end = start_line(nonce) + " ";
+    let mut packages = BTreeMap::new();
+    let mut malformed = None;
+    for (i, line) in data.split_inclusive(|&c| c == b'\n').enumerate() {
+        let Some(line) = line.strip_suffix(b"\n") else {
+            break;
         };
-        let value = line[i + 1..].trim_ascii();
-        match &line[..i] {
-            b"Package" => name = Some(show(value)),
-            b"Architecture" => arch = show(value),
-            b"Version" => version = show(value),
-            b"Status" => status = Status::parse(value),
-            _ => {}
+        if let Some(result) = line.strip_prefix(end.as_bytes()) {
+            if result == b"none" {
+                return Ok(None);
+            }
+            let code = match result.strip_suffix(b" foreign") {
+                Some(_) if i == 0 => return Ok(None),
+                Some(code) => code,
+                None => result,
+            };
+            let code = str::from_utf8(code).ok().and_then(|c| c.parse::<u8>().ok());
+            return match (code, malformed) {
+                (None, _) => break,
+                (Some(0), _) if i == 0 => Err(
+                    "dpkg-query lists no packages, not even dpkg: its database is missing or empty"
+                        .into(),
+                ),
+                (Some(0), None) => Ok(Some(packages.into_values().collect())),
+                (Some(0), Some(n)) => Err(format!("line {n} of the list has an unexpected format")),
+                (Some(code), _) => Err(format!(
+                    "dpkg-query ended with exit status {code}; see the messages above"
+                )),
+            };
+        }
+        match parse_line(line) {
+            Some(p) => {
+                packages.insert((p.name.clone(), p.arch.clone()), p);
+            }
+            None => {
+                malformed.get_or_insert(i + 1);
+            }
         }
     }
-    out
+    Err("the list was cut off".into())
+}
+
+// Field values come from the target and are quoted as paths are (`files::show`).
+fn parse_line(line: &[u8]) -> Option<Package> {
+    let fields: Vec<_> = line.split(|&c| c == b'\t').collect();
+    let [name, arch, version, status] = fields.try_into().ok()?;
+    if name.is_empty() {
+        return None;
+    }
+    Some(Package {
+        name: show(name),
+        arch: show(arch),
+        version: show(version),
+        status: Status::parse(status)?,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -204,119 +200,137 @@ pub fn compare(a: &[Package], b: &[Package]) -> PackageDiff {
 mod tests {
     use super::*;
 
-    const STATUS: &str = "\
-Package: bash
-Status: install ok installed
-Priority: required
-Architecture: amd64
-Version: 5.2.15-2+b2
-Description: GNU Bourne Again SHell
- Bash is an sh-compatible command language interpreter.
- .
- Continuation: not a field
-
-Package: libc6
-Status: install ok installed
-Architecture: i386
-Multi-Arch: same
-Version: 2.36-9
-
-Package: libc6
-Status: install ok installed
-Architecture: amd64
-Version: 2.36-9
-
-Package: old
-Status: deinstall ok config-files
-Architecture: all
-Version: 1.0
-
-Package: gone
-Status: purge ok not-installed
-Architecture: all
-";
-
     fn pkg(name: &str, arch: &str, version: &str, status: &str) -> Package {
         Package {
             name: name.into(),
             arch: arch.into(),
             version: version.into(),
-            status: Status::parse(status.as_bytes()),
+            status: Status::parse(status.as_bytes()).unwrap(),
         }
     }
 
     const OK: &str = "install ok installed";
 
+    const END: &str = "PARITY-PACKAGES n0nce 0\n";
+
+    // Parses LIST and the end line END.
+    fn parse(list: &str, end: &str) -> Result<Option<Vec<Package>>, String> {
+        parse_list(format!("{list}{end}").as_bytes(), "n0nce")
+    }
+
     #[test]
-    fn parses_status() {
-        let p = parse_database(STATUS.as_bytes(), &[]);
+    fn parses_a_list() {
+        let list = "\
+libc6\ti386\t2.36-9\tinstall ok installed
+libc6\tamd64\t2.36-9\tinstall ok installed
+old\tall\t1.0\tdeinstall ok config-files
+bare\t\t\tinstall ok half-installed
+";
+        let packages = vec![
+            pkg("bare", "", "", "install ok half-installed"),
+            pkg("libc6", "amd64", "2.36-9", OK),
+            pkg("libc6", "i386", "2.36-9", OK),
+            pkg("old", "all", "1.0", "deinstall ok config-files"),
+        ];
+        assert_eq!(start_line("n0nce"), "PARITY-PACKAGES n0nce");
+        assert_eq!(parse(list, END), Ok(Some(packages.clone())));
+        // What comes after the end line does not count.
+        assert_eq!(parse(list, &format!("{END}logout\n")), Ok(Some(packages)));
+    }
+
+    #[test]
+    fn target_without_dpkg_packages() {
+        // Without dpkg-query, or with the tools of dpkg on another distribution.
+        for end in ["none", "0 foreign", "2 foreign"] {
+            let end = format!("PARITY-PACKAGES n0nce {end}\n");
+            assert_eq!(parse("", &end), Ok(None), "{end}");
+        }
+        // What is listed counts.
+        let list = Ok(Some(vec![pkg("bash", "amd64", "5.2", OK)]));
+        assert_eq!(parse(BASH, "PARITY-PACKAGES n0nce 0 foreign\n"), list);
+        assert!(parse(BASH, "PARITY-PACKAGES n0nce 2 foreign\n").is_err());
+    }
+
+    const BASH: &str = "bash\tamd64\t5.2\tinstall ok installed\n";
+
+    #[test]
+    fn refuses_an_incomplete_list() {
+        for (list, end) in [
+            ("", ""),
+            (BASH, ""),
+            (BASH, "PARITY-PACKAGES 0ther 0\n"),
+            (BASH, "PARITY-PACKAGES n0nce\n"),
+            (BASH, "PARITY-PACKAGES n0nce x\n"),
+            // Without the line break, it can be the start of a longer code.
+            (BASH, "PARITY-PACKAGES n0nce 0"),
+            ("bash\tamd", END),
+        ] {
+            let e = Err("the list was cut off".to_string());
+            assert_eq!(parse(list, end), e, "{list:?} {end:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_failed_query() {
+        for list in ["", BASH, "no package\n"] {
+            assert_eq!(
+                parse(list, "PARITY-PACKAGES n0nce 2\n"),
+                Err("dpkg-query ended with exit status 2; see the messages above".into())
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_an_empty_list() {
         assert_eq!(
-            p,
-            vec![
-                pkg("bash", "amd64", "5.2.15-2+b2", OK),
-                pkg("libc6", "amd64", "2.36-9", OK),
-                pkg("libc6", "i386", "2.36-9", OK),
-                pkg("old", "all", "1.0", "deinstall ok config-files"),
-            ]
+            parse("", END),
+            Err(
+                "dpkg-query lists no packages, not even dpkg: its database is missing or empty"
+                    .into()
+            )
         );
     }
 
     #[test]
-    fn applies_journal_in_order() {
-        let u1 = b"Package: bash\nStatus: install reinstreq half-installed\nArchitecture: amd64\nVersion: 5.2.15-2+b2\n\nPackage: curl\nStatus: install ok unpacked\nArchitecture: amd64\nVersion: 8.0\n".to_vec();
-        let u2 = b"Package: bash\nStatus: hold ok installed\nArchitecture: amd64\nVersion: 5.2.21-2\n\nPackage: libc6\nStatus: purge ok not-installed\nArchitecture: i386\n".to_vec();
-        let p = parse_database(STATUS.as_bytes(), &[u1, u2]);
-        assert_eq!(
-            p,
-            vec![
-                pkg("bash", "amd64", "5.2.21-2", "hold ok installed"),
-                pkg("curl", "amd64", "8.0", "install ok unpacked"),
-                pkg("libc6", "amd64", "2.36-9", OK),
-                pkg("old", "all", "1.0", "deinstall ok config-files"),
-            ]
-        );
+    fn refuses_a_malformed_line() {
+        for line in [
+            "",
+            "a\tall\tinstall ok installed",
+            "a\tall\t1\tinstall ok installed\t",
+            "\tall\t1\tinstall ok installed",
+            "a\tall\t1\tinstall ok",
+            "a\tall\t1\tinstall ok installed x",
+        ] {
+            assert_eq!(
+                parse(&format!("{BASH}{line}\n{BASH}"), END),
+                Err("line 2 of the list has an unexpected format".into()),
+                "{line:?}"
+            );
+        }
     }
 
     #[test]
     fn quotes_fields() {
-        let db = b"Package: evil\x1b[2J\nArchitecture: am\"d64\nVersion: 1.0\xe9\nStatus: install ok \x1binstalled\n\nArchitecture: none\n\nPackage: plain\nVersion: 2\nStatus: install ok installed\n";
-        let p = parse_database(db, &[]);
+        let list =
+            b"evil\x1b[2J\tam\"d64\t1.0\xe9\tinstall ok \x1binstalled\nPARITY-PACKAGES n 0\n";
         assert_eq!(
-            p,
-            vec![
-                Package {
-                    name: r#""evil\033[2J""#.into(),
-                    arch: r#""am\"d64""#.into(),
-                    version: r#""1.0\351""#.into(),
-                    status: Status {
-                        want: "install".into(),
-                        flag: "ok".into(),
-                        state: r#""\033installed""#.into(),
-                    },
+            parse_list(list, "n"),
+            Ok(Some(vec![Package {
+                name: r#""evil\033[2J""#.into(),
+                arch: r#""am\"d64""#.into(),
+                version: r#""1.0\351""#.into(),
+                status: Status {
+                    want: "install".into(),
+                    flag: "ok".into(),
+                    state: r#""\033installed""#.into(),
                 },
-                pkg("plain", "", "2", OK),
-            ]
+            }]))
         );
     }
 
     #[test]
-    fn ignores_continuation_lines() {
-        let db = b"Package: a\nStatus: install ok installed\nVersion: 1\nDescription: x\n Package: b\n\tVersion: 2\n";
-        assert_eq!(parse_database(db, &[]), vec![pkg("a", "", "1", OK)]);
-    }
-
-    #[test]
-    fn journal_entry_names() {
-        assert!(is_journal_entry(b"0000"));
-        assert!(is_journal_entry(b"0123"));
-        assert!(!is_journal_entry(b"tmp.i"));
-        assert!(!is_journal_entry(b""));
-        assert!(!is_journal_entry(b"00a"));
-    }
-
-    #[test]
     fn status_note_and_abbrev() {
-        let s = |v: &str| Status::parse(v.as_bytes());
+        let s = |v: &str| Status::parse(v.as_bytes()).unwrap();
         assert_eq!(s(OK).note(), None);
         assert_eq!(s(OK).abbrev(), "ii");
         assert_eq!(s("hold ok installed").note().as_deref(), Some("hold"));

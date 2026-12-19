@@ -18,7 +18,7 @@ It also helps with infrastructure as code: compare a legacy or manually set up t
 - Compares the file systems of two targets (paths, permissions, ownership, size and checksums), configuration such as `/etc` included
 - Shows a diff for every text file whose content differs
 - Gives a fast overview of whether two targets differ, and where
-- Read-only: Parity reports differences and never changes a target
+- Read-only: Parity reports differences and never changes a target, apart from the access times of its package database
 - Runs on any Linux you can reach over SSH, old or new: fully static binaries written in Rust, no libraries or runtimes needed on the targets
 
 ## Status
@@ -107,7 +107,7 @@ parity compare targets --become su host-a host-b
 
 Exit codes of `parity compare targets`, as with `diff`: 0 identical, 1 differences found, 2 error (the comparison could not be completed).
 
-`parity ping <target>` checks that `parity-collect` starts on a target and answers. `parity packages <target>` lists the installed packages of one target, and takes `--format`, `--color` and `--max-time` too. Both take the `--become`, `--parity-collect-path` and ssh options. `parity <command> --help` shows all options.
+`parity ping <target>` checks that `parity-collect` starts on a target and answers. `parity packages <target>` lists the installed packages of one target, and takes `--format`, `--color` and `--max-time` too. Both take `--become` and the ssh options, `ping` also `--parity-collect-path`. The packages come from `dpkg-query`, which needs neither root nor `parity-collect`: `parity packages` and `parity compare targets --check packages` ask for no password of sudo or su. `parity <command> --help` shows all options.
 
 The [rules of the command line](docs/architecture.md#command-line) say what stays the same in every command.
 

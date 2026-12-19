@@ -23,6 +23,8 @@ use rand::{RngExt, SeedableRng};
 use crate::client::{Client, SignsOfLife};
 use crate::error::{Error, Result, bail};
 use crate::files::show;
+use crate::packages::Package;
+use crate::query::PackageQuery;
 use crate::watched::{Limit, Watched};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -53,6 +55,12 @@ pub(crate) struct ConnArgs {
     /// Path of parity-collect on the targets, or a command name looked up in the SSH user's PATH
     #[arg(long, value_name = "PATH", default_value = "parity-collect")]
     pub parity_collect_path: String,
+    #[command(flatten)]
+    pub ssh: SshArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct SshArgs {
     /// ssh configuration file (passed to ssh as -F)
     #[arg(long, value_name = "FILE")]
     pub ssh_config: Option<PathBuf>,
@@ -139,12 +147,7 @@ pub(crate) fn check_command(exe: &str) -> String {
 
 // Builds the ssh command line. Options always come before `--`, the target
 // right after it, so the target can never be read as an option.
-pub(crate) fn ssh_args(
-    opts: &ConnArgs,
-    extra: &[&OsStr],
-    target: &str,
-    remote: &str,
-) -> Vec<OsString> {
+fn ssh_args(opts: &SshArgs, extra: &[&OsStr], target: &str, remote: &str) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     if let Some(f) = &opts.ssh_config {
         a.push("-F".into());
@@ -161,10 +164,75 @@ pub(crate) fn ssh_args(
     a
 }
 
-// As a shared master, this ssh would carry other sessions of the user, and they would end with it.
-fn direct_args(opts: &ConnArgs, target: &str, remote: &str) -> Vec<OsString> {
+// A connection for one session. As a shared master, its ssh would carry other sessions of the user, and they would end with it.
+pub(crate) fn plain_args(opts: &SshArgs, target: &str, remote: &str) -> Vec<OsString> {
     let extra = ["-T", "-o", "ControlMaster=no"].map(OsStr::new);
     ssh_args(opts, &extra, target, remote)
+}
+
+// Options before those of the user, since ssh takes the first value.
+fn own_first(own: &[&OsStr], opts: &SshArgs, target: &str, remote: &str) -> Vec<OsString> {
+    let mut a: Vec<OsString> = own.iter().map(|x| x.to_os_string()).collect();
+    a.extend(ssh_args(opts, &[], target, remote));
+    a
+}
+
+// A connection that carries further sessions over the control socket CTL, and ends with its ssh.
+fn master_args(opts: &SshArgs, ctl: &OsStr, target: &str, remote: &str) -> Vec<OsString> {
+    let own = [
+        OsStr::new("-T"),
+        OsStr::new("-M"),
+        OsStr::new("-S"),
+        ctl,
+        OsStr::new("-o"),
+        OsStr::new("ControlPersist=no"),
+    ];
+    own_first(&own, opts, target, remote)
+}
+
+// A further session over the connection of CTL, with or without a terminal (TTY is -tt or -T). With another ControlMaster, ssh would not use the
+// connection. If it cannot carry the session, ssh logs in again.
+fn further_args(
+    opts: &SshArgs,
+    ctl: &OsStr,
+    tty: &str,
+    target: &str,
+    remote: &str,
+) -> Vec<OsString> {
+    let own = [
+        OsStr::new(tty),
+        OsStr::new("-S"),
+        ctl,
+        OsStr::new("-o"),
+        OsStr::new("ControlMaster=no"),
+    ];
+    own_first(&own, opts, target, remote)
+}
+
+// As further_args without a terminal, but ssh fails instead of logging in again: nothing would end that login with the connection.
+pub(crate) fn same_login_args(
+    opts: &SshArgs,
+    ctl: &OsStr,
+    target: &str,
+    remote: &str,
+) -> Vec<OsString> {
+    let mut a = vec!["-o".into(), "ProxyCommand=false".into()];
+    a.extend(further_args(opts, ctl, "-T", target, remote));
+    a
+}
+
+pub(crate) fn spawn(hostname: &str, args: Vec<OsString>, stdin: Stdio) -> Result<Child> {
+    Command::new("ssh")
+        .args(args)
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            Error(format!(
+                "cannot run ssh: {e}; Parity needs the ssh client to reach {hostname}"
+            ))
+        })
 }
 
 // How long to wait for the last lines of the remote stderr.
@@ -173,7 +241,7 @@ const STDERR_LIMIT: Duration = Duration::from_secs(1);
 // Keeps the last lines of the remote stderr for error messages while
 // forwarding all of it to the local stderr.
 #[derive(Debug)]
-struct StderrForward {
+pub(crate) struct StderrForward {
     thread: Option<JoinHandle<()>>,
     lines: Arc<Mutex<Lines>>,
 }
@@ -186,7 +254,7 @@ struct Lines {
 }
 
 impl StderrForward {
-    fn start(
+    pub(crate) fn start(
         hostname: &str,
         r: impl Read + Send + 'static,
         mut out: impl Write + Send + 'static,
@@ -217,7 +285,7 @@ impl StderrForward {
 
     // The lines kept, none from the second call on. A process that outlives ssh, such as a proxy, can hold the stream open: it does not hold
     // the CLI up, and what it still writes does not get into the report.
-    fn finish(&mut self) -> Vec<String> {
+    pub(crate) fn finish(&mut self) -> Vec<String> {
         if let Some(t) = self.thread.take() {
             ends_within(STDERR_LIMIT, || t.is_finished());
         }
@@ -294,7 +362,7 @@ pub(crate) fn random_token(n: usize) -> Result<String> {
 
 // How long a target may send nothing, not even a sign of life (docs/collect-mode.md, Signs of life).
 const SILENCE_STEP: Duration = Duration::from_secs(60);
-const SILENCE_STEPS: u32 = 10;
+pub(crate) const SILENCE_STEPS: u32 = 10;
 
 fn silence_line(hostname: &str, minutes: u32) -> String {
     let s = if minutes == 1 { "" } else { "s" };
@@ -311,6 +379,17 @@ fn silence_error(hostname: &str) -> Error {
         "no answer from {hostname} for {SILENCE_STEPS} minutes: the connection is dead, or parity-collect was killed or hangs there, for example \
          on a network mount whose server is gone. If it hangs, it stays on {hostname} until the kernel lets it go."
     ))
+}
+
+pub(crate) fn silence_limit(hostname: &str) -> Limit {
+    Limit {
+        step: SILENCE_STEP,
+        steps: SILENCE_STEPS,
+        hostname: hostname.to_string(),
+        silent: |hostname, minutes| {
+            let _ = writeln!(std::io::stderr(), "{}", silence_line(hostname, minutes));
+        },
+    }
 }
 
 // How much the CLI reads after a write has failed: far more than the pipes and ssh hold on the way, which is all that a collector that has
@@ -361,6 +440,17 @@ struct Process {
 // Not unit tested: a real ssh process, e2e tests; one that SIGTERM does not end is checked by hand.
 #[cfg_attr(test, mutants::skip)]
 impl Ssh {
+    pub(crate) fn new(child: Child) -> Self {
+        Self::with_control(child, None)
+    }
+
+    fn with_control(child: Child, control: Option<ControlPath>) -> Self {
+        Ssh(Arc::new(Process {
+            child: Mutex::new(child),
+            control,
+        }))
+    }
+
     fn child(&self) -> MutexGuard<'_, Child> {
         self.0.child.lock().expect("no thread panics with the lock")
     }
@@ -368,6 +458,24 @@ impl Ssh {
     // Whether it ends by itself. A target can keep it open for as long as it likes.
     fn ends(&self) -> bool {
         ends_within(END_LIMIT, || self.has_ended())
+    }
+
+    // Waits for its end after the last answer of HOSTNAME. One that does not end is killed, and the run goes on: then there is no status.
+    pub(crate) fn end(&self, hostname: &str, stderr: &mut StderrForward) -> Option<ExitStatus> {
+        let ended = self.ends();
+        let status = self.status();
+        if !ended {
+            self.kill();
+        }
+        stderr.finish();
+        if !ended {
+            let _ = writeln!(
+                std::io::stderr(),
+                "{hostname} did not end the session within {} seconds, so parity ended ssh",
+                END_LIMIT.as_secs()
+            );
+        }
+        status
     }
 
     fn has_ended(&self) -> bool {
@@ -419,6 +527,9 @@ pub(crate) struct Connection {
     signs: SignsOfLife,
     pub remote: Hello,
     parity_collect_path: String,
+    target: String,
+    control: OsString,
+    options: SshArgs,
 }
 
 // A line of the protocol session before the holder's: the holder, or None for a line that is not the holder's, which is shown and skipped (for
@@ -485,39 +596,24 @@ impl Connection {
         Ok(c)
     }
 
-    fn spawn(hostname: &str, args: Vec<OsString>) -> Result<Child> {
-        Command::new("ssh")
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                Error(format!(
-                    "cannot run ssh: {e}; Parity needs the ssh client to reach {hostname}"
-                ))
-            })
-    }
-
     fn from_child(
-        hostname: &str,
+        target: &str,
         opts: &ConnArgs,
         mut child: Child,
-        control: Option<ControlPath>,
+        control: ControlPath,
     ) -> Connection {
+        let hostname = hostname(target);
+        let path = control.path.clone().into_os_string();
         let stdin = child.stdin.take().map(BufWriter::new);
         let stdout = BufReader::new(Watched::new(child.stdout.take().expect("piped")));
         let stderr = StderrForward::start(
-            hostname,
+            &hostname,
             child.stderr.take().expect("piped"),
             std::io::stderr(),
         );
         Connection {
-            hostname: hostname.to_string(),
-            ssh: Ssh(Arc::new(Process {
-                child: Mutex::new(child),
-                control,
-            })),
+            hostname,
+            ssh: Ssh::with_control(child, Some(control)),
             stdin,
             stdout,
             stderr,
@@ -527,13 +623,25 @@ impl Connection {
                 version: String::new(),
             },
             parity_collect_path: opts.parity_collect_path.clone(),
+            target: target.to_string(),
+            control: path,
+            options: opts.ssh.clone(),
         }
     }
 
+    // The packages of the target, None if it has no dpkg packages. Over this connection, so without a second login.
+    // Not unit tested: talks to a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    pub(crate) fn packages(&mut self) -> Result<Option<Vec<Package>>> {
+        PackageQuery::over(&self.control, &self.target, &self.options)?.read()
+    }
+
     fn open_direct(target: &str, hostname: &str, opts: &ConnArgs) -> Result<Connection> {
+        let control = ControlPath::new()?;
         let remote = run_command(&opts.parity_collect_path, &[]);
-        let child = Self::spawn(hostname, direct_args(opts, target, &remote))?;
-        Ok(Self::from_child(hostname, opts, child, None))
+        let args = master_args(&opts.ssh, control.path.as_os_str(), target, &remote);
+        let child = spawn(hostname, args, Stdio::piped())?;
+        Ok(Self::from_child(target, opts, child, control))
     }
 
     // Not unit tested: talks to a real ssh process, e2e tests.
@@ -543,24 +651,16 @@ impl Connection {
         let nonce = random_token(32)?;
         let remote = run_command(&opts.parity_collect_path, &["hold", &nonce]);
         let ctl = control.path.clone().into_os_string();
-        let extra: [&OsStr; 6] = [
-            OsStr::new("-T"),
-            OsStr::new("-M"),
-            OsStr::new("-S"),
-            &ctl,
-            OsStr::new("-o"),
-            OsStr::new("ControlPersist=no"),
-        ];
-        let child = Self::spawn(hostname, ssh_args(opts, &extra, target, &remote))?;
-        let mut c = Self::from_child(hostname, opts, child, Some(control));
+        let args = master_args(&opts.ssh, &ctl, target, &remote);
+        let child = spawn(hostname, args, Stdio::piped())?;
+        let mut c = Self::from_child(target, opts, child, control);
         let holder = c.read_hold_line().inspect_err(|_| c.kill())?;
         Self::check_holder_binary(target, hostname, opts, &ctl, &holder.exe)
             .inspect_err(|_| c.kill())?;
 
         let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
-        let extra: [&OsStr; 3] = [OsStr::new("-tt"), OsStr::new("-S"), &ctl];
         let status = Command::new("ssh")
-            .args(ssh_args(opts, &extra, target, &cmd))
+            .args(further_args(&opts.ssh, &ctl, "-tt", target, &cmd))
             .stdin(Stdio::inherit())
             .stdout(terminal_or_stderr())
             .stderr(Stdio::inherit())
@@ -584,9 +684,14 @@ impl Connection {
         ctl: &OsStr,
         exe: &str,
     ) -> Result<()> {
-        let extra: [&OsStr; 3] = [OsStr::new("-T"), OsStr::new("-S"), ctl];
         let mut child = Command::new("ssh")
-            .args(ssh_args(opts, &extra, target, &check_command(exe)))
+            .args(further_args(
+                &opts.ssh,
+                ctl,
+                "-T",
+                target,
+                &check_command(exe),
+            ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -682,14 +787,8 @@ impl Connection {
             .inspect_err(|_| self.kill())?;
         self.remote = hello;
         // Only now: before the hello, ssh, sudo or su can wait for a password.
-        self.stdout.get_mut().set_limit(Limit {
-            step: SILENCE_STEP,
-            steps: SILENCE_STEPS,
-            hostname: self.hostname.clone(),
-            silent: |hostname, minutes| {
-                let _ = writeln!(std::io::stderr(), "{}", silence_line(hostname, minutes));
-            },
-        });
+        let limit = silence_limit(&self.hostname);
+        self.stdout.get_mut().set_limit(limit);
         let ours = Hello::new(env!("CARGO_PKG_VERSION")).encode();
         self.write(&ours)
     }
@@ -725,20 +824,7 @@ impl Connection {
     pub(crate) fn close(mut self) -> Result<()> {
         self.end()?;
         drop(self.stdin.take());
-        let ended = self.ssh.ends();
-        if !ended {
-            self.ssh.kill();
-        }
-        self.stderr.finish();
-        if !ended {
-            // All answers are here, so the run goes on.
-            let _ = writeln!(
-                std::io::stderr(),
-                "{} did not end the session within {} seconds, so parity ended ssh",
-                self.hostname,
-                END_LIMIT.as_secs()
-            );
-        }
+        self.ssh.end(&self.hostname, &mut self.stderr);
         Ok(())
     }
 }
@@ -814,6 +900,12 @@ fn unsafe_binary(hostname: &str) -> Error {
     ))
 }
 
+pub(crate) fn ssh_failed(hostname: &str) -> Error {
+    Error(format!(
+        "ssh to {hostname} failed (exit status 255); see ssh's message above"
+    ))
+}
+
 // The error, with a hint, for an ssh session that ended too early.
 pub(crate) fn classify_exit(
     hostname: &str,
@@ -822,9 +914,7 @@ pub(crate) fn classify_exit(
     stderr: &[String],
 ) -> Error {
     match status.and_then(|s| s.code()) {
-        Some(255) => Error(format!(
-            "ssh to {hostname} failed (exit status 255); see ssh's message above"
-        )),
+        Some(255) => ssh_failed(hostname),
         Some(126 | 127) => Error(format!(
             "parity-collect not found or not executable on {hostname} as '{parity_collect_path}'; install the parity-collect package there, or point to it with --parity-collect-path"
         )),
@@ -908,9 +998,7 @@ mod tests {
 
     #[test]
     fn target_comes_after_double_dash() {
-        let opts = ConnArgs {
-            become_: Become::Sudo,
-            parity_collect_path: "parity-collect".into(),
+        let opts = SshArgs {
             ssh_config: Some("/x/config".into()),
             ssh_options: vec!["BatchMode=yes".into()],
         };
@@ -931,18 +1019,16 @@ mod tests {
         );
     }
 
-    // ssh takes the first value, so an option of the user wins.
+    // ssh takes the first value: an option of the user wins on a connection for one session, but not where the private socket is used.
     #[test]
-    fn direct_session_is_no_shared_master() {
-        let opts = ConnArgs {
-            become_: Become::None,
-            parity_collect_path: "parity-collect".into(),
+    fn no_session_is_a_shared_master() {
+        let opts = SshArgs {
             ssh_config: None,
             ssh_options: vec!["ControlMaster=ask".into()],
         };
-        let a = direct_args(&opts, "root@host", "parity-collect");
+        let ctl = OsStr::new("/run/c");
         assert_eq!(
-            a,
+            plain_args(&opts, "root@host", "cmd"),
             [
                 "-o",
                 "ControlMaster=ask",
@@ -951,7 +1037,55 @@ mod tests {
                 "ControlMaster=no",
                 "--",
                 "root@host",
-                "parity-collect"
+                "cmd"
+            ]
+        );
+        assert_eq!(
+            master_args(&opts, ctl, "root@host", "cmd"),
+            [
+                "-T",
+                "-M",
+                "-S",
+                "/run/c",
+                "-o",
+                "ControlPersist=no",
+                "-o",
+                "ControlMaster=ask",
+                "--",
+                "root@host",
+                "cmd"
+            ]
+        );
+        assert_eq!(
+            further_args(&opts, ctl, "-tt", "root@host", "cmd"),
+            [
+                "-tt",
+                "-S",
+                "/run/c",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlMaster=ask",
+                "--",
+                "root@host",
+                "cmd"
+            ]
+        );
+        assert_eq!(
+            same_login_args(&opts, ctl, "root@host", "cmd"),
+            [
+                "-o",
+                "ProxyCommand=false",
+                "-T",
+                "-S",
+                "/run/c",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlMaster=ask",
+                "--",
+                "root@host",
+                "cmd"
             ]
         );
     }

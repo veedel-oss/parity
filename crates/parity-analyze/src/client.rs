@@ -4,13 +4,12 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use parity_proto::{
-    ALIVE_AFTER, Entry, ErrorKind, FileKind, HashFilesRequest, HashResult, MAX_DPKG_STATUS,
-    MAX_READ, ReadFileRequest, Request, Response, SensitivePolicy, WalkRequest,
+    ALIVE_AFTER, Entry, ErrorKind, HashFilesRequest, HashResult, ReadFileRequest, Request,
+    Response, WalkRequest,
 };
 
 use crate::error::{Result, bail};
 use crate::files;
-use crate::packages::{self, Package};
 use crate::ssh::random_nonce;
 
 // File content, or the error collect mode reported for it.
@@ -165,79 +164,6 @@ pub(crate) trait Client {
         }
     }
 
-    // `None` if the target has no dpkg database.
-    fn dpkg_packages(&mut self) -> Result<Option<Vec<Package>>> {
-        self.dpkg_packages_up_to(MAX_DPKG_STATUS)
-    }
-
-    // dpkg_packages with the limit of the status database as an argument, so that a test can use a small one.
-    fn dpkg_packages_up_to(&mut self, max_status: u64) -> Result<Option<Vec<Package>>> {
-        self.send(&Request::DpkgStatus)?;
-        let status = match self.chunks(max_status)? {
-            Ok(d) => d,
-            Err((ErrorKind::NotFound, _)) => return Ok(None),
-            Err((_, m)) => bail!(
-                "cannot read the dpkg database on {}: {}",
-                self.hostname(),
-                files::show(m.as_bytes())
-            ),
-        };
-
-        let mut names = Vec::new();
-        let mut error = None;
-        let req = WalkRequest {
-            path: packages::UPDATES_DIR.to_vec(),
-            batch_size: 500,
-            ..WalkRequest::default()
-        };
-        self.walk(req, |item| match item {
-            WalkItem::Entries(v) => names.extend(v.into_iter().filter_map(|e| {
-                let name = e
-                    .path
-                    .strip_prefix(packages::UPDATES_DIR)?
-                    .strip_prefix(b"/")?;
-                (e.kind == FileKind::Regular && packages::is_journal_entry(name)).then_some(e.path)
-            })),
-            WalkItem::Error { path, message } => {
-                error.get_or_insert(format!(
-                    "{}: {}",
-                    files::show(&path),
-                    files::show(message.as_bytes())
-                ));
-            }
-        })?;
-        if let Some(e) = error {
-            bail!("cannot read the dpkg journal on {}: {e}", self.hostname());
-        }
-
-        let mut updates = Vec::new();
-        for path in names {
-            let req = ReadFileRequest {
-                path: path.clone(),
-                max_size: MAX_READ,
-                sensitive: SensitivePolicy::default(),
-            };
-            match self.read_file(req)? {
-                Ok(d) => updates.push(d),
-                // dpkg folded it into the status database meanwhile.
-                Err((ErrorKind::NotFound, _)) => {}
-                Err((_, m)) => bail!(
-                    "cannot read the dpkg journal entry {} on {}: {}",
-                    files::show(&path),
-                    self.hostname(),
-                    files::show(m.as_bytes())
-                ),
-            }
-        }
-        Ok(Some(packages::parse_database(&status, &updates)))
-    }
-
-    fn read_file(&mut self, req: ReadFileRequest) -> Result<FileResult> {
-        let max = req.limit();
-        self.send(&Request::ReadFile(req))?;
-        self.chunks(max)
-    }
-
     // Reads files in the order of `reqs`, each into `sink`, without a round trip for each: requests go out before the answers to
     // earlier ones are read, up to `ahead` bytes of them. These must fit in the pipes to collect mode: it reads no request while it
     // writes an answer, and nobody reads that answer while this side is stuck in a write.
@@ -308,8 +234,8 @@ pub(crate) trait Client {
         Ok(())
     }
 
-    // Streams the walk to `sink` batch by batch. Each message has to go on in the order of the walk: the comparison and the dpkg journal rely
-    // on it, and else a target could answer forever.
+    // Streams the walk to `sink` batch by batch. Each message has to go on in the order of the walk: the comparison relies on it, and
+    // else a target could answer forever.
     fn walk(&mut self, req: WalkRequest, mut sink: impl FnMut(WalkItem)) -> Result<()> {
         let mut position = Position::new(&req.path);
         self.send(&Request::Walk(req))?;
@@ -474,9 +400,12 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use parity_proto::{FileKind, MAX_READ, SensitivePolicy};
+
     use super::fake::{FakeConnection, entry};
     use super::*;
-    use std::time::Duration;
 
     fn read(max_size: u64) -> ReadFileRequest {
         ReadFileRequest {
@@ -484,6 +413,16 @@ mod tests {
             max_size,
             sensitive: SensitivePolicy::default(),
         }
+    }
+
+    // One file.
+    fn read_file(c: &mut FakeConnection, max_size: u64) -> Result<FileResult> {
+        let mut result = None;
+        c.read_files([read(max_size)], 0, |r| {
+            result = Some(r);
+            Ok(())
+        })?;
+        Ok(result.expect("one answer"))
     }
 
     fn not_found() -> Response {
@@ -546,7 +485,7 @@ mod tests {
             ],
             _ => vec![],
         });
-        assert_eq!(c.read_file(read(4)).unwrap().unwrap(), b"ab");
+        assert_eq!(read_file(&mut c, 4).unwrap().unwrap(), b"ab");
         let mut items = 0;
         c.walk(walk_from("/"), |_| items += 1).unwrap();
         assert_eq!(items, 1);
@@ -560,8 +499,7 @@ mod tests {
             request(&mut c).map_err(|e| e.0)
         };
         let walk = |c: &mut FakeConnection| c.walk(walk_from("/"), |_| {});
-        let read_file = |c: &mut FakeConnection| c.read_file(read(4)).map(|_| ());
-        let packages = |c: &mut FakeConnection| c.dpkg_packages().map(|_| ());
+        let file = |c: &mut FakeConnection| read_file(c, 4).map(|_| ());
         let hash = |c: &mut FakeConnection| {
             let req = HashFilesRequest {
                 paths: vec![b"/f".to_vec()],
@@ -573,13 +511,11 @@ mod tests {
 
         let alive = Err("a sent too many signs of life".to_string());
         assert_eq!(endless(Response::Alive, &walk), alive);
-        assert_eq!(endless(Response::Alive, &read_file), alive);
-        assert_eq!(endless(Response::Alive, &packages), alive);
+        assert_eq!(endless(Response::Alive, &file), alive);
         assert_eq!(endless(Response::Alive, &hash), alive);
 
         let chunk = Err("a sent an empty chunk".to_string());
-        assert_eq!(endless(Response::Chunk(vec![]), &read_file), chunk);
-        assert_eq!(endless(Response::Chunk(vec![]), &packages), chunk);
+        assert_eq!(endless(Response::Chunk(vec![]), &file), chunk);
 
         let batch = Err("a sent an empty batch of entries".to_string());
         assert_eq!(endless(Response::Entries(vec![]), &walk), batch);
@@ -752,7 +688,7 @@ mod tests {
         }
 
         let mut c = FakeConnection::new("a", |_| vec![entries(&["/content"])]);
-        let e = c.read_file(read(4)).unwrap_err();
+        let e = read_file(&mut c, 4).unwrap_err();
         assert_eq!(e.0, "unexpected answer from a: Entries");
 
         let mut c = FakeConnection::new("a", move |_| vec![Response::Chunk(text().into())]);
@@ -769,14 +705,14 @@ mod tests {
                 Response::ChunkEnd,
             ]
         });
-        assert_eq!(c.read_file(read(4)).unwrap().unwrap(), b"abcd");
+        assert_eq!(read_file(&mut c, 4).unwrap().unwrap(), b"abcd");
 
         let mut c = FakeConnection::new("a", |_| vec![Response::Chunk(b"abcde".to_vec())]);
-        let e = c.read_file(read(4)).unwrap_err();
+        let e = read_file(&mut c, 4).unwrap_err();
         assert_eq!(e.0, "a sent more data than requested");
 
         let mut c = FakeConnection::new("a", |_| vec![not_found()]);
-        let e = c.read_file(read(4)).unwrap().unwrap_err();
+        let e = read_file(&mut c, 4).unwrap().unwrap_err();
         assert_eq!(e, (ErrorKind::NotFound, "gone".to_string()));
     }
 
@@ -786,7 +722,7 @@ mod tests {
         let mut c = FakeConnection::new("a", move |_| {
             vec![Response::Chunk(vec![0; over]), Response::ChunkEnd]
         });
-        let e = c.read_file(read(u64::MAX)).unwrap_err();
+        let e = read_file(&mut c, u64::MAX).unwrap_err();
         assert_eq!(e.0, "a sent more data than requested");
     }
 
@@ -918,148 +854,5 @@ mod tests {
         let mut c = FakeConnection::new("a", move |_| vec![forged()]);
         let e = c.walk(walk_from("/"), |_| {}).unwrap_err();
         assert_eq!(e.0, format!("a refused the request: {quoted}"));
-        let e = c.dpkg_packages().unwrap_err();
-        assert_eq!(e.0, format!("cannot read the dpkg database on a: {quoted}"));
-
-        let entry_path = [packages::UPDATES_DIR, b"/0001"].concat();
-        let journal = move |walk_error: bool| {
-            let entry_path = entry_path.clone();
-            FakeConnection::new("a", move |r| match r {
-                Request::DpkgStatus => vec![Response::ChunkEnd],
-                Request::Walk(_) if walk_error => vec![
-                    Response::WalkError {
-                        path: packages::UPDATES_DIR.to_vec(),
-                        message: "x\nparity: \x1b[31mfake".into(),
-                    },
-                    Response::WalkEnd,
-                ],
-                Request::Walk(_) => vec![
-                    Response::Entries(vec![
-                        entry(packages::UPDATES_DIR, FileKind::Directory),
-                        entry(&entry_path, FileKind::Regular),
-                    ]),
-                    Response::WalkEnd,
-                ],
-                _ => vec![forged()],
-            })
-        };
-        let e = journal(true).dpkg_packages().unwrap_err();
-        assert_eq!(
-            e.0,
-            format!("cannot read the dpkg journal on a: /var/lib/dpkg/updates: {quoted}")
-        );
-        let e = journal(false).dpkg_packages().unwrap_err();
-        assert_eq!(
-            e.0,
-            format!("cannot read the dpkg journal entry /var/lib/dpkg/updates/0001 on a: {quoted}")
-        );
-    }
-
-    #[test]
-    fn dpkg_status_up_to_its_limit() {
-        let status = |size: usize| {
-            FakeConnection::new("a", move |r| match r {
-                Request::DpkgStatus => vec![Response::Chunk(vec![0; size]), Response::ChunkEnd],
-                Request::Walk(_) => vec![Response::WalkEnd],
-                other => panic!("unexpected request {other:?}"),
-            })
-        };
-        // A limit of 64 bytes keeps the test fast: at MAX_DPKG_STATUS it copies and parses 256 MiB. parity-proto's test pins that value.
-        assert!(status(64).dpkg_packages_up_to(64).unwrap().is_some());
-        let e = status(65).dpkg_packages_up_to(64).unwrap_err();
-        assert_eq!(e.0, "a sent more data than requested");
-    }
-
-    // Cheap at the real limit: the CLI refuses the chunk before it copies it.
-    #[test]
-    fn dpkg_status_over_the_limit_is_refused() {
-        let over = usize::try_from(MAX_DPKG_STATUS).unwrap() + 1;
-        let mut c = FakeConnection::new("a", move |r| match r {
-            Request::DpkgStatus => vec![Response::Chunk(vec![0; over]), Response::ChunkEnd],
-            other => panic!("unexpected request {other:?}"),
-        });
-        let e = c.dpkg_packages().unwrap_err();
-        assert_eq!(e.0, "a sent more data than requested");
-    }
-
-    #[test]
-    fn dpkg_packages_without_database() {
-        let mut c = FakeConnection::new("a", |_| vec![not_found()]);
-        assert_eq!(c.dpkg_packages().unwrap(), None);
-    }
-
-    // Applied in another order, an older entry would win.
-    #[test]
-    fn dpkg_journal_entries_come_in_order() {
-        let mut c = FakeConnection::new("a", |r| match r {
-            Request::DpkgStatus => vec![Response::ChunkEnd],
-            Request::Walk(_) => {
-                let dir = "/var/lib/dpkg/updates";
-                let [first, second] = ["0001", "0002"].map(|n| format!("{dir}/{n}"));
-                vec![entries(&[dir, &second, &first]), Response::WalkEnd]
-            }
-            other => panic!("unexpected request {other:?}"),
-        });
-        assert_eq!(
-            c.dpkg_packages().unwrap_err().0,
-            "a sent a walk that is not in order, at /var/lib/dpkg/updates/0001"
-        );
-    }
-
-    #[test]
-    fn dpkg_packages_apply_the_journal() {
-        let record = |name: &str, version: &str| {
-            format!(
-                "Package: {name}\nArchitecture: amd64\nVersion: {version}\nStatus: install ok installed\n\n"
-            )
-            .into_bytes()
-        };
-        let status = [record("a", "1"), record("b", "1")].concat();
-        let update = record("a", "2");
-        let in_updates = |name: &str| [packages::UPDATES_DIR, b"/", name.as_bytes()].concat();
-        let mut c = FakeConnection::new("a", move |r| match r {
-            Request::DpkgStatus => vec![Response::Chunk(status.clone()), Response::ChunkEnd],
-            Request::Walk(w) => {
-                assert_eq!((&w.path[..], w.batch_size), (packages::UPDATES_DIR, 500));
-                vec![
-                    Response::Entries(vec![
-                        entry(packages::UPDATES_DIR, FileKind::Directory),
-                        entry(&in_updates("0001"), FileKind::Regular),
-                        entry(&in_updates("0002"), FileKind::Regular),
-                        entry(&in_updates("0003"), FileKind::Directory),
-                        entry(&in_updates("tmp.i"), FileKind::Regular),
-                    ]),
-                    Response::WalkEnd,
-                ]
-            }
-            Request::ReadFile(f) if f.path == in_updates("0001") => {
-                vec![Response::Chunk(update.clone()), Response::ChunkEnd]
-            }
-            // Folded into the status database meanwhile.
-            Request::ReadFile(f) if f.path == in_updates("0002") => vec![not_found()],
-            other => panic!("unexpected request {other:?}"),
-        });
-        let got: Vec<_> = c
-            .dpkg_packages()
-            .unwrap()
-            .unwrap()
-            .into_iter()
-            .map(|p| (p.name, p.version))
-            .collect();
-        assert_eq!(got, [("a".into(), "2".into()), ("b".into(), "1".into())]);
-
-        let reads: Vec<_> = c
-            .sent
-            .iter()
-            .filter_map(|r| match r {
-                Request::ReadFile(f) => Some((f.path.clone(), f.max_size)),
-                _ => None,
-            })
-            .collect();
-        let limit = 64 << 20;
-        assert_eq!(
-            reads,
-            [(in_updates("0001"), limit), (in_updates("0002"), limit)]
-        );
     }
 }

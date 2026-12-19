@@ -34,7 +34,6 @@ fn report_on_a_terminal(vms: &Vms) -> Result<(), Failed> {
     vms.parity("compare targets --check packages vm1 vm1")
         .env("NO_COLOR", "")
         .env("TERM", "xterm")
-        .password("testerpw")
         .run()?
         .exit(0)?
         .line("\x1b[1;32mResult: identical\x1b[0m")?;
@@ -73,7 +72,6 @@ fn none_with_color_never(vms: &Vms) -> Result<(), Failed> {
     vms.parity("compare targets --color never --check packages vm1 vm1")
         .env("NO_COLOR", "")
         .env("TERM", "xterm")
-        .password("testerpw")
         .run()?
         .exit(0)?
         .line("Result: identical")?;
@@ -81,11 +79,11 @@ fn none_with_color_never(vms: &Vms) -> Result<(), Failed> {
 }
 
 fn into_a_pipe_with_color_always(vms: &Vms) -> Result<(), Failed> {
-    vms.parity("compare targets --color always --become none --check packages root@vm1 root@vm1")
+    vms.parity("compare targets --color always --check packages vm1 vm1")
         .piped()?
         .exit(0)?
         .line("\x1b[1;32mResult: identical\x1b[0m")?;
-    vms.parity("packages --color always --become none root@vm1")
+    vms.parity("packages --color always vm1")
         .piped()?
         .exit(0)?
         .line_starting("  \x1b[1mSTATUS\x1b[0m")?;

@@ -13,7 +13,8 @@ Parity compares two Linux machines (targets) and reports differences in files, c
 - All analysis lives in the CLI side, which runs without special privileges.
 - All communication runs over the SSH session (stdin and stdout). Do not require SSH port forwarding.
 - Privilege escalation on the target uses sudo by default or su. The password never passes through Parity: no password option, never read, stored or relayed by Parity. The prompt runs over the terminal.
-- Parity never changes the targets it inspects.
+- Parity never changes the targets it inspects. One exception: the query command of the package manager can change the access times of its database (`docs/decisions.md`, Reading the target).
+- The packages come from the query command of the package manager, run as the SSH user, never from its files. Collect mode runs no programs.
 - Collect mode never sends the content or hash of a sensitive path, whatever the user opts in to (`docs/decisions.md`, Reading the target).
 - Output never shows the SSH user name of a target: not in reports, messages or errors, apart from clap's own errors about a rejected command line (`docs/decisions.md`, Output, name and distribution).
 

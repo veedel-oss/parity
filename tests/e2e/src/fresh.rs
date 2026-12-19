@@ -46,12 +46,10 @@ fn journal(vms: &Vms) -> Result<(), Failed> {
         "rm -f /var/lib/dpkg/updates/0000",
     )?;
     vms.parity("packages vm2")
-        .password("testerpw")
         .run()?
         .exit(0)?
         .line_matching(r"^ *hi +bash +amd64")?;
     vms.parity("compare targets --check packages vm1 vm2")
-        .password("testerpw")
         .run()?
         .exit(1)?
         .line_matching(r"^ *bash +amd64 +[^ ]+ +[^ ]+ \(hold\)")?;

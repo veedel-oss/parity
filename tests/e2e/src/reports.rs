@@ -41,7 +41,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
 
 /// The top-level directories the default excludes leave, apart from
 /// /scenario.
-const OUTSIDE: &str = "--exclude /bin --exclude /etc --exclude /home --exclude /lib* \
+pub(crate) const OUTSIDE: &str = "--exclude /bin --exclude /etc --exclude /home --exclude /lib* \
     --exclude /opt --exclude /root --exclude /sbin --exclude /srv --exclude /usr --exclude /var";
 
 /// /scenario/main, with one sensitive file.
@@ -160,7 +160,7 @@ fn builtin_sensitive_metadata(vms: &Vms) -> Result<(), Failed> {
 /// half-configured and removed (rc) are on vm2. The columns are joined with
 /// single spaces, since their widths depend on the OS.
 fn packages_as_dpkg_query_lists_them(vms: &Vms) -> Result<(), Failed> {
-    let packages = vms.parity("packages --become none root@vm2").piped()?;
+    let packages = vms.parity("packages vm2").piped()?;
     packages
         .exit(0)?
         .line_matching(r"^ *hi +parity-scenario-hold +all +1\.0( |$)")?
