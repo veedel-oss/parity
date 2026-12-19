@@ -127,7 +127,7 @@ Each failure gets its own message:
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |
 | output that is not the protocol | for example from shell startup files |
-| a target that sends nothing for 10 minutes after its hello | the CLI, which writes a line to stderr after each silent minute before that ([collect-mode.md](collect-mode.md#signs-of-life)) |
+| a target that sends nothing for 10 minutes after its hello | the CLI, which writes a line to stderr after each silent minute ([collect-mode.md](collect-mode.md#signs-of-life)) |
 | an answer that repeats itself, comes out of order or is over a limit | the CLI; what it refuses is in [protocol.md](protocol.md#session) |
 | a target that closes its output, but does not end within 10 seconds | the CLI, which then ends ssh |
 | a run that takes longer than `--max-time`, by default 20 minutes | the CLI, which then ends ssh; the message names no target, as with two the CLI cannot know which one is to blame |

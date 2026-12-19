@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::error::{Result, bail};
 
 pub(crate) const DEFAULT: &str = "20m";
-// As long as a target may be silent.
+// docs/decisions.md, Reading the target.
 pub(crate) const LOWEST: Duration = Duration::from_mins(10);
 
 // How long stopped work may take to clean up.
@@ -25,12 +25,25 @@ pub(crate) fn within<T: Send + 'static>(
         Ok(result) => result,
         Err(RecvTimeoutError::Timeout) => {
             stop();
-            let _ = rx.recv_timeout(CLEAN_UP);
+            // Stopped work fails, unless it had all it needed.
+            if let Ok(Ok(result)) = rx.recv_timeout(CLEAN_UP) {
+                return Ok(result);
+            }
             bail!(
-                "the run took longer than --max-time allows (default: {DEFAULT}); a slow or very large target needs more, for example --max-time 2h"
+                "the run took longer than --max-time allows ({}); a slow or very large target needs a higher limit",
+                show(limit)
             )
         }
         Err(RecvTimeoutError::Disconnected) => panic!("thread panicked"),
+    }
+}
+
+// As `--max-time` takes it.
+fn show(limit: Duration) -> String {
+    match limit.as_secs() {
+        s if s >= 3600 && s % 3600 == 0 => format!("{}h", s / 3600),
+        s if s >= 60 && s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
     }
 }
 
@@ -53,10 +66,9 @@ mod tests {
         assert_eq!(e.unwrap_err().0, "no route");
     }
 
-    // The work waits until it is stopped, as one that reads from a target. The wait ends after a long time, so that a test without a limit
-    // fails and does not hang.
-    #[test]
-    fn stops_the_work_after_the_limit() {
+    // Work that waits until it is stopped, as it does for a target. The wait ends after a long time, so that a test without a limit fails and
+    // does not hang.
+    fn stopped_after_a_limit(result: Result<u8>) -> (Result<u8>, bool) {
         let (tx, rx) = channel::<()>();
         let cleaned_up = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&cleaned_up);
@@ -64,14 +76,43 @@ mod tests {
             let _ = rx.recv_timeout(Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(20));
             done.store(true, Ordering::SeqCst);
+            result
+        };
+        let got = within(Duration::from_millis(1), || drop(tx), work);
+        (got, cleaned_up.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn stops_the_work_after_the_limit() {
+        let (got, cleaned_up) = stopped_after_a_limit(Err(Error("ssh ended".into())));
+        assert_eq!(
+            got.unwrap_err().0,
+            "the run took longer than --max-time allows (0s); a slow or very large target needs a higher limit"
+        );
+        assert!(cleaned_up);
+    }
+
+    // The work had all it needed when the limit came.
+    #[test]
+    fn keeps_a_result_that_comes_with_the_limit() {
+        assert_eq!(stopped_after_a_limit(Ok(7)).0.unwrap(), 7);
+    }
+
+    #[test]
+    fn does_not_wait_for_work_that_goes_on() {
+        let (_tx, rx) = channel::<()>();
+        let work = move || {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
             Ok(())
         };
-        let e = within(Duration::from_millis(1), || drop(tx), work).unwrap_err();
-        assert_eq!(
-            e.0,
-            "the run took longer than --max-time allows (default: 20m); a slow or very large target needs more, for example --max-time 2h"
-        );
-        assert!(cleaned_up.load(Ordering::SeqCst));
+        assert!(within(Duration::from_millis(1), || {}, work).is_err());
+    }
+
+    #[test]
+    fn times_as_typed() {
+        for (seconds, want) in [(1200, "20m"), (14_400, "4h"), (5400, "90m"), (601, "601s")] {
+            assert_eq!(show(Duration::from_secs(seconds)), want);
+        }
     }
 
     #[test]

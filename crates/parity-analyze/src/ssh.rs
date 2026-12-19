@@ -298,9 +298,12 @@ const SILENCE_STEPS: u32 = 10;
 
 fn silence_line(hostname: &str, minutes: u32) -> String {
     let s = if minutes == 1 { "" } else { "s" };
-    format!(
-        "no answer from {hostname} for {minutes} minute{s}, giving up after {SILENCE_STEPS} minutes"
-    )
+    let after = if minutes < SILENCE_STEPS {
+        format!(" after {SILENCE_STEPS} minutes")
+    } else {
+        String::new()
+    };
+    format!("no answer from {hostname} for {minutes} minute{s}, giving up{after}")
 }
 
 fn silence_error(hostname: &str) -> Error {
@@ -1104,6 +1107,10 @@ mod tests {
         assert_eq!(
             silence_line("web2", 2),
             "no answer from web2 for 2 minutes, giving up after 10 minutes"
+        );
+        assert_eq!(
+            silence_line("web2", 10),
+            "no answer from web2 for 10 minutes, giving up"
         );
         assert_eq!(
             silence_error("web2").0,

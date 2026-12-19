@@ -66,10 +66,7 @@ impl Watched {
             match self.chunks.recv_timeout(limit.step) {
                 Ok(chunk) => return Some(chunk),
                 Err(RecvTimeoutError::Disconnected) => return None,
-                Err(RecvTimeoutError::Timeout) if n < limit.steps => {
-                    (limit.silent)(&limit.hostname, n);
-                }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => (limit.silent)(&limit.hostname, n),
             }
         }
         Some(Err(ErrorKind::TimedOut.into()))
@@ -178,8 +175,8 @@ mod tests {
         CALLS.with_borrow_mut(|c| c.push((hostname.into(), n)));
     }
 
-    fn calls() -> Vec<(String, u32)> {
-        vec![("web2".into(), 1), ("web2".into(), 2)]
+    fn calls(steps: u32) -> Vec<(String, u32)> {
+        (1..=steps).map(|n| ("web2".into(), n)).collect()
     }
 
     #[test]
@@ -187,7 +184,7 @@ mod tests {
         let (_tx, mut w) = fed(3, note);
         let e = w.read(&mut [0; 9]).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::TimedOut);
-        assert_eq!(CALLS.take(), calls());
+        assert_eq!(CALLS.take(), calls(3));
     }
 
     // A byte comes in the third step of each read, or later on a slow system.
@@ -204,7 +201,7 @@ mod tests {
         FEED.set(Some(tx));
         for _ in 0..2 {
             assert_eq!(w.read(&mut [0; 9]).unwrap(), 1);
-            assert_eq!(CALLS.take()[..2], calls());
+            assert_eq!(CALLS.take()[..2], calls(2));
         }
     }
 

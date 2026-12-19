@@ -10,7 +10,7 @@ First release.
 - Reports list each difference with its full path and the changes below it, or come as JSON with `--format json`; `compare targets` and `packages` print JSON as objects that start with `"version": 1`. Exit codes: 0 identical, 1 different, 2 error. A closed pipe, for example into `head`, ends the output quietly with the normal exit code.
 - Only files with the same size on both targets are hashed, so large data on one target does not slow the comparison down.
 - A file that changes, vanishes or becomes another type before it is hashed is listed as such, in the report and in JSON, and counts as a difference.
-- A target that sends nothing for 10 minutes after `parity-collect` started there ends the run with an error, with a line on stderr after each minute before that. A target that is slow, but works, is not silent.
+- A target that sends nothing for 10 minutes after `parity-collect` started there ends the run with an error, with a line on stderr after each minute. A target that is slow, but works, is not silent.
 - A target whose answer repeats itself, comes out of order or is over a limit of the protocol ends the run with an error that names it.
 - A run of `compare targets` or `packages` ends with an error after 20 minutes, the password prompts not counted. `--max-time` sets another limit, at least 10 minutes: a slow or very large target can need more, for example `--max-time 4h`.
 - A target that stays connected at the end of the session does not hold the report back: the CLI ends ssh after 10 seconds, with a line on stderr.

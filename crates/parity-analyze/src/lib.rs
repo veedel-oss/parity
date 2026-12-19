@@ -479,7 +479,7 @@ mod tests {
         };
         assert_eq!(packages(&["packages", "a"]), default);
         assert_eq!(packages(&["packages", "--max-time", "60m", "a"]), hour);
-        // Every answer to ping has a limit of its own.
+        // Only for the commands that collect something.
         assert!(parse(&["ping", "--max-time", "1h", "a"]).is_err());
     }
 
