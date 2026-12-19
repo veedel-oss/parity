@@ -11,6 +11,7 @@ First release.
 - Only files with the same size on both targets are hashed, so large data on one target does not slow the comparison down.
 - A file that changes, vanishes or becomes another type before it is hashed is listed as such, in the report and in JSON, and counts as a difference.
 - A target that sends nothing for 10 minutes after `parity-collect` started there ends the run with an error, with a line on stderr after each minute before that. A target that is only slow does not.
+- A target whose answer never comes to an end, as it repeats itself or sends messages without content, ends the run with an error that names it.
 - Packages are read from the dpkg database including pending journal entries (`/var/lib/dpkg/updates`), as `dpkg-query` sees them; version, architecture and the full status (for example a package on hold) are compared.
 - Before asking for a target's password, the CLI checks that `parity-collect` on that target speaks a protocol it can use, and says what to install or upgrade otherwise.
 - Before it starts `parity-collect` on a target, the CLI checks in the target's shell that only root can change the binary and the directories above it, and refuses any ACL there.

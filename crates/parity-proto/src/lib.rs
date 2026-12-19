@@ -13,6 +13,7 @@ pub use hold::{HoldLine, Holder, Unrecognised, format_hold_line, parse_hold_line
 pub use message::*;
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 // The protocol this build speaks: docs/protocol.md, Session.
 pub const PROTOCOL: Protocol = Protocol { major: 1, minor: 0 };
@@ -55,6 +56,9 @@ pub const MAX_READ: u64 = 64 * 1024 * 1024;
 
 // Largest dpkg status database sent for a [`Request::DpkgStatus`].
 pub const MAX_DPKG_STATUS: u64 = 256 * 1024 * 1024;
+
+// Age of its last message at which collect mode sends [`Response::Alive`], so never more often: the CLI counts on that.
+pub const ALIVE_AFTER: Duration = Duration::from_secs(10);
 
 // Errors while reading, writing or decoding messages.
 #[derive(Debug)]

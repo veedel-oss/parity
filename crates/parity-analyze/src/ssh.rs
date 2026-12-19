@@ -8,7 +8,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Args, ValueEnum};
 use parity_proto::{
@@ -19,7 +19,7 @@ use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
 
-use crate::client::Client;
+use crate::client::{Client, SignsOfLife};
 use crate::error::{Error, Result, bail};
 use crate::files::show;
 use crate::watched::{Limit, Watched};
@@ -267,6 +267,21 @@ fn silence_error(hostname: &str) -> Error {
     ))
 }
 
+// How much the CLI reads after a write has failed: far more than the pipes and ssh hold on the way, which is all that a collector that has
+// ended leaves behind.
+const MAX_LEFT: u64 = 16 << 20;
+
+// Reads what is left of the output of HOSTNAME after a write has failed. Returns an error if that does not end.
+fn drain(output: impl Read, hostname: &str) -> Option<Error> {
+    match std::io::copy(&mut output.take(MAX_LEFT), &mut std::io::sink()) {
+        Ok(MAX_LEFT) => Some(Error(format!(
+            "{hostname} takes no more requests, but goes on sending"
+        ))),
+        Err(e) if e.kind() == ErrorKind::TimedOut => Some(silence_error(hostname)),
+        _ => None,
+    }
+}
+
 // A running collect mode on one target.
 #[derive(Debug)]
 pub(crate) struct Connection {
@@ -275,6 +290,7 @@ pub(crate) struct Connection {
     stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<Watched>,
     stderr: StderrForward,
+    signs: SignsOfLife,
     _control: Option<ControlPath>,
     pub remote: Hello,
     parity_collect_path: String,
@@ -373,6 +389,7 @@ impl Connection {
             stdin,
             stdout,
             stderr,
+            signs: SignsOfLife::new(Instant::now()),
             _control: control,
             remote: Hello {
                 protocol: Protocol { major: 0, minor: 0 },
@@ -489,13 +506,11 @@ impl Connection {
     fn ended_early(&mut self) -> Error {
         drop(self.stdin.take());
         // A write can fail while answers to earlier requests still come: ssh ends only when they are read.
-        if let Err(e) = std::io::copy(&mut self.stdout, &mut std::io::sink())
-            && e.kind() == ErrorKind::TimedOut
-        {
+        if let Some(e) = drain(&mut self.stdout, &self.hostname) {
             // Without stdin, the drop does not end ssh.
             let _ = self.child.kill();
             let _ = self.child.wait();
-            return silence_error(&self.hostname);
+            return e;
         }
         let status = self.child.wait().ok();
         let lines = self.stderr.finish();
@@ -592,6 +607,10 @@ impl Client for Connection {
         let frame = self.read()?;
         Response::decode(&frame)
             .map_err(|e| Error(format!("invalid answer from {}: {e}", self.hostname)))
+    }
+
+    fn signs_of_life(&mut self) -> &mut SignsOfLife {
+        &mut self.signs
     }
 }
 
@@ -866,6 +885,26 @@ mod tests {
             ),
             "{e}"
         );
+    }
+
+    #[test]
+    fn what_is_left_has_to_end() {
+        struct Fails(ErrorKind);
+        impl Read for Fails {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(self.0.into())
+            }
+        }
+        let error = |output: &mut dyn Read| drain(output, "web2").map(|e| e.0);
+        assert_eq!(error(&mut &b"answers"[..]), None);
+        assert_eq!(error(&mut std::io::repeat(0).take(MAX_LEFT - 1)), None);
+        assert_eq!(
+            error(&mut std::io::repeat(0)).unwrap(),
+            "web2 takes no more requests, but goes on sending"
+        );
+        assert_eq!(error(&mut Fails(ErrorKind::ConnectionReset)), None);
+        let silence = error(&mut Fails(ErrorKind::TimedOut));
+        assert_eq!(silence.unwrap(), silence_error("web2").0);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! Requests over an open connection.
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use parity_proto::{
-    Entry, ErrorKind, FileKind, HashFilesRequest, HashResult, MAX_DPKG_STATUS, MAX_READ,
-    ReadFileRequest, Request, Response, SensitivePolicy, WalkRequest,
+    ALIVE_AFTER, Entry, ErrorKind, FileKind, HashFilesRequest, HashResult, MAX_DPKG_STATUS,
+    MAX_READ, ReadFileRequest, Request, Response, SensitivePolicy, WalkRequest,
 };
 
 use crate::error::{Result, bail};
@@ -21,18 +22,66 @@ pub(crate) enum WalkItem {
     Error { path: Vec<u8>, message: String },
 }
 
+// More signs of life than the time allows. The clock of this machine stands still while it sleeps, and those that the target sent meanwhile
+// arrive at once. It can also be slower than the clock of the target.
+const SPARE_SIGNS: u64 = 1000;
+
+// Counts the signs of life in a session. Not the time between two of them: after a pause in the network, several arrive at once.
+#[derive(Debug)]
+pub(crate) struct SignsOfLife {
+    since: Instant,
+    count: u64,
+}
+
+impl SignsOfLife {
+    // `since`: a time before collect mode started.
+    pub(crate) fn new(since: Instant) -> Self {
+        SignsOfLife { since, count: 0 }
+    }
+
+    // Whether collect mode can have sent one more.
+    fn count(&mut self, now: Instant) -> bool {
+        self.count += 1;
+        self.count <= SPARE_SIGNS + (now - self.since).as_secs() / ALIVE_AFTER.as_secs()
+    }
+}
+
+// The last path of a walk, and whether it came with an error.
+#[derive(Default)]
+struct Position(Option<(Vec<u8>, bool)>);
+
+impl Position {
+    // Goes on to `path` if it comes later in the walk. The error of a directory that cannot be read comes after its entry.
+    fn advance(&mut self, path: &[u8], error: bool) -> bool {
+        if let Some((last, last_error)) = &self.0
+            && files::path_cmp(last, path)
+                .then(last_error.cmp(&error))
+                .is_ge()
+        {
+            return false;
+        }
+        let (last, last_error) = self.0.get_or_insert_default();
+        last.clear();
+        last.extend_from_slice(path);
+        *last_error = error;
+        true
+    }
+}
+
 // A session with collect mode: its connection passes one message at a time, the requests are built on that.
 pub(crate) trait Client {
     fn hostname(&self) -> &str;
     fn send(&mut self, r: &Request) -> Result<()>;
     // The next message, also a sign of life.
     fn recv_any(&mut self) -> Result<Response>;
+    fn signs_of_life(&mut self) -> &mut SignsOfLife;
 
     // The next message of an answer that can take long.
     fn recv(&mut self) -> Result<Response> {
         loop {
             match self.recv_any()? {
-                Response::Alive => {}
+                Response::Alive if self.signs_of_life().count(Instant::now()) => {}
+                Response::Alive => bail!("{} sent too many signs of life", self.hostname()),
                 answer => return Ok(answer),
             }
         }
@@ -71,6 +120,10 @@ pub(crate) trait Client {
         loop {
             match self.recv()? {
                 Response::Chunk(b) => {
+                    // Else a target could answer forever.
+                    if b.is_empty() {
+                        bail!("{} sent an empty chunk", self.hostname());
+                    }
                     if data.len() as u64 + b.len() as u64 > max {
                         bail!("{} sent more data than requested", self.hostname());
                     }
@@ -131,7 +184,6 @@ pub(crate) trait Client {
         if let Some(e) = error {
             bail!("cannot read the dpkg journal on {}: {e}", self.hostname());
         }
-        names.sort();
 
         let mut updates = Vec::new();
         for path in names {
@@ -228,13 +280,24 @@ pub(crate) trait Client {
         Ok(())
     }
 
-    // Streams the walk to `sink` batch by batch.
+    // Streams the walk to `sink` batch by batch. Each message has to go on in the order of the walk: the comparison relies on it, and else a
+    // target could answer forever.
     fn walk(&mut self, req: WalkRequest, mut sink: impl FnMut(WalkItem)) -> Result<()> {
         self.send(&Request::Walk(req))?;
+        let mut position = Position::default();
         loop {
-            match self.recv()? {
-                Response::Entries(v) => sink(WalkItem::Entries(v)),
-                Response::WalkError { path, message } => sink(WalkItem::Error { path, message }),
+            let (item, in_order) = match self.recv()? {
+                Response::Entries(v) if v.is_empty() => {
+                    bail!("{} sent an empty batch of entries", self.hostname())
+                }
+                Response::Entries(v) => {
+                    let in_order = v.iter().all(|e| position.advance(&e.path, false));
+                    (WalkItem::Entries(v), in_order)
+                }
+                Response::WalkError { path, message } => {
+                    let in_order = position.advance(&path, true);
+                    (WalkItem::Error { path, message }, in_order)
+                }
                 Response::WalkEnd => return Ok(()),
                 Response::Error { message, .. } => {
                     bail!("{}", refused(self.hostname(), &message))
@@ -244,7 +307,11 @@ pub(crate) trait Client {
                     self.hostname(),
                     kind(&other)
                 ),
+            };
+            if !in_order {
+                bail!("{} sent a walk that is not in order", self.hostname());
             }
+            sink(item);
         }
     }
 }
@@ -288,10 +355,11 @@ pub(crate) fn on_both<C: Send, T: Send>(
 #[cfg(test)]
 pub(crate) mod fake {
     use std::collections::VecDeque;
+    use std::time::Instant;
 
     use parity_proto::{Entry, FileKind, HashState, Request, Response};
 
-    use super::Client;
+    use super::{Client, SignsOfLife};
     use crate::error::{Error, Result};
 
     pub(crate) fn entry(path: &[u8], kind: FileKind) -> Entry {
@@ -319,6 +387,7 @@ pub(crate) mod fake {
         hostname: String,
         answer: Answer,
         queue: VecDeque<Response>,
+        signs: SignsOfLife,
         pub sent: Vec<Request>,
         pub received: usize,
         // `received` at the time of each request in `sent`.
@@ -334,6 +403,7 @@ pub(crate) mod fake {
                 hostname: hostname.to_string(),
                 answer: Box::new(answer),
                 queue: VecDeque::new(),
+                signs: SignsOfLife::new(Instant::now()),
                 sent: Vec::new(),
                 received: 0,
                 sent_after: Vec::new(),
@@ -359,6 +429,10 @@ pub(crate) mod fake {
                 .pop_front()
                 .ok_or_else(|| Error("the fake has no answer left".into()))
         }
+
+        fn signs_of_life(&mut self) -> &mut SignsOfLife {
+            &mut self.signs
+        }
     }
 }
 
@@ -366,6 +440,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{FakeConnection, entry};
     use super::*;
+    use std::time::Duration;
 
     fn read(max_size: u64) -> ReadFileRequest {
         ReadFileRequest {
@@ -420,6 +495,110 @@ mod tests {
         let mut items = 0;
         c.walk(WalkRequest::default(), |_| items += 1).unwrap();
         assert_eq!(items, 1);
+    }
+
+    // Else a target could answer forever: it sends each of these again and again.
+    #[test]
+    fn answers_that_never_end_are_refused() {
+        let endless = |answer: Response, request: &dyn Fn(&mut FakeConnection) -> Result<()>| {
+            let mut c = FakeConnection::new("a", move |_| vec![answer.clone(); 100_000]);
+            request(&mut c).map_err(|e| e.0)
+        };
+        let walk = |c: &mut FakeConnection| c.walk(WalkRequest::default(), |_| {});
+        let read_file = |c: &mut FakeConnection| c.read_file(read(4)).map(|_| ());
+        let packages = |c: &mut FakeConnection| c.dpkg_packages().map(|_| ());
+        let hash = |c: &mut FakeConnection| {
+            let req = HashFilesRequest {
+                paths: vec![b"/f".to_vec()],
+                max_size: 4,
+                sensitive: SensitivePolicy::default(),
+            };
+            c.hash_files(req, |_| Ok(()))
+        };
+
+        let alive = Err("a sent too many signs of life".to_string());
+        assert_eq!(endless(Response::Alive, &walk), alive);
+        assert_eq!(endless(Response::Alive, &read_file), alive);
+        assert_eq!(endless(Response::Alive, &packages), alive);
+        assert_eq!(endless(Response::Alive, &hash), alive);
+
+        let chunk = Err("a sent an empty chunk".to_string());
+        assert_eq!(endless(Response::Chunk(vec![]), &read_file), chunk);
+        assert_eq!(endless(Response::Chunk(vec![]), &packages), chunk);
+
+        let batch = Err("a sent an empty batch of entries".to_string());
+        assert_eq!(endless(Response::Entries(vec![]), &walk), batch);
+
+        let order = Err("a sent a walk that is not in order".to_string());
+        let same_entry = Response::Entries(vec![entry(b"/f", FileKind::Regular)]);
+        assert_eq!(endless(same_entry, &walk), order);
+        let same_error = Response::WalkError {
+            path: b"/f".to_vec(),
+            message: "denied".into(),
+        };
+        assert_eq!(endless(same_error, &walk), order);
+    }
+
+    #[test]
+    fn a_walk_comes_in_order() {
+        let entries = |paths: &[&str]| {
+            let entry = |p: &&str| entry(p.as_bytes(), FileKind::Directory);
+            Response::Entries(paths.iter().map(entry).collect())
+        };
+        let error = |path: &str| Response::WalkError {
+            path: path.into(),
+            message: "denied".into(),
+        };
+        // How many messages reach the sink, and whether the walk ends well.
+        let walk = |answers: &[Response]| {
+            let mut answers = answers.to_vec();
+            answers.push(Response::WalkEnd);
+            let mut c = FakeConnection::new("a", move |_| answers.clone());
+            let mut items = 0;
+            let r = c.walk(WalkRequest::default(), |_| items += 1);
+            (items, r.is_ok())
+        };
+
+        // By component: `/a/b` comes before `/a.b`, although `.` is the smaller byte.
+        let all = ["/", "/a", "/a/b", "/a.b", "/b"];
+        assert_eq!(walk(&[entries(&all)]), (1, true));
+        assert_eq!(walk(&all.map(|p| entries(&[p]))), (5, true));
+        assert_eq!(walk(&all.map(error)), (5, true));
+        // A directory that cannot be read: its error comes after its entry.
+        let unreadable = [entries(&["/", "/a"]), error("/a"), entries(&["/b"])];
+        assert_eq!(walk(&unreadable), (3, true));
+
+        assert_eq!(walk(&[entries(&["/a", "/a"])]), (0, false));
+        assert_eq!(walk(&[entries(&["/b", "/a"])]), (0, false));
+        assert_eq!(walk(&[entries(&["/b"]), entries(&["/a"])]), (1, false));
+        assert_eq!(walk(&[entries(&["/a", "/b"]), error("/a")]), (1, false));
+        assert_eq!(walk(&[error("/a"), entries(&["/a"])]), (1, false));
+        assert_eq!(walk(&[error("/b"), entries(&["/a"])]), (1, false));
+        // Compared with the last path of the batch before, not with its first.
+        assert_eq!(
+            walk(&[entries(&["/a", "/c"]), entries(&["/b"])]),
+            (1, false)
+        );
+    }
+
+    #[test]
+    fn signs_of_life_up_to_what_the_time_allows() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut signs = SignsOfLife::new(start);
+        // Many can arrive at once, for example after this machine slept.
+        for _ in 0..1000 {
+            assert!(signs.count(start));
+        }
+        assert!(!signs.count(after(9)));
+        // The refused one counts too.
+        assert!(signs.count(after(20)));
+        assert!(!signs.count(after(29)));
+        // A target that is busy for a day and sends nothing else.
+        let mut signs = SignsOfLife::new(start);
+        for n in 1..=8640 {
+            assert!(signs.count(after(n * 10)));
+        }
     }
 
     #[test]
@@ -744,8 +923,8 @@ mod tests {
                 assert_eq!((&w.path[..], w.batch_size), (packages::UPDATES_DIR, 500));
                 vec![
                     Response::Entries(vec![
-                        entry(&in_updates("0002"), FileKind::Regular),
                         entry(&in_updates("0001"), FileKind::Regular),
+                        entry(&in_updates("0002"), FileKind::Regular),
                         entry(&in_updates("0003"), FileKind::Directory),
                         entry(&in_updates("tmp.i"), FileKind::Regular),
                     ]),
