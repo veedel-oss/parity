@@ -15,7 +15,7 @@ use crate::{path, sys};
 pub(crate) const MAX_EXCLUDES: usize = 4096;
 pub(crate) const MAX_BATCH: u32 = 1000;
 pub(crate) const DEFAULT_BATCH: u32 = 500;
-// Entries between two checks for the end of the session, in a walk that does not hash.
+// Names between two checkpoints, in a walk that does not hash.
 const CLOSED_CHECK: u32 = 32;
 
 // Walks for a request that `check` accepted, with the excludes it returned. Returns only write errors and the end of the
@@ -62,7 +62,7 @@ struct Walker<'a, 'b> {
     batch_size: usize,
     // Reused for every file that is hashed.
     hash_buf: Vec<u8>,
-    // Entries since the last check for the end of the session.
+    // Names since the last checkpoint.
     unchecked: u32,
     out: &'a mut Output<'b>,
 }
@@ -76,14 +76,19 @@ impl Walker<'_, '_> {
         self.out.send(&Response::Entries(batch))
     }
 
-    fn push(&mut self, e: Entry) -> io::Result<()> {
-        // Without this, a walk would go on until the batch is full and its write fails, which can take long on a slow disk. The check
-        // is a system call, as much as an entry costs whose file is not read: reading one can take long, so `hash` asks for it.
+    // For every name the walk looks at, also one that is excluded or has vanished. The checkpoint is a system call, as much as an entry
+    // costs whose file is not read: reading one can take long, so `hash` asks for it.
+    fn step(&mut self) -> io::Result<()> {
         self.unchecked += 1;
         if self.unchecked >= CLOSED_CHECK {
             self.unchecked = 0;
             self.out.checkpoint()?;
         }
+        Ok(())
+    }
+
+    fn push(&mut self, e: Entry) -> io::Result<()> {
+        self.step()?;
         self.batch.push(e);
         if self.batch.len() >= self.batch_size {
             self.flush()?;
@@ -137,11 +142,14 @@ impl Walker<'_, '_> {
         let st = match sys::fstatat(dir, name) {
             Ok(st) => st,
             // Of unknown kind: excluded as a file and as a directory, it is skipped before the stat (`descend`).
-            Err(e) => return self.report(&p, unless_vanished(e)),
+            Err(e) => {
+                self.step()?;
+                return self.report(&p, unless_vanished(e));
+            }
         };
         let is_dir = sys::file_kind(st.st_mode) == FileKind::Directory;
         if excluded.of(is_dir) == Some(true) {
-            return Ok(());
+            return self.step();
         }
         let covered = self.sensitive.matches_below(parent, &p, is_dir);
         let mut e = self.entry(p, &st, covered);
@@ -182,7 +190,7 @@ impl Walker<'_, '_> {
         covered: bool,
         known: &mut KnownFs,
     ) -> io::Result<()> {
-        let (dir, names) = match sys::Dir::read(fd) {
+        let (dir, names) = match sys::Dir::read(fd, &mut || self.out.checkpoint())? {
             Ok(x) => x,
             Err(e) => return self.error(p, e),
         };
@@ -201,6 +209,7 @@ impl Walker<'_, '_> {
                 }
             };
             if excluded.file == Some(true) && excluded.dir == Some(true) {
+                self.step()?;
                 continue;
             }
             if path::too_long(&child) {

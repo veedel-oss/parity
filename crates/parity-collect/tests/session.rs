@@ -561,6 +561,118 @@ fn walk_without_hash_checks_the_session_every_32_entries() {
     assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
 }
 
+// 64 directories, excluded by their kind, so after the stat, or before it: checked at the 32nd and at the 64th name with the path.
+#[test]
+fn walk_checks_the_session_for_names_it_leaves_out() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = TempDir::new("closedexcluded");
+    for i in 0..64 {
+        std::fs::create_dir(t.path(&format!("x{i:02}"))).unwrap();
+    }
+    let counting = Config {
+        output_closed: || {
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        ..config()
+    };
+    for pattern in ["x*/", "x*"] {
+        CHECKS.store(0, Ordering::SeqCst);
+        let (entries, _, _) = walk_in(
+            &counting,
+            WalkRequest {
+                path: t.bytes(""),
+                excludes: vec![t.pattern(pattern)],
+                ..Default::default()
+            },
+        );
+        assert_eq!(entries.len(), 1, "{pattern}");
+        assert_eq!(CHECKS.load(Ordering::SeqCst), 2, "{pattern}");
+    }
+}
+
+// The first check, at the 32nd name with the path, removes all 64 files. The second comes at the 64th name.
+#[test]
+fn walk_checks_the_session_for_names_that_vanished() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let t = TempDir::new("closedvanished");
+    std::fs::create_dir(t.path("d")).unwrap();
+    for i in 0..64 {
+        std::fs::write(t.path(&format!("d/f{i:02}")), b"").unwrap();
+    }
+    DIR.set(t.path("d")).unwrap();
+    let removing = Config {
+        output_closed: || {
+            if CHECKS.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::fs::remove_dir_all(DIR.get().unwrap()).unwrap();
+            }
+            false
+        },
+        ..config()
+    };
+    let (entries, errors, _) = walk_in(
+        &removing,
+        WalkRequest {
+            path: t.bytes("d"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(entries.len(), 32);
+    assert_eq!(errors, vec![]);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
+}
+
+// Once for the 4096 names, and 128 times for the 4097 entries.
+#[test]
+fn walk_checks_the_session_every_4096_names_of_a_directory() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = large_directory("closednames");
+    let counting = Config {
+        output_closed: || {
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        ..config()
+    };
+    let (entries, _, _) = walk_in(
+        &counting,
+        WalkRequest {
+            path: t.bytes(""),
+            ..Default::default()
+        },
+    );
+    assert_eq!(entries.len(), 4097);
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 129);
+}
+
+// The end of the session is no error of the directory.
+#[test]
+fn walk_ends_while_it_reads_a_large_directory() {
+    let t = large_directory("closedlarge");
+    let closed = Config {
+        output_closed: || true,
+        ..config()
+    };
+    let req = WalkRequest {
+        path: t.bytes(""),
+        ..Default::default()
+    };
+    let (r, _, resp) = session_in(&closed, &[Request::Walk(req), Request::End]);
+    assert_eq!(r, Err("cannot write to stdout: session closed".into()));
+    assert_eq!(resp, []);
+}
+
+// 4096 files, one of them `plain`.
+fn large_directory(name: &str) -> TempDir {
+    let t = TempDir::new(name);
+    for i in 0..4095 {
+        std::fs::File::create(t.path(&format!("f{i:04}"))).unwrap();
+    }
+    std::fs::write(t.path("plain"), b"plain").unwrap();
+    t
+}
+
 #[test]
 fn walk_with_hash_checks_the_session_after_every_file_it_read() {
     // Of 10 entries, 2 files are read: the others are the path, directories, symlinks, a sensitive file and one too large.
@@ -1126,6 +1238,26 @@ fn the_scan_for_hard_links_enters_only_directories_a_pattern_can_reach() {
         Err(ErrorKind::Sensitive)
     );
     assert_eq!(CHECKS.load(Ordering::SeqCst), 3);
+}
+
+// No pattern reaches a name in the directory, so only reading it is checked.
+#[test]
+fn the_scan_for_hard_links_checks_the_session_every_4096_names() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let t = large_directory("scannames");
+    let counting = Config {
+        output_closed: || {
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        ..scanning(&t)
+    };
+    let extra = vec![t.pattern("x/y")];
+    assert_eq!(
+        read_in(&counting, t.bytes("plain"), 100, extra, false),
+        Ok(b"plain".to_vec())
+    );
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 1);
 }
 
 // No rule can reach the start of the scan: it is not even opened.

@@ -144,36 +144,45 @@ pub(crate) fn lgetxattr(path: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
 // good for `openat` and `fstatat` until the value is dropped: `as_fd` lends it for no longer.
 pub(crate) struct Dir(*mut libc::DIR);
 
+// A directory can have millions of names, and reading them can take long on a slow disk.
+const NAMES_CHECK: usize = 4096;
+
 impl Dir {
-    // Takes the directory `fd` and returns it with its names, without `.` and `..`, sorted bytewise.
-    pub(crate) fn read(fd: OwnedFd) -> io::Result<(Dir, Vec<CString>)> {
+    // Takes the directory `fd` and returns it with its names, without `.` and `..`, sorted bytewise. The outer error comes from
+    // `check`, called after every `NAMES_CHECK` names, the inner one from reading the directory.
+    pub(crate) fn read(
+        fd: OwnedFd,
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<io::Result<(Dir, Vec<CString>)>> {
         // SAFETY: fd is a valid directory fd we own.
         let d = unsafe { libc::fdopendir(fd.as_raw_fd()) };
         if d.is_null() {
-            return Err(io::Error::last_os_error());
+            return Ok(Err(io::Error::last_os_error()));
         }
         // The stream owns the descriptor now: closedir closes it.
         let _ = fd.into_raw_fd();
         let dir = Dir(d);
-        let names = dir.names()?;
-        Ok((dir, names))
+        let names = dir.names(check)?;
+        Ok(names.map(|names| (dir, names)))
     }
 
-    fn names(&self) -> io::Result<Vec<CString>> {
+    fn names(
+        &self,
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<io::Result<Vec<CString>>> {
         let d = self.0;
         let mut names = Vec::new();
-        let result = loop {
+        loop {
             // Lets us tell the end of the directory from an error.
             set_errno(0);
             // SAFETY: d is a valid DIR*.
             let ent = unsafe { libc::readdir(d) };
             if ent.is_null() {
                 let e = io::Error::last_os_error();
-                break if e.raw_os_error() == Some(0) {
-                    Ok(())
-                } else {
-                    Err(e)
-                };
+                if e.raw_os_error() == Some(0) {
+                    break;
+                }
+                return Ok(Err(e));
             }
             // SAFETY: readdir returned a dirent that stays valid until the next
             // readdir or closedir.
@@ -182,12 +191,14 @@ impl Dir {
             let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) };
             if name.to_bytes() != b"." && name.to_bytes() != b".." {
                 names.push(name.to_owned());
+                if names.len().is_multiple_of(NAMES_CHECK) {
+                    check()?;
+                }
             }
-        };
-        result?;
+        }
         // Names are unique, so the order is that of a stable sort.
         names.sort_unstable();
-        Ok(names)
+        Ok(Ok(names))
     }
 }
 

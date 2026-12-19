@@ -127,7 +127,8 @@ impl Sensitive {
         out: &mut Output<'_>,
         linked: &mut HashSet<(u64, u64)>,
     ) -> Result<(), String> {
-        let Ok((dir, names)) = sys::Dir::read(fd) else {
+        let read = sys::Dir::read(fd, &mut || out.checkpoint());
+        let Ok((dir, names)) = read.map_err(|e| e.to_string())? else {
             return Ok(());
         };
         for name in names {
