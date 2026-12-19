@@ -27,6 +27,16 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("ssh_failure", Access::Reads, ssh_failure),
     ("option_like_target", Access::Reads, option_like_target),
     (
+        "session_stays_open_at_the_end",
+        Access::Alone,
+        session_stays_open_at_the_end,
+    ),
+    (
+        "output_ends_without_the_session",
+        Access::Alone,
+        output_ends_without_the_session,
+    ),
+    (
         "version_mismatch_before_password",
         Access::Alone,
         version_mismatch_before_password,
@@ -163,6 +173,47 @@ fn option_like_target(vms: &Vms) -> Result<(), Failed> {
         .exit(2)?
         .own_lines(str![[r#"
 parity: invalid target '-oProxyCommand=x': a target must not start with '-'
+
+"#]])?;
+    Ok(())
+}
+
+/// The CLI waits 10 seconds for ssh. All answers are there, so the run succeeds.
+fn session_stays_open_at_the_end(vms: &Vms) -> Result<(), Failed> {
+    let _stays = vms.change(
+        "vm1",
+        r#"printf '#!/bin/sh\n/usr/bin/parity-collect\nexec sleep 30\n' >/usr/local/bin/parity-collect-stays &&
+            chmod 755 /usr/local/bin/parity-collect-stays"#,
+        "rm -f /usr/local/bin/parity-collect-stays",
+    )?;
+    vms.parity(
+        "ping --become none --parity-collect-path /usr/local/bin/parity-collect-stays root@vm1",
+    )
+    .run()?
+    .exit(0)?
+    .line("vm1 did not end the session within 10 seconds, so parity ended ssh")?
+    .own_lines(str![[r#"
+vm1: collect mode running, parity-collect VERSION (protocol 1.0)
+
+"#]])?;
+    Ok(())
+}
+
+/// sshd passes the end on only when stderr is closed too.
+fn output_ends_without_the_session(vms: &Vms) -> Result<(), Failed> {
+    let _closes = vms.change(
+        "vm1",
+        r#"printf '#!/bin/sh\nexec >&- 2>&-\nexec sleep 30\n' >/usr/local/bin/parity-collect-closes &&
+            chmod 755 /usr/local/bin/parity-collect-closes"#,
+        "rm -f /usr/local/bin/parity-collect-closes",
+    )?;
+    vms.parity(
+        "ping --become none --parity-collect-path /usr/local/bin/parity-collect-closes root@vm1",
+    )
+    .run()?
+    .exit(2)?
+    .own_lines(str![[r#"
+parity: parity-collect on vm1 closed its output, but did not end
 
 "#]])?;
     Ok(())
