@@ -8,7 +8,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Args, ValueEnum};
 use parity_proto::{
@@ -19,7 +19,7 @@ use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
 
-use crate::client::Client;
+use crate::client::{Client, SignsOfLife};
 use crate::error::{Error, Result, bail};
 use crate::files::show;
 use crate::watched::{Limit, Watched};
@@ -275,6 +275,7 @@ pub(crate) struct Connection {
     stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<Watched>,
     stderr: StderrForward,
+    signs: SignsOfLife,
     _control: Option<ControlPath>,
     pub remote: Hello,
     parity_collect_path: String,
@@ -373,6 +374,7 @@ impl Connection {
             stdin,
             stdout,
             stderr,
+            signs: SignsOfLife::new(Instant::now()),
             _control: control,
             remote: Hello {
                 protocol: Protocol { major: 0, minor: 0 },
@@ -592,6 +594,10 @@ impl Client for Connection {
         let frame = self.read()?;
         Response::decode(&frame)
             .map_err(|e| Error(format!("invalid answer from {}: {e}", self.hostname)))
+    }
+
+    fn signs_of_life(&mut self) -> &mut SignsOfLife {
+        &mut self.signs
     }
 }
 

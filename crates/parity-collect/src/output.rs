@@ -1,11 +1,9 @@
 //! What collect mode writes: the answers, as frames on stdout.
 
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use parity_proto::{Response, write_frame};
-
-const ALIVE_AFTER: Duration = Duration::from_secs(10);
+use parity_proto::{ALIVE_AFTER, Response, write_frame};
 
 pub(crate) struct Output<'a> {
     writer: &'a mut dyn Write,

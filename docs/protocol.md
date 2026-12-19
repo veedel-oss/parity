@@ -35,11 +35,20 @@ Then the CLI sends requests, and collect mode answers each in order:
 | --- | --- |
 | `Ping` | `Pong` with the same nonce |
 | `DpkgStatus` | the raw `/var/lib/dpkg/status` in chunks of 256 KiB, at most 256 MiB, which the CLI parses |
-| `Walk` | the metadata of one directory and of everything below it, if asked with the hash of each file, in batches of at most 1000 entries, errors per path, then an end marker |
+| `Walk` | the metadata of one directory and of everything below it, if asked with the hash of each file, in batches of 1 to 1000 entries, errors per path, then an end marker |
 | `HashFiles` | for each of a list of files, in their order, the hash with the size, modification time, ctime and inode number the file has after it was read, or an error, in batches of at most 500 |
 | `ReadFile` | the content of one regular file in chunks of 256 KiB, at most 64 MiB, or an error |
 | `End` | `Bye`, and the session ends |
 
 While collect mode works on a request, it also sends `Alive` at most every 10 seconds, before or between the messages of the answer ([collect-mode.md](collect-mode.md#signs-of-life)). The CLI skips it. Only `Ping` and `End` are answered at once: there, `Alive` is an unexpected answer.
+
+Each path of a walk comes once, in the order of the walk ([collect-mode.md](collect-mode.md#walk)), as an entry or as an error; only a directory that cannot be read comes as both, first the entry, then the error.
+
+Every message has to bring the answer further, so that a target cannot keep a run going forever. The CLI ends the run with an error when a target sends:
+
+- a batch without an entry or a hash, or a chunk without content
+- a path of a walk that does not come after the one before
+- more content or hashes than the request asked for
+- more `Alive` than one for every 10 seconds of the session, with 1000 to spare: the CLI's clock stands still while its machine sleeps, so from a correct collect mode too, many can come at once
 
 The CLI may send requests before it has read the answers to earlier ones, but only as many bytes as the pipes on the way hold: collect mode reads the next request only after it wrote the whole answer to the one before. A request that cannot be decoded ends the session. The fields of every message are in [message.rs](../crates/parity-proto/src/message.rs).

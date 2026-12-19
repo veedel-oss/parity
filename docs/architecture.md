@@ -145,7 +145,7 @@ Packages are matched by name and architecture. A package differs if it is on one
 
 The comparison has three steps:
 
-1. Both targets get the same walk, which reads no file content. The two entry streams arrive in the same order and are merged like sorted lists, so the CLI holds neither tree in memory, only the differences and the files to hash.
+1. Both targets get the same walk, which reads no file content. The two entry streams arrive in the same order, which the CLI checks, and are merged like sorted lists, so the CLI holds neither tree in memory, only the differences and the files to hash.
 2. Both targets hash the files that need it ([Content hash](#content-hash)).
 3. The CLI fetches the contents it shows as a diff ([Content diffs](#content-diffs)).
 

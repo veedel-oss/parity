@@ -1378,20 +1378,25 @@ mod tests {
         assert_eq!(fetched(&m.report), Vec::<&str>::new());
     }
 
-    // A target whose walk gives `entries`, then `walk_errors`. `hash` and `text` answer for each path.
+    // A target whose walk gives `entries`, with each of `walk_errors` in its place. `hash` and `text` answer for each path.
     fn target(
         name: &'static str,
-        entries: Vec<Entry>,
+        mut entries: Vec<Entry>,
         walk_errors: &[&'static str],
         hash: impl Fn(&str) -> HashResult + Send + 'static,
         text: impl Fn(&str) -> FileResult + Send + 'static,
     ) -> FakeConnection {
-        let mut walk = vec![Response::Entries(entries)];
-        walk.extend(walk_errors.iter().map(|p| Response::WalkError {
-            path: p.as_bytes().to_vec(),
-            message: "denied".into(),
-        }));
-        walk.push(Response::WalkEnd);
+        let mut walk = Vec::new();
+        for p in walk_errors.iter().map(|p| p.as_bytes()) {
+            let after = entries.partition_point(|e| path_cmp(&e.path, p).is_lt());
+            let rest = entries.split_off(after);
+            walk.push(Response::Entries(std::mem::replace(&mut entries, rest)));
+            walk.push(Response::WalkError {
+                path: p.to_vec(),
+                message: "denied".into(),
+            });
+        }
+        walk.extend([Response::Entries(entries), Response::WalkEnd]);
         let error = |(kind, message)| Response::Error { kind, message };
         FakeConnection::new(name, move |r| match r {
             Request::Walk(w) => {
