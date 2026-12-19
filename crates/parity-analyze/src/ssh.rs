@@ -527,8 +527,6 @@ impl Connection {
         check_protocol(&self.hostname, PROTOCOL, hello.protocol, &hello.version)
             .inspect_err(|_| self.kill())?;
         self.remote = hello;
-        let ours = Hello::new(env!("CARGO_PKG_VERSION")).encode();
-        self.write(&ours)?;
         // Only now: before the hello, ssh, sudo or su can wait for a password.
         self.stdout.get_mut().set_limit(Limit {
             step: SILENCE_STEP,
@@ -538,7 +536,8 @@ impl Connection {
                 let _ = writeln!(std::io::stderr(), "{}", silence_line(hostname, minutes));
             },
         });
-        Ok(())
+        let ours = Hello::new(env!("CARGO_PKG_VERSION")).encode();
+        self.write(&ours)
     }
 
     // Not unit tested: talks to a real ssh process, e2e tests.
