@@ -108,7 +108,9 @@ When the session ends or the CLI is interrupted, ssh closes the pipes. Collect m
 
 Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
 
-A target cannot keep the CLI waiting at the end either. If ssh does not end within 10 seconds after the last answer, the CLI kills it, says so on stderr and goes on with the report, since it has every answer.
+If ssh does not end within 10 seconds after collect mode's `Bye`, the CLI ends it, says so on stderr and goes on with the report, since it has every answer.
+
+The CLI ends ssh with SIGTERM, and with SIGKILL only if it is still there 2 seconds later. After SIGKILL, a proxy of ssh (`ProxyCommand`, `ProxyJump`) can go on and keep the connection open, and with it collect mode on the target.
 
 ### Targets and errors
 
@@ -127,8 +129,8 @@ Each failure gets its own message:
 | output that is not the protocol | for example from shell startup files |
 | a target that sends nothing for 10 minutes after its hello | the CLI, which writes a line to stderr after each silent minute before that ([collect-mode.md](collect-mode.md#signs-of-life)) |
 | an answer that repeats itself, comes out of order or is over a limit | the CLI; what it refuses is in [protocol.md](protocol.md#session) |
-| a target that closes its output, but does not end within 10 seconds | the CLI, which then kills ssh |
-| a run that takes longer than `--max-time`, by default 20 minutes | the CLI, which then kills ssh; the message names no target, as the CLI cannot know which one is to blame |
+| a target that closes its output, but does not end within 10 seconds | the CLI, which then ends ssh |
+| a run that takes longer than `--max-time`, by default 20 minutes | the CLI, which then ends ssh; the message names no target, as with two the CLI cannot know which one is to blame |
 
 ## Protocol
 

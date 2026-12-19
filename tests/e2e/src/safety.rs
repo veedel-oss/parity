@@ -2,6 +2,8 @@
 //! process behind, also after Ctrl-C. `Vms::run_test` checks for processes
 //! after every test that runs alone.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{scope, sleep};
 use std::time::Duration;
@@ -21,6 +23,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         "no_processes_left_after_ctrl_c",
         Access::AloneWithoutScenario,
         no_processes_left_after_ctrl_c,
+    ),
+    (
+        "no_processes_left_behind_a_proxy",
+        Access::Alone,
+        no_processes_left_behind_a_proxy,
     ),
 ];
 
@@ -94,5 +101,51 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
     };
     // 128 + SIGINT; `Vms::run_test` checks for processes.
     out.exit(130)?;
+    Ok(())
+}
+
+/// A proxy like `nc`: it keeps the connection when its input ends, until a signal ends it.
+const PROXY: &str = r#"#!/bin/bash
+exec 3<>"/dev/tcp/$1/$2"
+cat <&3 &
+trap 'kill $!' HUP TERM
+cat >&3
+wait
+"#;
+
+/// vm1 waits for its first request when the run fails on vm2, which has no collector at this path. `Vms::run_test` checks for processes.
+fn no_processes_left_behind_a_proxy(vms: &Vms) -> Result<(), Failed> {
+    let work = tempfile::tempdir()?;
+    let proxy = work.path().join("proxy");
+    fs::write(&proxy, PROXY)?;
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o755))?;
+    let ssh_config = work.path().join("ssh_config");
+    let config = fs::read_to_string(&vms.ssh_config)?;
+    fs::write(
+        &ssh_config,
+        format!(
+            "{config}Host vm1\n  ProxyCommand {} %h %p\n",
+            proxy.display()
+        ),
+    )?;
+
+    let _copy = vms.change(
+        "vm1",
+        "mkdir -m 755 /opt/one && cp /usr/bin/parity-collect /opt/one/",
+        "rm -rf /opt/one",
+    )?;
+    vms.parity_with(
+        &ssh_config,
+        "ping --become none --parity-collect-path /opt/one/parity-collect root@vm1",
+    )
+    .piped()?
+    .exit(0)?;
+    // Without a terminal, whose end would send the proxy a signal.
+    vms.parity_with(
+        &ssh_config,
+        "compare targets --become none --parity-collect-path /opt/one/parity-collect root@vm1 root@vm2",
+    )
+    .piped()?
+    .exit(2)?;
     Ok(())
 }

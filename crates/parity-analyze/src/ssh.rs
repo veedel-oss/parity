@@ -224,12 +224,20 @@ impl ControlPath {
 
 // Not unit tested: removes a socket in the real XDG_RUNTIME_DIR or /tmp.
 #[cfg_attr(test, mutants::skip)]
-impl Drop for ControlPath {
-    fn drop(&mut self) {
+impl ControlPath {
+    fn remove(&self) {
         let _ = std::fs::remove_file(&self.path);
         if let Some(d) = &self.dir {
             let _ = std::fs::remove_dir(d);
         }
+    }
+}
+
+// Not unit tested: as `remove`.
+#[cfg_attr(test, mutants::skip)]
+impl Drop for ControlPath {
+    fn drop(&mut self) {
+        self.remove();
     }
 }
 
@@ -300,20 +308,33 @@ fn ends_within(limit: Duration, mut ended: impl FnMut() -> bool) -> bool {
     }
 }
 
+// How long ssh may take to end after SIGTERM.
+const TERM_LIMIT: Duration = Duration::from_secs(2);
+
 // The ssh process of a connection, which another thread can kill.
 #[derive(Debug, Clone)]
-pub(crate) struct Ssh(Arc<Mutex<Child>>);
+pub(crate) struct Ssh(Arc<Process>);
 
-// Not unit tested: a real ssh process, e2e tests.
+#[derive(Debug)]
+struct Process {
+    child: Mutex<Child>,
+    control: Option<ControlPath>,
+}
+
+// Not unit tested: a real ssh process, e2e tests; one that SIGTERM does not end is checked by hand.
 #[cfg_attr(test, mutants::skip)]
 impl Ssh {
     fn child(&self) -> MutexGuard<'_, Child> {
-        self.0.lock().expect("no thread panics with the lock")
+        self.0.child.lock().expect("no thread panics with the lock")
     }
 
     // Whether it ends by itself. A target can keep it open for as long as it likes.
     fn ends(&self) -> bool {
-        ends_within(END_LIMIT, || !matches!(self.child().try_wait(), Ok(None)))
+        ends_within(END_LIMIT, || self.has_ended())
+    }
+
+    fn has_ended(&self) -> bool {
+        !matches!(self.child().try_wait(), Ok(None))
     }
 
     // None while it runs.
@@ -321,10 +342,32 @@ impl Ssh {
         self.child().try_wait().ok().flatten()
     }
 
+    // SIGTERM first, so that ssh ends its proxy too. A proxy that outlives ssh can keep the connection, and with it collect mode on the target.
     pub(crate) fn kill(&self) {
+        self.terminate();
+        if !ends_within(TERM_LIMIT, || self.has_ended()) {
+            let mut child = self.child();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // The thread that owns the connection can still be busy when the CLI ends.
+        if let Some(c) = &self.0.control {
+            c.remove();
+        }
+    }
+
+    // std sends only SIGKILL, so a shell does it: not every system has `kill` as a program.
+    fn terminate(&self) {
         let mut child = self.child();
-        let _ = child.kill();
-        let _ = child.wait();
+        // Once its end is known, the PID can belong to another process.
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = Command::new("sh")
+                .args(["-c", r#"kill "$1""#, "sh", &child.id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 
@@ -337,7 +380,6 @@ pub(crate) struct Connection {
     stdout: BufReader<Watched>,
     stderr: StderrForward,
     signs: SignsOfLife,
-    _control: Option<ControlPath>,
     pub remote: Hello,
     parity_collect_path: String,
 }
@@ -431,12 +473,14 @@ impl Connection {
         let stderr = StderrForward::start(hostname, child.stderr.take().expect("piped"));
         Connection {
             hostname: hostname.to_string(),
-            ssh: Ssh(Arc::new(Mutex::new(child))),
+            ssh: Ssh(Arc::new(Process {
+                child: Mutex::new(child),
+                control,
+            })),
             stdin,
             stdout,
             stderr,
             signs: SignsOfLife::new(Instant::now()),
-            _control: control,
             remote: Hello {
                 protocol: Protocol { major: 0, minor: 0 },
                 version: String::new(),
@@ -631,7 +675,7 @@ impl Connection {
         Ok(())
     }
 
-    // Ends the session cleanly and waits for ssh to exit.
+    // Ends the session cleanly. ssh that does not end is killed.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn close(mut self) -> Result<()> {

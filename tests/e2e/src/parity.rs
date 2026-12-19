@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{self, Read};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +42,11 @@ impl Vms {
     /// argument of the tests has a space. `--ssh-config` follows the command
     /// (`compare` and its subcommand), before the other arguments.
     pub(crate) fn parity(&self, command_line: &str) -> Run<'_> {
+        self.parity_with(&self.ssh_config, command_line)
+    }
+
+    /// As `parity`, with another ssh config.
+    pub(crate) fn parity_with(&self, ssh_config: &Path, command_line: &str) -> Run<'_> {
         let mut args = command_line.split_whitespace();
         let mut command = Command::new(&self.bin);
         let first = args.next().expect("a command");
@@ -50,7 +56,7 @@ impl Vms {
         {
             command.arg(subcommand);
         }
-        command.arg("--ssh-config").arg(&self.ssh_config).args(args);
+        command.arg("--ssh-config").arg(ssh_config).args(args);
         // Checks of colours set them themselves.
         command.env("NO_COLOR", "1");
         Run {
