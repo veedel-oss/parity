@@ -88,7 +88,7 @@ parity compare targets --become su host-a host-b
 
 | Option | Meaning |
 | --- | --- |
-| `--check LIST` | What to compare, comma separated: `packages`, `filesystem`. Default: `packages,filesystem`. `filesystem` leaves out the [default excludes](crates/parity-analyze/src/default.rs) |
+| `--check LIST` | What to compare, comma separated: `packages`, `filesystem`. Default: `packages,filesystem`, or only `filesystem` if neither target has dpkg packages. `filesystem` leaves out the [default excludes](crates/parity-analyze/src/default.rs) |
 | `--exclude PATTERN` | Path to leave out, with everything below it, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated |
 | `--sensitive PATTERN` | Further sensitive path, as a gitignore pattern that starts with '/', may be repeated |
 | `--reveal-sensitive-metadata` | Also report size, modification time and link target of sensitive paths. Their hash and content are never sent |

@@ -85,12 +85,29 @@ fn dpkg_tools_elsewhere(vms: &Vms) -> Result<(), Failed> {
 }
 
 fn no_packages_on_vm2(vms: &Vms) -> Result<(), Failed> {
-    vms.parity("packages vm2").run()?.exit(2)?.line(
-        "parity: vm2 has no dpkg packages; package collection supports Debian-based systems only",
-    )?;
-    vms.parity("compare targets --check packages vm1 vm2")
+    let why = "package collection supports Debian-based systems only";
+    let one = format!("parity: vm2 has no dpkg packages; {why}");
+    let both = format!("parity: vm2 and vm2 have no dpkg packages; {why}");
+    let hint = "; '--check filesystem' leaves the packages out";
+    let all = format!("compare targets --become none {OUTSIDE}");
+    for (args, error) in [
+        ("packages vm2", one.clone()),
+        ("compare targets --check packages vm1 vm2", one.clone()),
+        ("compare targets --check packages vm2 vm2", both.clone()),
+        (&format!("{all} root@vm2 root@vm1"), one + hint),
+        (
+            &format!("{all} --check packages,filesystem root@vm2 root@vm2"),
+            both + hint,
+        ),
+    ] {
+        vms.parity(args).run()?.exit(2)?.line(&error)?;
+    }
+    // Nobody asked for the packages by name.
+    vms.parity(&format!("{all} root@vm2 root@vm2"))
         .run()?
-        .line_matching("packages not compared: no dpkg packages on vm2 ")?;
+        .exit(0)?
+        .line_starting("Note: packages not compared: no dpkg packages on vm2 and vm2 ")?
+        .line("Result: identical")?;
     Ok(())
 }
 
