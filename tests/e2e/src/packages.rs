@@ -95,18 +95,14 @@ fn no_packages_on_vm2(vms: &Vms) -> Result<(), Failed> {
         ("compare targets --check packages vm1 vm2", one.clone()),
         ("compare targets --check packages vm2 vm2", both.clone()),
         (&format!("{all} root@vm2 root@vm1"), one + hint),
-        (
-            &format!("{all} --check packages,filesystem root@vm2 root@vm2"),
-            both + hint,
-        ),
+        (&format!("{all} root@vm2 root@vm2"), both + hint),
     ] {
         vms.parity(args).run()?.exit(2)?.line(&error)?;
     }
-    // Nobody asked for the packages by name.
-    vms.parity(&format!("{all} root@vm2 root@vm2"))
+    // As the error says.
+    vms.parity(&format!("{all} --check filesystem root@vm2 root@vm2"))
         .run()?
         .exit(0)?
-        .line_starting("Note: packages not compared: no dpkg packages on vm2 and vm2 ")?
         .line("Result: identical")?;
     Ok(())
 }

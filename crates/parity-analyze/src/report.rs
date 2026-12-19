@@ -20,8 +20,6 @@ pub(crate) struct Report {
     pub packages: Option<PackageDiff>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystem: Option<FileReport>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
 }
 
 // The result, with its exit code.
@@ -39,7 +37,6 @@ impl Report {
         targets: [String; 2],
         packages: Option<PackageDiff>,
         filesystem: Option<FileReport>,
-        notes: Vec<String>,
     ) -> Self {
         // Files skipped on purpose do not count.
         let result = if filesystem.as_ref().is_some_and(|f| !f.errors.is_empty()) {
@@ -57,7 +54,6 @@ impl Report {
             result,
             packages,
             filesystem,
-            notes,
         }
     }
 
@@ -70,9 +66,6 @@ impl Report {
         let mut o = String::new();
         let heading = format!("Comparing {a} (a) with {b} (b)");
         let _ = writeln!(o, "{}", colors.paint(Style::Bold, &heading));
-        for n in &self.notes {
-            let _ = writeln!(o, "Note: {n}");
-        }
         if let Some(p) = &self.packages {
             text_packages(&mut o, colors, p, a, b);
         }
@@ -362,7 +355,7 @@ mod tests {
 
     // Only the file system compared.
     fn files_report(files: FileReport) -> Report {
-        Report::new(t(), None, Some(files), vec![])
+        Report::new(t(), None, Some(files))
     }
 
     fn io_error() -> FileError {
@@ -416,7 +409,6 @@ mod tests {
             t(),
             Some(PackageDiff::default()),
             Some(files(vec![], vec![])),
-            vec![],
         );
         assert_eq!(
             outcome(&r),
@@ -462,7 +454,6 @@ mod tests {
             t(),
             Some(PackageDiff::default()),
             Some(files(vec![diff("/etc/a")], vec![])),
-            vec![],
         );
         assert!(
             r.json()
@@ -486,7 +477,7 @@ mod tests {
         assert_eq!(f["changed_during_run"], serde_json::json!([]));
         assert!(f.get("only_changed").is_none());
 
-        let r = Report::new(t(), Some(PackageDiff::default()), None, vec![]);
+        let r = Report::new(t(), Some(PackageDiff::default()), None);
         let v: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
         assert!(v.get("packages").is_some());
         assert!(v.get("filesystem").is_none());
@@ -545,11 +536,10 @@ mod tests {
             pkg("nano", "7.0", ok),
         ];
         let p = crate::packages::compare(&a, &b);
-        let s = Report::new(t(), Some(p), None, vec!["one note".into()]).text(Colors(false));
+        let s = Report::new(t(), Some(p), None).text(Colors(false));
         assert_eq!(
             s,
             "Comparing host-a (a) with host-b (b)
-Note: one note
 
 Packages: 3 differences
   PACKAGE  ARCH   host-a (a)  host-b (b)
@@ -561,10 +551,10 @@ Result: differences found
 "
         );
         let one = crate::packages::compare(&a[..1], &[]);
-        let s = Report::new(t(), Some(one), None, vec![]).text(Colors(false));
+        let s = Report::new(t(), Some(one), None).text(Colors(false));
         assert!(s.contains("Packages: 1 difference\n"), "{s}");
         let none = crate::packages::compare(&a, &a);
-        let s = Report::new(t(), Some(none), None, vec![]).text(Colors(false));
+        let s = Report::new(t(), Some(none), None).text(Colors(false));
         assert!(
             s.contains("Packages: identical\n\nResult: identical\n"),
             "{s}"
@@ -856,13 +846,12 @@ Result: differences found
             vec![err],
         );
         f.excludes = vec!["/tmp".into()];
-        let r = Report::new(t(), Some(p), Some(f), vec!["one note".into()]);
+        let r = Report::new(t(), Some(p), Some(f));
         let s = r.text(Colors(true));
         assert_eq!(uncoloured(&s), r.text(Colors(false)));
         assert_eq!(
             s,
             "\x1b[1mComparing host-a (a) with host-b (b)\x1b[0m
-Note: one note
 
 \x1b[1mPackages: 3 differences\x1b[0m
   \x1b[1mPACKAGE\x1b[0m  \x1b[1mARCH\x1b[0m   \x1b[1mhost-a (a)\x1b[0m  \x1b[1mhost-b (b)\x1b[0m
@@ -902,7 +891,7 @@ Note: one note
 
     #[test]
     fn result_in_colour() {
-        let none = Report::new(t(), Some(PackageDiff::default()), None, vec![]);
+        let none = Report::new(t(), Some(PackageDiff::default()), None);
         assert_eq!(
             none.text(Colors(true)),
             "\x1b[1mComparing host-a (a) with host-b (b)\x1b[0m
@@ -913,7 +902,7 @@ Note: one note
 "
         );
         let p = crate::packages::compare(&[pkg("vim", "9.0", "install ok installed")], &[]);
-        let one = Report::new(t(), Some(p), None, vec![]).text(Colors(true));
+        let one = Report::new(t(), Some(p), None).text(Colors(true));
         assert!(
             one.ends_with("\n\n\x1b[1;33mResult: differences found\x1b[0m\n"),
             "{one}"

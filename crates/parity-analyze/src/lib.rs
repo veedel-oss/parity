@@ -136,9 +136,13 @@ enum Check {
 struct CompareArgs {
     #[command(flatten)]
     conn: ConnArgs,
-    /// What to compare, comma separated [default: packages,filesystem]
-    // Empty by default: whether the user names the packages decides in compare_packages.
-    #[arg(long, value_enum, value_delimiter = ',')]
+    /// What to compare, comma separated
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "packages,filesystem"
+    )]
     check: Vec<Check>,
     /// Path to leave out, with everything below it, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated
     #[arg(long = "exclude", value_name = "PATTERN")]
@@ -174,12 +178,6 @@ struct CompareArgs {
     target_a: String,
     /// Second target, an ssh destination
     target_b: String,
-}
-
-impl CompareArgs {
-    fn checks(&self, check: Check) -> bool {
-        self.check.is_empty() || self.check.contains(&check)
-    }
 }
 
 fn parse_size(s: &str) -> std::result::Result<u64, String> {
@@ -327,7 +325,7 @@ fn run(cli: Cli) -> Result<u8> {
         }
         Cmd::Compare {
             cmd: CompareCmd::Targets(a),
-        } => compare_targets(a),
+        } => compare_targets(&a),
         Cmd::Completion { shell } => {
             write_out(
                 &mut std::io::stdout().lock(),
@@ -340,7 +338,7 @@ fn run(cli: Cli) -> Result<u8> {
 }
 
 fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
-    if !a.checks(Check::Filesystem) {
+    if !a.check.contains(&Check::Filesystem) {
         return Ok(None);
     }
     let excludes = DEFAULT_FS_EXCLUDES
@@ -367,8 +365,6 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
     }))
 }
 
-const DEBIAN_ONLY: &str = "package collection supports Debian-based systems only";
-
 // The packages of a target, None if it has no dpkg packages.
 type PackageList = Option<Vec<Package>>;
 
@@ -389,24 +385,25 @@ fn collect_packages(a: &CompareArgs) -> Result<[PackageList; 2]> {
 
 // Not unit tested: runs over real ssh, e2e tests.
 #[cfg_attr(test, mutants::skip)]
-fn collect(a: CompareArgs, file_opts: FileOptions) -> Result<(PackageResult, FileReport)> {
-    let max_time = a.max_time;
+fn collect(a: &CompareArgs, file_opts: FileOptions) -> Result<(Option<PackageDiff>, FileReport)> {
     // One after the other, so password prompts do not mix.
     let mut ca = Connection::open(&a.target_a, &a.conn)?;
     let mut cb = Connection::open(&a.target_b, &a.conn)?;
     let ssh = [ca.ssh.clone(), cb.ssh.clone()];
+    let hosts = [ca.hostname.clone(), cb.hostname.clone()];
+    let check_packages = a.check.contains(&Check::Packages);
     within(
-        max_time,
+        a.max_time,
         // Ends the sessions over their connections too.
         || ssh.iter().for_each(Ssh::kill),
         move || {
-            let packages = if a.checks(Check::Packages) {
-                let lists = on_both(&mut [&mut ca, &mut cb], Connection::packages)?;
-                // Before the file systems, which can take long.
-                compare_packages(&a, &lists)?
-            } else {
-                (None, Vec::new())
-            };
+            // Before the file systems, which can take long.
+            let packages = check_packages
+                .then(|| {
+                    let lists = on_both(&mut [&mut ca, &mut cb], Connection::packages)?;
+                    compare_packages(&lists, &hosts, true)
+                })
+                .transpose()?;
             let filesystem = files::compare([&mut ca, &mut cb], &file_opts)?;
             ca.close()?;
             cb.close()?;
@@ -417,35 +414,28 @@ fn collect(a: CompareArgs, file_opts: FileOptions) -> Result<(PackageResult, Fil
 
 fn no_packages(hosts: &[&str]) -> String {
     format!(
-        "{} {} no dpkg packages; {DEBIAN_ONLY}",
+        "{} {} no dpkg packages; package collection supports Debian-based systems only",
         hosts.join(" and "),
         if hosts.len() == 1 { "has" } else { "have" }
     )
 }
 
-// What the report says about the packages: the differences, and the notes.
-type PackageResult = (Option<PackageDiff>, Vec<String>);
-
-// If neither target has dpkg packages, the default checks leave them out: docs/decisions.md, Output, name and distribution.
-fn compare_packages(a: &CompareArgs, lists: &[PackageList; 2]) -> Result<PackageResult> {
+// An error if a target has no dpkg packages. WITH_FILES: the run also compares the file systems.
+fn compare_packages(
+    lists: &[PackageList; 2],
+    hosts: &[String; 2],
+    with_files: bool,
+) -> Result<PackageDiff> {
     if let [Some(a), Some(b)] = lists {
-        return Ok((Some(packages::compare(a, b)), Vec::new()));
+        return Ok(packages::compare(a, b));
     }
-    let hosts = [hostname(&a.target_a), hostname(&a.target_b)];
     let missing: Vec<&str> = lists
         .iter()
-        .zip(&hosts)
+        .zip(hosts)
         .filter(|(list, _)| list.is_none())
         .map(|(_, host)| host.as_str())
         .collect();
-    if a.check.is_empty() && missing.len() == 2 {
-        let note = format!(
-            "packages not compared: no dpkg packages on {} ({DEBIAN_ONLY})",
-            missing.join(" and ")
-        );
-        return Ok((None, vec![note]));
-    }
-    let hint = if a.checks(Check::Filesystem) {
+    let hint = if with_files {
         "; '--check filesystem' leaves the packages out"
     } else {
         ""
@@ -453,23 +443,23 @@ fn compare_packages(a: &CompareArgs, lists: &[PackageList; 2]) -> Result<Package
     Err(Error(no_packages(&missing) + hint))
 }
 
-fn compare_targets(a: CompareArgs) -> Result<u8> {
-    let file_opts = file_options(&a)?;
+fn compare_targets(a: &CompareArgs) -> Result<u8> {
+    let file_opts = file_options(a)?;
     for t in [&a.target_a, &a.target_b] {
         validate_target(t)?;
     }
     let targets = [hostname(&a.target_a), hostname(&a.target_b)];
-    let (format, color) = (a.format, a.color);
-    let ((packages, notes), filesystem) = match file_opts {
-        Some(o) => {
-            let (packages, filesystem) = collect(a, o)?;
-            (packages, Some(filesystem))
-        }
-        None => (compare_packages(&a, &collect_packages(&a)?)?, None),
+    let (packages, filesystem) = if let Some(o) = file_opts {
+        let (packages, filesystem) = collect(a, o)?;
+        (packages, Some(filesystem))
+    } else {
+        let lists = collect_packages(a)?;
+        (Some(compare_packages(&lists, &targets, false)?), None)
     };
-    let report = Report::new(targets, packages, filesystem, notes);
-    let text = match format {
-        Format::Text => report.text(color::of(color, &std::io::stdout())),
+
+    let report = Report::new(targets, packages, filesystem);
+    let text = match a.format {
+        Format::Text => report.text(color::of(a.color, &std::io::stdout())),
         Format::Json => report.json(),
     };
     write_out(&mut std::io::stdout().lock(), "the report", text.as_bytes())?;
@@ -619,7 +609,7 @@ mod tests {
         // ... and after `--` the target check rejects it.
         let a = compare_args(&["--", "-oProxyCommand=x", "b"]);
         assert!(
-            compare_targets(a)
+            compare_targets(&a)
                 .unwrap_err()
                 .0
                 .contains("must not start with '-'")
@@ -654,14 +644,8 @@ mod tests {
 
     #[test]
     fn checks_by_default() {
-        let checks = |args: &[&str]| {
-            let a = compare_args(&[args, &["a", "b"]].concat());
-            [Check::Packages, Check::Filesystem].map(|c| a.checks(c))
-        };
-        assert_eq!(checks(&[]), [true, true]);
-        assert_eq!(checks(&["--check", "packages"]), [true, false]);
-        assert_eq!(checks(&["--check", "filesystem"]), [false, true]);
-        assert_eq!(checks(&["--check", "packages,filesystem"]), [true, true]);
+        let a = compare_args(&["a", "b"]);
+        assert!(a.check == [Check::Packages, Check::Filesystem]);
     }
 
     #[test]
@@ -878,48 +862,25 @@ mod tests {
             let list = format!("bash\tamd64\t5.2\tinstall ok installed\n{start} 0\n");
             packages::parse_list(list.as_bytes(), &start).unwrap()
         };
-        let compare = |args: &[&str], lists| {
-            compare_packages(&compare_args(&[args, &["a", "b"]].concat()), &lists)
-        };
-        let why = "package collection supports Debian-based systems only";
-        let hint = "; '--check filesystem' leaves the packages out";
-
-        let checks: [(&[&str], &str); 3] = [
-            (&[], hint),
-            (&["--check", "packages"], ""),
-            (&["--check", "filesystem,packages"], hint),
-        ];
-        for (args, hint) in checks {
-            let (diff, notes) = compare(args, [bash(), bash()]).unwrap();
-            assert!(diff.unwrap().is_empty() && notes.is_empty(), "{args:?}");
-            let (diff, notes) = compare(args, [bash(), Some(vec![])]).unwrap();
-            assert!(
-                diff.unwrap().only_a.len() == 1 && notes.is_empty(),
-                "{args:?}"
-            );
-            for (lists, host) in [([None, bash()], "a"), ([bash(), None], "b")] {
+        for (with_files, hint) in [
+            (false, ""),
+            (true, "; '--check filesystem' leaves the packages out"),
+        ] {
+            let compare = |lists| compare_packages(&lists, &["a".into(), "b".into()], with_files);
+            assert!(compare([bash(), bash()]).unwrap().is_empty());
+            assert_eq!(compare([bash(), Some(vec![])]).unwrap().only_a.len(), 1);
+            for (lists, missing) in [
+                ([None, bash()], "a has"),
+                ([bash(), None], "b has"),
+                ([None, None], "a and b have"),
+            ] {
                 assert_eq!(
-                    compare(args, lists).err().unwrap().0,
-                    format!("{host} has no dpkg packages; {why}{hint}"),
-                    "{args:?}"
-                );
-            }
-            if !args.is_empty() {
-                assert_eq!(
-                    compare(args, [None, None]).err().unwrap().0,
-                    format!("a and b have no dpkg packages; {why}{hint}"),
-                    "{args:?}"
+                    compare(lists).unwrap_err().0,
+                    format!(
+                        "{missing} no dpkg packages; package collection supports Debian-based systems only{hint}"
+                    )
                 );
             }
         }
-        // Both without packages are an error only if the user asks for the packages.
-        let (diff, notes) = compare(&[], [None, None]).unwrap();
-        assert!(diff.is_none());
-        assert_eq!(
-            notes,
-            [format!(
-                "packages not compared: no dpkg packages on a and b ({why})"
-            )]
-        );
     }
 }
