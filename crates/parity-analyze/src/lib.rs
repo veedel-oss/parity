@@ -67,9 +67,9 @@ enum Cmd {
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         format: Format,
-        /// Give up when the run takes longer than this, not counting the start with its password prompts (suffixes s, m, h) [default: no limit]
-        #[arg(long, value_name = "TIME", value_parser = parse_time)]
-        max_time: Option<Duration>,
+        /// Give up when the run takes longer than this, at least 10m, not counting the start with its password prompts (suffixes s, m, h)
+        #[arg(long, value_name = "TIME", default_value = max_time::DEFAULT, value_parser = parse_time)]
+        max_time: Duration,
         /// When to colour the list and the error messages
         #[arg(long, value_enum, value_name = "WHEN", default_value = "auto")]
         color: When,
@@ -162,9 +162,9 @@ struct CompareArgs {
     /// Output format
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
-    /// Give up when the run takes longer than this, not counting the start with its password prompts (suffixes s, m, h) [default: no limit]
-    #[arg(long, value_name = "TIME", value_parser = parse_time)]
-    max_time: Option<Duration>,
+    /// Give up when the run takes longer than this, at least 10m, not counting the start with its password prompts (suffixes s, m, h)
+    #[arg(long, value_name = "TIME", default_value = max_time::DEFAULT, value_parser = parse_time)]
+    max_time: Duration,
     /// When to colour the report and the error messages
     #[arg(long, value_enum, value_name = "WHEN", default_value = "auto")]
     color: When,
@@ -194,12 +194,10 @@ fn parse_time(s: &str) -> std::result::Result<Duration, String> {
             let n: u64 = s.strip_suffix(suffix)?.parse().ok()?;
             n.checked_mul(*seconds)
         })
-        .filter(|&seconds| seconds > 0)
         .map(Duration::from_secs)
+        .filter(|&time| time >= max_time::LOWEST)
         .ok_or_else(|| {
-            format!(
-                "invalid time '{s}': a whole number above 0 with the suffix s, m or h, such as 90m"
-            )
+            format!("invalid time '{s}': a whole number with the suffix s, m or h, at least 10m")
         })
 }
 
@@ -445,13 +443,16 @@ mod tests {
     #[test]
     fn times() {
         let seconds = |s| parse_time(s).map(|t| t.as_secs());
-        assert_eq!(seconds("90s"), Ok(90));
+        assert_eq!(seconds("700s"), Ok(700));
         assert_eq!(seconds("90m"), Ok(5400));
         assert_eq!(seconds("4h"), Ok(14_400));
-        // Without a suffix, some would mean minutes. At 0 no run would ever finish.
+        assert_eq!(seconds("10m"), Ok(600));
+        // Without a suffix, some would mean minutes.
         for s in [
+            "599s",
+            "9m",
+            "0h",
             "90",
-            "0s",
             "",
             "h",
             "-1h",
@@ -461,22 +462,22 @@ mod tests {
             "99999999999999999h",
         ] {
             let e = format!(
-                "invalid time '{s}': a whole number above 0 with the suffix s, m or h, such as 90m"
+                "invalid time '{s}': a whole number with the suffix s, m or h, at least 10m"
             );
             assert_eq!(seconds(s), Err(e));
         }
     }
 
     #[test]
-    fn max_time_is_off_by_default() {
-        let hour = Some(Duration::from_secs(3600));
-        assert_eq!(compare_args(&["a", "b"]).max_time, None);
+    fn max_time_option() {
+        let [default, hour] = [20, 60].map(Duration::from_mins);
+        assert_eq!(compare_args(&["a", "b"]).max_time, default);
         assert_eq!(compare_args(&["--max-time", "1h", "a", "b"]).max_time, hour);
         let packages = |args: &[&str]| match parse(args).unwrap().cmd {
             Cmd::Packages { max_time, .. } => max_time,
             _ => panic!(),
         };
-        assert_eq!(packages(&["packages", "a"]), None);
+        assert_eq!(packages(&["packages", "a"]), default);
         assert_eq!(packages(&["packages", "--max-time", "60m", "a"]), hour);
         // Every answer to ping has a limit of its own.
         assert!(parse(&["ping", "--max-time", "1h", "a"]).is_err());

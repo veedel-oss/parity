@@ -128,7 +128,7 @@ Each failure gets its own message:
 | a target that sends nothing for 10 minutes after its hello | the CLI, which writes a line to stderr after each silent minute before that ([collect-mode.md](collect-mode.md#signs-of-life)) |
 | an answer that repeats itself, comes out of order or is over a limit | the CLI; what it refuses is in [protocol.md](protocol.md#session) |
 | a target that closes its output, but does not end within 10 seconds | the CLI, which then kills ssh |
-| a run that takes longer than `--max-time` | the CLI, which then kills ssh; the message names no target, as the CLI cannot know which one is to blame |
+| a run that takes longer than `--max-time`, by default 20 minutes | the CLI, which then kills ssh; the message names no target, as the CLI cannot know which one is to blame |
 
 ## Protocol
 

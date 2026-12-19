@@ -96,7 +96,7 @@ parity compare targets --become su host-a host-b
 | `--max-diff-size SIZE` | Larger files get no content diff, at most `64M`. Default: `1M` |
 | `--no-diff` | No content diffs |
 | `--with-mtime` | Also report differing modification times |
-| `--max-time TIME` | Give up when the run takes longer, for example `90m` or `4h`. The start with its password prompts does not count. Default: no limit |
+| `--max-time TIME` | Give up when the run takes longer, at least `10m`. The start with its password prompts does not count. A slow or very large target can need more than the default, for example `4h`. Default: `20m` |
 | `--format json` | JSON for scripts instead of the report, an object that starts with `version` |
 | `--color WHEN` | Colours: `auto` (default) colours the report and error messages on a terminal, unless `NO_COLOR` is set; `always` also into a pipe, for example for `less -R`; `never` |
 | `--become METHOD` | How to become root on the targets: `sudo` (default), `su`, or `none` if you log in as root |
