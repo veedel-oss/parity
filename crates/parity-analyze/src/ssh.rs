@@ -3,7 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write as _};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -167,35 +167,63 @@ fn direct_args(opts: &ConnArgs, target: &str, remote: &str) -> Vec<OsString> {
     ssh_args(opts, &extra, target, remote)
 }
 
+// How long to wait for the last lines of the remote stderr.
+const STDERR_LIMIT: Duration = Duration::from_secs(1);
+
 // Keeps the last lines of the remote stderr for error messages while
 // forwarding all of it to the local stderr.
 #[derive(Debug)]
-struct StderrForward(Option<JoinHandle<Vec<String>>>);
+struct StderrForward {
+    thread: Option<JoinHandle<()>>,
+    lines: Arc<Mutex<Lines>>,
+}
+
+#[derive(Debug, Default)]
+struct Lines {
+    last: Vec<String>,
+    // No line is shown any more.
+    ended: bool,
+}
 
 impl StderrForward {
-    fn start(hostname: &str, r: impl Read + Send + 'static) -> Self {
+    fn start(
+        hostname: &str,
+        r: impl Read + Send + 'static,
+        mut out: impl Write + Send + 'static,
+    ) -> Self {
         let hostname = hostname.to_string();
-        StderrForward(Some(std::thread::spawn(move || {
-            let mut last = Vec::new();
+        let lines = Arc::new(Mutex::new(Lines::default()));
+        let shared = Arc::clone(&lines);
+        let thread = std::thread::spawn(move || {
             for line in BufReader::new(r).split(b'\n') {
                 let Ok(line) = line else { break };
                 let line = String::from_utf8_lossy(&line).trim_end().to_string();
-                let _ = writeln!(std::io::stderr(), "[{hostname}] {line}");
-                last.push(line);
-                if last.len() > 20 {
-                    last.remove(0);
+                let mut lines = shared.lock().expect("no thread panics with the lock");
+                if lines.ended {
+                    break;
+                }
+                let _ = writeln!(out, "[{hostname}] {line}");
+                lines.last.push(line);
+                if lines.last.len() > 20 {
+                    lines.last.remove(0);
                 }
             }
-            last
-        })))
+        });
+        StderrForward {
+            thread: Some(thread),
+            lines,
+        }
     }
 
-    // The lines kept, none from the second call on.
+    // The lines kept, none from the second call on. A process that outlives ssh, such as a proxy, can hold the stream open: it does not hold
+    // the CLI up, and what it still writes does not get into the report.
     fn finish(&mut self) -> Vec<String> {
-        self.0
-            .take()
-            .and_then(|t| t.join().ok())
-            .unwrap_or_default()
+        if let Some(t) = self.thread.take() {
+            ends_within(STDERR_LIMIT, || t.is_finished());
+        }
+        let mut lines = self.lines.lock().expect("no thread panics with the lock");
+        lines.ended = true;
+        std::mem::take(&mut lines.last)
     }
 }
 
@@ -476,7 +504,11 @@ impl Connection {
     ) -> Connection {
         let stdin = child.stdin.take().map(BufWriter::new);
         let stdout = BufReader::new(Watched::new(child.stdout.take().expect("piped")));
-        let stderr = StderrForward::start(hostname, child.stderr.take().expect("piped"));
+        let stderr = StderrForward::start(
+            hostname,
+            child.stderr.take().expect("piped"),
+            std::io::stderr(),
+        );
         Connection {
             hostname: hostname.to_string(),
             ssh: Ssh(Arc::new(Process {
@@ -557,7 +589,11 @@ impl Connection {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
-        let mut stderr = StderrForward::start(hostname, child.stderr.take().expect("piped"));
+        let mut stderr = StderrForward::start(
+            hostname,
+            child.stderr.take().expect("piped"),
+            std::io::stderr(),
+        );
         let status = child
             .wait()
             .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
@@ -686,11 +722,13 @@ impl Connection {
     pub(crate) fn close(mut self) -> Result<()> {
         self.end()?;
         drop(self.stdin.take());
-        if self.ssh.ends() {
-            self.stderr.finish();
-        } else {
-            // All answers are here, so the run goes on.
+        let ended = self.ssh.ends();
+        if !ended {
             self.ssh.kill();
+        }
+        self.stderr.finish();
+        if !ended {
+            // All answers are here, so the run goes on.
             let _ = writeln!(
                 std::io::stderr(),
                 "{} did not end the session within {} seconds, so parity ended ssh",
@@ -1080,9 +1118,27 @@ mod tests {
             .map(|i| format!("line {i}  \n"))
             .collect::<Vec<_>>()
             .concat();
-        let mut f = StderrForward::start("t", std::io::Cursor::new(text.into_bytes()));
+        let r = std::io::Cursor::new(text.into_bytes());
+        let mut f = StderrForward::start("t", r, std::io::sink());
         let want: Vec<String> = (5..25).map(|i| format!("line {i}")).collect();
         assert_eq!(f.finish(), want);
+        assert_eq!(f.finish(), [""; 0]);
+    }
+
+    // A process that outlives ssh holds stderr open, and writes a line after the end.
+    #[test]
+    fn stderr_shows_nothing_after_the_end() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let (mut shown, out) = std::io::pipe().unwrap();
+        w.write_all(b"before\n").unwrap();
+        let mut f = StderrForward::start("t", r, out);
+        assert_eq!(f.finish(), ["before"]);
+        w.write_all(b"after\n").unwrap();
+        // The thread ends and closes `out`.
+        drop(w);
+        let mut text = String::new();
+        shown.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "[t] before\n");
     }
 
     #[test]
