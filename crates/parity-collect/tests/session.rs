@@ -94,7 +94,7 @@ fn config() -> Config {
     }
 }
 
-// Stands still, except in `ticking`. A session runs in the thread of its test, so each test has its own.
+// Stands still, except in `ticking` and `always_due`. A session runs in the thread of its test, so each test has its own.
 thread_local!(static CLOCK: Cell<Instant> = Cell::new(Instant::now()));
 
 // The clock goes on by 5 seconds with every check for the end of the session, and only then.
@@ -103,6 +103,17 @@ fn ticking(config: Config) -> Config {
         output_closed: || {
             CLOCK.set(CLOCK.get() + Duration::from_secs(5));
             false
+        },
+        ..config
+    }
+}
+
+// A sign of life is due every time collect mode looks at the clock.
+fn always_due(config: Config) -> Config {
+    Config {
+        now: || {
+            CLOCK.set(CLOCK.get() + Duration::from_secs(60));
+            CLOCK.get()
         },
         ..config
     }
@@ -1715,6 +1726,56 @@ fn the_scan_for_hard_links_shows_that_it_is_alive() {
     );
 }
 
+// After each of the 3 chunks, and after the file.
+#[test]
+fn hash_files_looks_at_the_clock_after_every_chunk() {
+    let t = TempDir::new("hashdue");
+    let f = std::fs::File::create(t.path("f")).unwrap();
+    f.set_len(3 << 16).unwrap();
+    let req = hash_request(vec![t.bytes("f")], u64::MAX, vec![]);
+    let (r, _, resp) = session_in(&always_due(config()), &[req, Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    assert_eq!(resp[..4], [const { Response::Alive }; 4]);
+    assert!(matches!(&resp[4..], [Response::Hashes(_), Response::Bye]));
+}
+
+// For the path, for each of the 3 names while the directory is read, and for each of them again when the walk looks at it.
+#[test]
+fn walk_looks_at_the_clock_after_every_name() {
+    let t = TempDir::new("walkdue");
+    for name in ["f1", "f2", "f3"] {
+        std::fs::write(t.path(name), b"").unwrap();
+    }
+    let req = WalkRequest {
+        path: t.bytes(""),
+        ..Default::default()
+    };
+    let (r, _, resp) = session_in(&always_due(config()), &[Request::Walk(req), Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    assert_eq!(resp[..7], [const { Response::Alive }; 7]);
+    assert!(matches!(
+        &resp[7..],
+        [Response::Entries(_), Response::WalkEnd, Response::Bye]
+    ));
+}
+
+// No pattern reaches a name in the directory, so the clock is looked at only while it is read.
+#[test]
+fn the_scan_for_hard_links_looks_at_the_clock_after_every_name_it_reads() {
+    let t = TempDir::new("scandue");
+    for name in ["f1", "f2", "plain"] {
+        std::fs::write(t.path(name), name).unwrap();
+    }
+    let req = read_request(t.bytes("plain"), 100, vec![t.pattern("x/y")], false);
+    let (r, _, resp) = session_in(&always_due(scanning(&t)), &[req, Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    assert_eq!(resp[..3], [const { Response::Alive }; 3]);
+    assert!(matches!(
+        &resp[3..],
+        [Response::Chunk(_), Response::ChunkEnd, Response::Bye]
+    ));
+}
+
 // 3 checks, 15 seconds in all, but never 10 seconds after a batch.
 #[test]
 fn an_answer_restarts_the_time() {
@@ -1736,14 +1797,9 @@ fn an_answer_restarts_the_time() {
 #[test]
 fn no_sign_of_life_after_the_session_has_ended() {
     let t = fixture("closedalive");
-    // A sign of life is due at every check.
     let closed = Config {
         output_closed: || true,
-        now: || {
-            CLOCK.set(CLOCK.get() + Duration::from_secs(60));
-            CLOCK.get()
-        },
-        ..config()
+        ..always_due(config())
     };
     let req = hash_request(vec![t.bytes("big")], u64::MAX, vec![]);
     let (r, _, resp) = session_in(&closed, &[req, Request::End]);

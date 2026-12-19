@@ -213,14 +213,11 @@ pub(crate) fn hash(
     out: &mut Output<'_>,
 ) -> io::Result<Result<[u8; 16], OpenError>> {
     let mut h = Xxh3::new();
-    let mut chunks = 0u32;
+    let mut chunks = 0;
     let read = read_chunks(file, max, buf, |b| {
         h.update(b);
-        chunks = chunks.wrapping_add(1);
-        if chunks.is_multiple_of(256) {
-            out.checkpoint()?;
-        }
-        Ok(())
+        chunks += 1;
+        out.step(chunks, 256)
     })?;
     Ok(read.map(|()| h.digest128().to_be_bytes()))
 }

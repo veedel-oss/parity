@@ -128,7 +128,7 @@ impl Sensitive {
         out: &mut Output<'_>,
         linked: &mut HashSet<(u64, u64)>,
     ) -> io::Result<()> {
-        let Ok((dir, names)) = sys::Dir::read(fd, &mut || out.checkpoint())? else {
+        let Ok((dir, names)) = sys::Dir::read(fd, &mut |n| out.step(n, sys::NAMES_CHECK))? else {
             return Ok(());
         };
         for name in names {

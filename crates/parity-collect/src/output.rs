@@ -44,15 +44,28 @@ impl<'a> Output<'a> {
         self.write(&r.encode())
     }
 
-    // Every long loop calls this: collect mode exits soon after the session ends, not only at its next write, and shows that it is
-    // alive, but only while its work goes on (docs/collect-mode.md, Signs of life).
+    // Every long loop calls this or `step`: collect mode exits soon after the session ends, not only at its next write, and shows that
+    // it is alive, but only while its work goes on (docs/collect-mode.md, Signs of life).
     pub(crate) fn checkpoint(&mut self) -> io::Result<()> {
         if (self.closed)() {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "session closed"));
         }
-        if (self.now)() - self.written >= ALIVE_AFTER {
+        if self.alive_due() {
             self.send(&Response::Alive)?;
         }
         Ok(())
+    }
+
+    // After step `n` of a loop whose steps mostly cost less than the system call of a checkpoint, but can each take long: a checkpoint
+    // at every `every`-th step, and whenever a sign of life is due.
+    pub(crate) fn step(&mut self, n: usize, every: usize) -> io::Result<()> {
+        if n.is_multiple_of(every) || self.alive_due() {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    fn alive_due(&self) -> bool {
+        (self.now)() - self.written >= ALIVE_AFTER
     }
 }

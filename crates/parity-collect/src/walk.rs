@@ -16,7 +16,7 @@ pub(crate) const MAX_EXCLUDES: usize = 4096;
 pub(crate) const MAX_BATCH: u32 = 1000;
 pub(crate) const DEFAULT_BATCH: u32 = 500;
 // Names between two checkpoints, in a walk that does not hash.
-const CLOSED_CHECK: u32 = 32;
+const CLOSED_CHECK: usize = 32;
 
 // Walks for a request that `check` accepted, with the excludes it returned. Returns only write errors and the end of the
 // session; problems with the file system are reported over `out`.
@@ -37,7 +37,7 @@ pub(crate) fn walk(
         batch: Vec::with_capacity(batch_size),
         batch_size,
         hash_buf: vec![0; fs::HASH_BUF],
-        unchecked: 0,
+        names: 0,
         out,
     };
     w.walk_from(&req.path)?;
@@ -62,8 +62,8 @@ struct Walker<'a, 'b> {
     batch_size: usize,
     // Reused for every file that is hashed.
     hash_buf: Vec<u8>,
-    // Names since the last checkpoint.
-    unchecked: u32,
+    // Counts the names for `Output::step`.
+    names: usize,
     out: &'a mut Output<'b>,
 }
 
@@ -79,12 +79,8 @@ impl Walker<'_, '_> {
     // For every name the walk looks at, also one that is excluded or has vanished. The checkpoint is a system call, as much as an entry
     // costs whose file is not read: reading one can take long, so `hash` asks for it.
     fn step(&mut self) -> io::Result<()> {
-        self.unchecked += 1;
-        if self.unchecked >= CLOSED_CHECK {
-            self.unchecked = 0;
-            self.out.checkpoint()?;
-        }
-        Ok(())
+        self.names += 1;
+        self.out.step(self.names, CLOSED_CHECK)
     }
 
     fn push(&mut self, e: Entry) -> io::Result<()> {
@@ -190,7 +186,7 @@ impl Walker<'_, '_> {
         covered: bool,
         known: &mut KnownFs,
     ) -> io::Result<()> {
-        let (dir, names) = match sys::Dir::read(fd, &mut || self.out.checkpoint())? {
+        let (dir, names) = match sys::Dir::read(fd, &mut |n| self.out.step(n, sys::NAMES_CHECK))? {
             Ok(x) => x,
             Err(e) => return self.error(p, e),
         };
@@ -270,7 +266,7 @@ impl Walker<'_, '_> {
             return Ok(HashState::TooLarge);
         }
         // The session is checked after this entry (`push`).
-        self.unchecked = CLOSED_CHECK;
+        self.names = CLOSED_CHECK - 1;
         let (mut file, _) = match fs::open_regular_at(dir, name, max, Some(known)) {
             Ok(x) => x,
             Err(e) => return Ok(hash_error(e)),

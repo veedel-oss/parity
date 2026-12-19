@@ -123,10 +123,10 @@ The CLI checks the binary itself, in the target's shell, before every session ru
 
 ## End of a session
 
-Collect mode exits on the end of its input and on a failed write. During long work it also polls stdout for a hangup and ends the session then: after every file it read for a hash and every 16 MiB of one, before every name that the scan for hard links looks at, after every 4096 names while it reads a directory, and after every 32 names a walk looks at otherwise, as the poll costs as much as an entry whose file is not read.
+Collect mode exits on the end of its input and on a failed write. During long work it also polls stdout for a hangup and ends the session then: after every file it read for a hash and every 16 MiB of one, before every name that the scan for hard links looks at, after every 4096 names while it reads a directory, and after every 32 names a walk looks at otherwise, as the poll costs as much as an entry whose file is not read. It also polls before every sign of life.
 
 ## Signs of life
 
-While collect mode works on a request, it sends `Alive` when its last message is 10 seconds old, so that the CLI can tell a slow target from one that hangs. It looks at the time in its loops, where it polls for the end of the session. So if a step hangs in the kernel, for example a `stat` on a network mount whose server is gone, the signs of life stop too. A thread of its own would go on sending them.
+While collect mode works on a request, it sends `Alive` when its last message is 10 seconds old, so that the CLI can tell a slow target from one that hangs. It looks at the time in its loops, after every name and every 64 KiB of a file it hashes, so that work which goes on, however slowly, shows. If a step hangs in the kernel, for example a `stat` on a network mount whose server is gone, the signs of life stop too. A thread of its own would go on sending them.
 
 The CLI gives up on a target that sends nothing for 10 minutes, also in the middle of a message, and the run ends with an error. The time starts with the hello and again with everything that comes, and it counts only while the CLI waits for this target. A password prompt comes before the hello, so it can wait as long as it needs. The error comes only when the other target has finished its walk, or its current batch of hashes, or is given up too. So two silent targets can take 20 minutes, and a silent target next to a slow one longer. Why the limit is on the silence: [decisions.md](decisions.md#reading-the-target).

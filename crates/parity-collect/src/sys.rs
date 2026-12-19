@@ -144,15 +144,15 @@ pub(crate) fn lgetxattr(path: &CStr, name: &CStr) -> io::Result<Vec<u8>> {
 // good for `openat` and `fstatat` until the value is dropped: `as_fd` lends it for no longer.
 pub(crate) struct Dir(*mut libc::DIR);
 
-// A directory can have millions of names, and reading them can take long on a slow disk.
-const NAMES_CHECK: usize = 4096;
+// Names between two checkpoints while a directory is read: it can have millions, which can take long on a slow disk.
+pub(crate) const NAMES_CHECK: usize = 4096;
 
 impl Dir {
     // Takes the directory `fd` and returns it with its names, without `.` and `..`, sorted bytewise. The outer error comes from
-    // `check`, called after every `NAMES_CHECK` names, the inner one from reading the directory.
+    // `check`, called after every name with their number so far, the inner one from reading the directory.
     pub(crate) fn read(
         fd: OwnedFd,
-        check: &mut dyn FnMut() -> io::Result<()>,
+        check: &mut dyn FnMut(usize) -> io::Result<()>,
     ) -> io::Result<io::Result<(Dir, Vec<CString>)>> {
         // SAFETY: fd is a valid directory fd we own.
         let d = unsafe { libc::fdopendir(fd.as_raw_fd()) };
@@ -168,7 +168,7 @@ impl Dir {
 
     fn names(
         &self,
-        check: &mut dyn FnMut() -> io::Result<()>,
+        check: &mut dyn FnMut(usize) -> io::Result<()>,
     ) -> io::Result<io::Result<Vec<CString>>> {
         let d = self.0;
         let mut names = Vec::new();
@@ -191,9 +191,7 @@ impl Dir {
             let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) };
             if name.to_bytes() != b"." && name.to_bytes() != b".." {
                 names.push(name.to_owned());
-                if names.len().is_multiple_of(NAMES_CHECK) {
-                    check()?;
-                }
+                check(names.len())?;
             }
         }
         // Names are unique, so the order is that of a stable sort.
