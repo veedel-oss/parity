@@ -17,6 +17,7 @@ mod files;
 pub mod packages;
 mod report;
 mod ssh;
+mod watched;
 
 use client::{Client, on_both};
 use color::{Colors, Style, When};

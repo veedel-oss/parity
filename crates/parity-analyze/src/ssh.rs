@@ -6,7 +6,7 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write as _};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
 
 use clap::{Args, ValueEnum};
@@ -21,6 +21,7 @@ use rand::{RngExt, SeedableRng};
 use crate::client::Client;
 use crate::error::{Error, Result, bail};
 use crate::files::show;
+use crate::watched::Watched;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Become {
@@ -253,7 +254,7 @@ pub(crate) struct Connection {
     pub hostname: String,
     child: Child,
     stdin: Option<BufWriter<ChildStdin>>,
-    stdout: BufReader<ChildStdout>,
+    stdout: BufReader<Watched>,
     stderr: StderrForward,
     _control: Option<ControlPath>,
     pub remote: Hello,
@@ -345,7 +346,7 @@ impl Connection {
         control: Option<ControlPath>,
     ) -> Connection {
         let stdin = child.stdin.take().map(BufWriter::new);
-        let stdout = BufReader::new(child.stdout.take().expect("piped"));
+        let stdout = BufReader::new(Watched::new(child.stdout.take().expect("piped")));
         let stderr = StderrForward::start(hostname, child.stderr.take().expect("piped"));
         Connection {
             hostname: hostname.to_string(),
