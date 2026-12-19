@@ -390,7 +390,7 @@ fn collect(a: &CompareArgs, file_opts: FileOptions) -> Result<(Option<PackageDif
     let mut ca = Connection::open(&a.target_a, &a.conn)?;
     let mut cb = Connection::open(&a.target_b, &a.conn)?;
     let ssh = [ca.ssh.clone(), cb.ssh.clone()];
-    let hosts = [ca.hostname.clone(), cb.hostname.clone()];
+    let targets = [ca.hostname.clone(), cb.hostname.clone()];
     let check_packages = a.check.contains(&Check::Packages);
     within(
         a.max_time,
@@ -401,7 +401,7 @@ fn collect(a: &CompareArgs, file_opts: FileOptions) -> Result<(Option<PackageDif
             let packages = check_packages
                 .then(|| {
                     let lists = on_both(&mut [&mut ca, &mut cb], Connection::packages)?;
-                    compare_packages(&lists, &hosts, true)
+                    compare_packages(&lists, &targets, true)
                 })
                 .transpose()?;
             let filesystem = files::compare([&mut ca, &mut cb], &file_opts)?;
@@ -412,18 +412,18 @@ fn collect(a: &CompareArgs, file_opts: FileOptions) -> Result<(Option<PackageDif
     )
 }
 
-fn no_packages(hosts: &[&str]) -> String {
+fn no_packages(targets: &[&str]) -> String {
     format!(
         "{} {} no dpkg packages; package collection supports Debian-based systems only",
-        hosts.join(" and "),
-        if hosts.len() == 1 { "has" } else { "have" }
+        targets.join(" and "),
+        if targets.len() == 1 { "has" } else { "have" }
     )
 }
 
 // An error if a target has no dpkg packages. WITH_FILES: the run also compares the file systems.
 fn compare_packages(
     lists: &[PackageList; 2],
-    hosts: &[String; 2],
+    targets: &[String; 2],
     with_files: bool,
 ) -> Result<PackageDiff> {
     if let [Some(a), Some(b)] = lists {
@@ -431,9 +431,9 @@ fn compare_packages(
     }
     let missing: Vec<&str> = lists
         .iter()
-        .zip(hosts)
+        .zip(targets)
         .filter(|(list, _)| list.is_none())
-        .map(|(_, host)| host.as_str())
+        .map(|(_, t)| t.as_str())
         .collect();
     let hint = if with_files {
         "; '--check filesystem' leaves the packages out"
