@@ -28,7 +28,7 @@ pub(crate) trait Client {
     // The next message, also a sign of life.
     fn recv_any(&mut self) -> Result<Response>;
 
-    // The next message of an answer.
+    // The next message of an answer that can take long.
     fn recv(&mut self) -> Result<Response> {
         loop {
             match self.recv_any()? {
@@ -41,10 +41,23 @@ pub(crate) trait Client {
     fn ping(&mut self) -> Result<()> {
         let nonce = random_nonce()?;
         self.send(&Request::Ping { nonce })?;
-        match self.recv()? {
+        match self.recv_any()? {
             Response::Pong { nonce: n } if n == nonce => Ok(()),
             other => bail!(
                 "unexpected answer from {} to ping: {}",
+                self.hostname(),
+                kind(&other)
+            ),
+        }
+    }
+
+    // Asks collect mode to end the session.
+    fn end(&mut self) -> Result<()> {
+        self.send(&Request::End)?;
+        match self.recv_any()? {
+            Response::Bye => Ok(()),
+            other => bail!(
+                "unexpected answer from {} to the end request: {}",
                 self.hostname(),
                 kind(&other)
             ),
@@ -244,7 +257,7 @@ fn refused(hostname: &str, message: &str) -> String {
 }
 
 // What an error shows of an unexpected answer: never its content, which can be megabytes.
-pub(crate) fn kind(answer: &Response) -> &'static str {
+fn kind(answer: &Response) -> &'static str {
     match answer {
         Response::Pong { .. } => "Pong",
         Response::Bye => "Bye",
@@ -388,10 +401,12 @@ mod tests {
     #[test]
     fn a_sign_of_life_is_no_answer() {
         let mut c = FakeConnection::new("a", |r| match r {
-            Request::Ping { nonce } => vec![
+            Request::ReadFile(_) => vec![
                 Response::Alive,
                 Response::Alive,
-                Response::Pong { nonce: *nonce },
+                Response::Chunk(b"ab".to_vec()),
+                Response::Alive,
+                Response::ChunkEnd,
             ],
             Request::Walk(_) => vec![
                 Response::Alive,
@@ -401,7 +416,7 @@ mod tests {
             ],
             _ => vec![],
         });
-        c.ping().unwrap();
+        assert_eq!(c.read_file(read(4)).unwrap().unwrap(), b"ab");
         let mut items = 0;
         c.walk(WalkRequest::default(), |_| items += 1).unwrap();
         assert_eq!(items, 1);
@@ -421,6 +436,23 @@ mod tests {
         });
         let e = other.ping().unwrap_err();
         assert_eq!(e.0, "unexpected answer from a to ping: Pong");
+    }
+
+    #[test]
+    fn end_wants_only_a_bye() {
+        let end = |answers: Vec<Response>| {
+            let mut c = FakeConnection::new("a", move |r| match r {
+                Request::End => answers.clone(),
+                other => panic!("unexpected request {other:?}"),
+            });
+            c.end().map_err(|e| e.0)
+        };
+        assert_eq!(end(vec![Response::Bye]), Ok(()));
+        // Else a target could answer forever.
+        assert_eq!(
+            end(vec![Response::Alive, Response::Bye]),
+            Err("unexpected answer from a to the end request: Alive".into())
+        );
     }
 
     #[test]
@@ -444,6 +476,7 @@ mod tests {
             (Response::WalkEnd, "WalkEnd"),
             (error, "Error"),
             (Response::Hashes(vec![]), "Hashes"),
+            (Response::Alive, "Alive"),
         ] {
             let mut c = FakeConnection::new("a", move |_| vec![answer.clone()]);
             let e = c.ping().unwrap_err();

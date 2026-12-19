@@ -18,7 +18,7 @@ use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
 
-use crate::client::{Client, kind};
+use crate::client::Client;
 use crate::error::{Error, Result, bail};
 use crate::files::show;
 
@@ -528,15 +528,7 @@ impl Connection {
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn close(mut self) -> Result<()> {
-        self.send(&Request::End)?;
-        match self.recv()? {
-            Response::Bye => {}
-            other => bail!(
-                "unexpected answer from {} to the end request: {}",
-                self.hostname,
-                kind(&other)
-            ),
-        }
+        self.end()?;
         drop(self.stdin.take());
         let _ = self.child.wait();
         self.stderr.finish();

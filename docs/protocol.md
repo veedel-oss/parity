@@ -40,6 +40,6 @@ Then the CLI sends requests, and collect mode answers each in order:
 | `ReadFile` | the content of one regular file in chunks of 256 KiB, at most 64 MiB, or an error |
 | `End` | `Bye`, and the session ends |
 
-While collect mode works on a request, it also sends `Alive` at most every 10 seconds, before or between the messages of any answer ([collect-mode.md](collect-mode.md#signs-of-life)). The CLI skips it.
+While collect mode works on a request, it also sends `Alive` at most every 10 seconds, before or between the messages of the answer ([collect-mode.md](collect-mode.md#signs-of-life)). The CLI skips it. Only `Ping` and `End` are answered at once: there, `Alive` is an unexpected answer.
 
 The CLI may send requests before it has read the answers to earlier ones, but only as many bytes as the pipes on the way hold: collect mode reads the next request only after it wrote the whole answer to the one before. A request that cannot be decoded ends the session. The fields of every message are in [message.rs](../crates/parity-proto/src/message.rs).
