@@ -1,6 +1,6 @@
 //! Validation of paths received from the CLI.
 
-pub(crate) const MAX_PATH: usize = 4096;
+use parity_proto::MAX_PATH;
 
 pub(crate) fn too_long(p: &[u8]) -> bool {
     p.len() > MAX_PATH
@@ -9,10 +9,10 @@ pub(crate) fn too_long(p: &[u8]) -> bool {
 // Accepts only absolute, normalised paths: no empty, `.` or `..`
 // components, no trailing slash (except for `/` itself), no NUL bytes.
 pub(crate) fn validate(p: &[u8]) -> Result<(), String> {
-    let show = String::from_utf8_lossy(p);
     if too_long(p) {
-        return Err(format!("path too long: {show}"));
+        return Err(format!("path too long: {} bytes", p.len()));
     }
+    let show = String::from_utf8_lossy(p);
     if p.first() != Some(&b'/') {
         return Err(format!("path is not absolute: {show}"));
     }
@@ -48,6 +48,7 @@ pub(crate) fn join(parent: &[u8], name: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parity_proto::MAX_TEXT;
 
     #[test]
     fn longest_path() {
@@ -89,6 +90,17 @@ mod tests {
             assert!(validate(p).is_err(), "{p:?}");
         }
         assert!(validate(&[b'/'; MAX_PATH + 1]).is_err());
+    }
+
+    // Else the CLI refuses the answer.
+    #[test]
+    fn an_error_fits_in_a_text() {
+        for n in [MAX_PATH, MAX_PATH + 1, 1 << 20] {
+            let p = [b"/".as_slice(), &vec![0xff; n - 2], b"/"].concat();
+            assert_eq!(p.len(), n);
+            let e = validate(&p).unwrap_err();
+            assert!(e.len() <= MAX_TEXT, "{n}: {}", e.len());
+        }
     }
 
     #[test]

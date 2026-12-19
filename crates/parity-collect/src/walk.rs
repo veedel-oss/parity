@@ -5,7 +5,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use parity_proto::pattern::{Decision, RuleSet};
-use parity_proto::{Entry, FileKind, HashState, Response, WalkRequest};
+use parity_proto::{Entry, FileKind, HashState, MAX_ENTRIES, Response, WalkRequest};
 
 use crate::fs::{self, KnownFs, OpenError};
 use crate::output::Output;
@@ -13,8 +13,7 @@ use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
 pub(crate) const MAX_EXCLUDES: usize = 4096;
-pub(crate) const MAX_BATCH: u32 = 1000;
-pub(crate) const DEFAULT_BATCH: u32 = 500;
+const DEFAULT_BATCH: usize = 500;
 // Names between two checkpoints, in a walk that does not hash.
 const CLOSED_CHECK: usize = 32;
 
@@ -28,8 +27,8 @@ pub(crate) fn walk(
 ) -> io::Result<()> {
     let batch_size = match req.batch_size {
         0 => DEFAULT_BATCH,
-        n => n.min(MAX_BATCH),
-    } as usize;
+        n => (n as usize).min(MAX_ENTRIES),
+    };
     let mut w = Walker {
         req,
         excludes,

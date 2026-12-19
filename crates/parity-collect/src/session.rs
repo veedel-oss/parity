@@ -6,8 +6,8 @@ use std::os::fd::AsFd;
 use std::time::Instant;
 
 use parity_proto::{
-    ErrorKind, HashFilesRequest, Hello, MAX_DPKG_STATUS, MAX_REQUEST_FRAME, PROTOCOL, Request,
-    Response, read_frame,
+    ErrorKind, HashFilesRequest, Hello, MAX_DPKG_STATUS, MAX_HASHES, MAX_REQUEST_FRAME, PROTOCOL,
+    Request, Response, read_frame,
 };
 
 use crate::fs::{self, LastDir, OpenError};
@@ -181,9 +181,6 @@ fn error(kind: ErrorKind, message: impl Into<String>) -> Response {
 // Why a file was not opened or read, as the answers give it.
 type Reason = (ErrorKind, String);
 
-// Hashes in one message.
-const HASH_BATCH: usize = 500;
-
 // Opens the regular file at the validated path `p` with `open`, unless it is sensitive.
 fn open_allowed(
     p: &[u8],
@@ -208,7 +205,7 @@ fn open_allowed(
 fn hash_files(r: &HashFilesRequest, sensitive: &Sensitive, out: &mut Output<'_>) -> io::Result<()> {
     let mut buf = vec![0; fs::HASH_BUF];
     let mut dir = LastDir::default();
-    for paths in r.paths.chunks(HASH_BATCH) {
+    for paths in r.paths.chunks(MAX_HASHES) {
         let mut answers = Vec::with_capacity(paths.len());
         for p in paths {
             let answer = match open_allowed(p, sensitive, || dir.open_regular(p, r.max_size)) {

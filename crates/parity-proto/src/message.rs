@@ -1,7 +1,9 @@
 //! Messages and their encoding.
 
 use crate::codec::{Decoder, Encoder};
-use crate::{Error, MAGIC, MAX_READ, PROTOCOL, Protocol};
+use crate::{
+    Error, MAGIC, MAX_ENTRIES, MAX_ERROR_PATH, MAX_HASHES, MAX_PATH, MAX_READ, PROTOCOL, Protocol,
+};
 
 // First message in each direction of a session.
 //
@@ -356,9 +358,9 @@ impl Response {
             2 => Response::Bye,
             3 => Response::Chunk(d.bytes()?),
             4 => Response::ChunkEnd,
-            5 => Response::Entries(d.list(decode_entry)?),
+            5 => Response::Entries(d.list_up_to("batch", MAX_ENTRIES, decode_entry)?),
             6 => Response::WalkError {
-                path: d.bytes()?,
+                path: d.bytes_up_to("path", MAX_ERROR_PATH)?,
                 message: d.str()?,
             },
             7 => Response::WalkEnd,
@@ -366,7 +368,7 @@ impl Response {
                 kind: error_kind_from_tag(d.u8()?)?,
                 message: d.str()?,
             },
-            9 => Response::Hashes(d.list(decode_hash)?),
+            9 => Response::Hashes(d.list_up_to("batch", MAX_HASHES, decode_hash)?),
             10 => Response::Alive,
             tag => {
                 return Err(Error::UnknownTag {
@@ -498,7 +500,7 @@ fn encode_entry(e: &mut Encoder, x: &Entry) {
 
 fn decode_entry(d: &mut Decoder<'_>) -> Result<Entry, Error> {
     Ok(Entry {
-        path: d.bytes()?,
+        path: d.bytes_up_to("path", MAX_PATH)?,
         kind: kind_from_tag(d.u8()?)?,
         mode: d.u32()?,
         uid: d.u32()?,
@@ -507,7 +509,7 @@ fn decode_entry(d: &mut Decoder<'_>) -> Result<Entry, Error> {
         mtime: d.opt(decode_time)?,
         ctime: d.opt(decode_time)?,
         ino: d.opt(Decoder::u64)?,
-        link_target: d.opt(Decoder::bytes)?,
+        link_target: d.opt(|d| d.bytes_up_to("link target", MAX_PATH))?,
         rdev: d.opt(Decoder::u64)?,
         hash: match d.u8()? {
             0 => HashState::None,
@@ -746,6 +748,50 @@ mod tests {
         assert!(Response::decode(&[9, 0, 0, 0, 1, 2]).is_err());
         assert!(Request::decode(&[2, 0]).is_err());
         assert!(Request::decode(&[]).is_err());
+    }
+
+    // What the CLI refuses, as no collector sends it: docs/protocol.md, Session.
+    #[test]
+    fn responses_over_a_limit_are_refused() {
+        let refused = |r: &Response| match Response::decode(&r.encode()) {
+            Ok(decoded) => {
+                assert_eq!(&decoded, r);
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        };
+        let over = |what: &str, n: usize| Some(format!("{what} exceeds the limit: {n}"));
+        let with = |change: &dyn Fn(&mut Entry)| {
+            let mut e = entry();
+            change(&mut e);
+            Response::Entries(vec![e])
+        };
+
+        let path = |n| with(&|e| e.path = vec![b'a'; n]);
+        assert_eq!(refused(&path(4096)), None);
+        assert_eq!(refused(&path(4097)), over("path", 4097));
+        let link = |n| with(&|e| e.link_target = Some(vec![b'a'; n]));
+        assert_eq!(refused(&link(4096)), None);
+        assert_eq!(refused(&link(4097)), over("link target", 4097));
+        let error = |path, text| Response::WalkError {
+            path: vec![b'a'; path],
+            message: "a".repeat(text),
+        };
+        assert_eq!(refused(&error(8192, 16_384)), None);
+        assert_eq!(refused(&error(8193, 1)), over("path", 8193));
+
+        let entries = |n| Response::Entries(vec![entry(); n]);
+        assert_eq!(refused(&entries(1000)), None);
+        assert_eq!(refused(&entries(1001)), over("batch", 1001));
+        let failed = |text| Err((ErrorKind::Io, "a".repeat(text)));
+        let hashes = |n| Response::Hashes(vec![failed(1); n]);
+        assert_eq!(refused(&hashes(500)), None);
+        assert_eq!(refused(&hashes(501)), over("batch", 501));
+
+        // Every text has the same limit.
+        let text = over("text", 16_385);
+        assert_eq!(refused(&error(1, 16_385)), text);
+        assert_eq!(refused(&Response::Hashes(vec![failed(16_385)])), text);
     }
 
     #[test]

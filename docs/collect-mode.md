@@ -16,6 +16,8 @@ Every path from the CLI must be absolute and normalised: no empty, `.` or `..` c
 | entries in a batch | 1000 |
 | hashes in a batch | 500 |
 | a link target | 4096 bytes, so a batch always fits in a frame |
+| the path of an error | 8192 bytes, as a name can make a path too long |
+| a text, such as an error message | 16 KiB |
 | a file sent with `ReadFile` | 64 MiB |
 | the dpkg status database | 256 MiB |
 

@@ -57,6 +57,21 @@ pub const MAX_READ: u64 = 64 * 1024 * 1024;
 // Largest dpkg status database sent for a [`Request::DpkgStatus`].
 pub const MAX_DPKG_STATUS: u64 = 256 * 1024 * 1024;
 
+// Entries in one message.
+pub const MAX_ENTRIES: usize = 1000;
+
+// Hashes in one message.
+pub const MAX_HASHES: usize = 500;
+
+// Longest path, and longest target of a symlink: PATH_MAX of Linux.
+pub const MAX_PATH: usize = 4096;
+
+// Longest path of an error: a name in a directory whose path is as long as it can be.
+pub const MAX_ERROR_PATH: usize = 2 * MAX_PATH;
+
+// Longest text, such as an error message. One can quote a path, with three bytes for each that is not UTF-8.
+pub const MAX_TEXT: usize = 16 * 1024;
+
 // Age of its last message at which collect mode sends [`Response::Alive`], so never more often: the CLI counts on that.
 pub const ALIVE_AFTER: Duration = Duration::from_secs(10);
 
@@ -67,6 +82,8 @@ pub enum Error {
     // The stream ended in the middle of a frame.
     Truncated,
     FrameTooLarge(usize),
+    // A path, text or batch is longer than the sender may make it.
+    OverLimit { what: &'static str, n: usize },
     // The payload ended before the message was complete.
     ShortMessage,
     TrailingBytes,
@@ -81,6 +98,7 @@ impl std::fmt::Display for Error {
             Error::Io(e) => write!(f, "{e}"),
             Error::Truncated => write!(f, "stream ended in the middle of a frame"),
             Error::FrameTooLarge(n) => write!(f, "frame of {n} bytes exceeds the limit"),
+            Error::OverLimit { what, n } => write!(f, "{what} exceeds the limit: {n}"),
             Error::ShortMessage => write!(f, "message is incomplete"),
             Error::TrailingBytes => write!(f, "message has trailing bytes"),
             Error::UnknownTag { what, tag } => write!(f, "unknown {what} tag {tag}"),
@@ -131,6 +149,12 @@ mod tests {
         assert_eq!(CHUNK_SIZE, 256 << 10);
         assert_eq!(MAX_READ, 64 << 20);
         assert_eq!(MAX_DPKG_STATUS, 256 << 20);
+        assert_eq!(MAX_ENTRIES, 1000);
+        assert_eq!(MAX_HASHES, 500);
+        assert_eq!(MAX_PATH, 4096);
+        assert_eq!(MAX_ERROR_PATH, 8192);
+        assert_eq!(MAX_TEXT, 16 << 10);
+        assert_eq!(ALIVE_AFTER, Duration::from_secs(10));
     }
 
     #[test]

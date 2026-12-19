@@ -1,6 +1,6 @@
 //! The encoding of `docs/protocol.md`.
 
-use crate::Error;
+use crate::{Error, MAX_TEXT};
 
 #[derive(Debug, Default)]
 pub struct Encoder {
@@ -114,8 +114,16 @@ impl<'a> Decoder<'a> {
         let n = self.u32()? as usize;
         Ok(self.raw(n)?.to_vec())
     }
+    // `what` names them in the error.
+    pub fn bytes_up_to(&mut self, what: &'static str, max: usize) -> Result<Vec<u8>, Error> {
+        let b = self.bytes()?;
+        if b.len() > max {
+            return Err(Error::OverLimit { what, n: b.len() });
+        }
+        Ok(b)
+    }
     pub fn str(&mut self) -> Result<String, Error> {
-        String::from_utf8(self.bytes()?).map_err(|_| Error::InvalidUtf8)
+        String::from_utf8(self.bytes_up_to("text", MAX_TEXT)?).map_err(|_| Error::InvalidUtf8)
     }
     pub fn opt<T>(
         &mut self,
@@ -132,9 +140,20 @@ impl<'a> Decoder<'a> {
     }
     pub fn list<T>(
         &mut self,
+        f: impl FnMut(&mut Self) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
+        self.list_up_to("list", usize::MAX, f)
+    }
+    pub fn list_up_to<T>(
+        &mut self,
+        what: &'static str,
+        max: usize,
         mut f: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
         let n = self.u32()? as usize;
+        if n > max {
+            return Err(Error::OverLimit { what, n });
+        }
         let mut v = Vec::with_capacity(preallocate::<T>(n, self.buf.len()));
         for _ in 0..n {
             v.push(f(self)?);
