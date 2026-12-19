@@ -71,7 +71,7 @@ Either way such a login can read as root what collect mode sends: the content of
 
 ### Two sessions over one connection
 
-With `--become none`, one session runs `parity-collect`. With sudo or su, the prompt needs a terminal, but the protocol must not pass through one. So the CLI opens two sessions over one SSH connection, with OpenSSH connection multiplexing and a private control socket on the workstation:
+With `--become none`, one session runs `parity-collect`. Its ssh can use a shared connection of the user, but never becomes one (`ControlMaster=no`): other sessions over it would end with the run. With sudo or su, the prompt needs a terminal, but the protocol must not pass through one. So the CLI opens two sessions over one SSH connection, with OpenSSH connection multiplexing and a private control socket on the workstation:
 
 ```
 workstation                           target

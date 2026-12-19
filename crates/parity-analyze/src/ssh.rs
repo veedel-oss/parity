@@ -161,6 +161,12 @@ pub(crate) fn ssh_args(
     a
 }
 
+// As a shared master, this ssh would carry other sessions of the user, and they would end with it.
+fn direct_args(opts: &ConnArgs, target: &str, remote: &str) -> Vec<OsString> {
+    let extra = ["-T", "-o", "ControlMaster=no"].map(OsStr::new);
+    ssh_args(opts, &extra, target, remote)
+}
+
 // Keeps the last lines of the remote stderr for error messages while
 // forwarding all of it to the local stderr.
 #[derive(Debug)]
@@ -491,8 +497,7 @@ impl Connection {
 
     fn open_direct(target: &str, hostname: &str, opts: &ConnArgs) -> Result<Connection> {
         let remote = run_command(&opts.parity_collect_path, &[]);
-        let args = ssh_args(opts, &[OsStr::new("-T")], target, &remote);
-        let child = Self::spawn(hostname, args)?;
+        let child = Self::spawn(hostname, direct_args(opts, target, &remote))?;
         Ok(Self::from_child(hostname, opts, child, None))
     }
 
@@ -880,6 +885,31 @@ mod tests {
                 "-T",
                 "--",
                 "user@host",
+                "parity-collect"
+            ]
+        );
+    }
+
+    // ssh takes the first value, so an option of the user wins.
+    #[test]
+    fn direct_session_is_no_shared_master() {
+        let opts = ConnArgs {
+            become_: Become::None,
+            parity_collect_path: "parity-collect".into(),
+            ssh_config: None,
+            ssh_options: vec!["ControlMaster=ask".into()],
+        };
+        let a = direct_args(&opts, "root@host", "parity-collect");
+        assert_eq!(
+            a,
+            [
+                "-o",
+                "ControlMaster=ask",
+                "-T",
+                "-o",
+                "ControlMaster=no",
+                "--",
+                "root@host",
                 "parity-collect"
             ]
         );
