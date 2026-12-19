@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write as _};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -299,11 +300,39 @@ fn ends_within(limit: Duration, mut ended: impl FnMut() -> bool) -> bool {
     }
 }
 
+// The ssh process of a connection, which another thread can kill.
+#[derive(Debug, Clone)]
+pub(crate) struct Ssh(Arc<Mutex<Child>>);
+
+// Not unit tested: a real ssh process, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+impl Ssh {
+    fn child(&self) -> MutexGuard<'_, Child> {
+        self.0.lock().expect("no thread panics with the lock")
+    }
+
+    // Whether it ends by itself. A target can keep it open for as long as it likes.
+    fn ends(&self) -> bool {
+        ends_within(END_LIMIT, || !matches!(self.child().try_wait(), Ok(None)))
+    }
+
+    // None while it runs.
+    fn status(&self) -> Option<ExitStatus> {
+        self.child().try_wait().ok().flatten()
+    }
+
+    pub(crate) fn kill(&self) {
+        let mut child = self.child();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 // A running collect mode on one target.
 #[derive(Debug)]
 pub(crate) struct Connection {
     pub hostname: String,
-    child: Child,
+    pub ssh: Ssh,
     stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<Watched>,
     stderr: StderrForward,
@@ -402,7 +431,7 @@ impl Connection {
         let stderr = StderrForward::start(hostname, child.stderr.take().expect("piped"));
         Connection {
             hostname: hostname.to_string(),
-            child,
+            ssh: Ssh(Arc::new(Mutex::new(child))),
             stdin,
             stdout,
             stderr,
@@ -524,7 +553,7 @@ impl Connection {
         drop(self.stdin.take());
         // A write can fail while answers to earlier requests still come: ssh ends only when they are read.
         let mut error = drain(&mut self.stdout, &self.hostname);
-        if error.is_none() && !self.ssh_ends() {
+        if error.is_none() && !self.ssh.ends() {
             error = Some(Error(format!(
                 "parity-collect on {} closed its output, but did not end",
                 self.hostname
@@ -532,11 +561,10 @@ impl Connection {
         }
         if let Some(e) = error {
             // Without stdin, the drop does not end ssh.
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            self.ssh.kill();
             return e;
         }
-        let status = self.child.wait().ok();
+        let status = self.ssh.status();
         let lines = self.stderr.finish();
         classify_exit(&self.hostname, &self.parity_collect_path, status, &lines)
     }
@@ -547,8 +575,7 @@ impl Connection {
         // Close our end first, so nothing that still holds the session's
         // pipes on our side (a proxy, a relay) waits for input forever.
         drop(self.stdin.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.ssh.kill();
         self.stderr.finish();
     }
 
@@ -604,25 +631,17 @@ impl Connection {
         Ok(())
     }
 
-    // Whether ssh ends by itself. A target can keep it open for as long as it likes.
-    // Not unit tested: waits for a real ssh process, e2e tests.
-    #[cfg_attr(test, mutants::skip)]
-    fn ssh_ends(&mut self) -> bool {
-        ends_within(END_LIMIT, || !matches!(self.child.try_wait(), Ok(None)))
-    }
-
     // Ends the session cleanly and waits for ssh to exit.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn close(mut self) -> Result<()> {
         self.end()?;
         drop(self.stdin.take());
-        if self.ssh_ends() {
+        if self.ssh.ends() {
             self.stderr.finish();
         } else {
             // All answers are here, so the run goes on.
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            self.ssh.kill();
             let _ = writeln!(
                 std::io::stderr(),
                 "{} did not end the session within {} seconds, so parity ended ssh",
@@ -664,8 +683,7 @@ impl Drop for Connection {
             // Not closed cleanly: closing stdin ends collect mode on the
             // target, killing ssh makes sure nothing is left behind.
             drop(self.stdin.take());
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            self.ssh.kill();
         }
     }
 }

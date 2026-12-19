@@ -96,6 +96,7 @@ parity compare targets --become su host-a host-b
 | `--max-diff-size SIZE` | Larger files get no content diff, at most `64M`. Default: `1M` |
 | `--no-diff` | No content diffs |
 | `--with-mtime` | Also report differing modification times |
+| `--max-time TIME` | Give up when the run takes longer, for example `90m` or `4h`. The start with its password prompts does not count. Default: no limit |
 | `--format json` | JSON for scripts instead of the report, an object that starts with `version` |
 | `--color WHEN` | Colours: `auto` (default) colours the report and error messages on a terminal, unless `NO_COLOR` is set; `always` also into a pipe, for example for `less -R`; `never` |
 | `--become METHOD` | How to become root on the targets: `sudo` (default), `su`, or `none` if you log in as root |
@@ -106,7 +107,7 @@ parity compare targets --become su host-a host-b
 
 Exit codes of `parity compare targets`, as with `diff`: 0 identical, 1 differences found, 2 error (the comparison could not be completed).
 
-`parity ping <target>` checks that `parity-collect` starts on a target and answers. `parity packages <target>` lists the installed packages of one target, and takes `--format` and `--color` too. Both take the `--become`, `--parity-collect-path` and ssh options. `parity <command> --help` shows all options.
+`parity ping <target>` checks that `parity-collect` starts on a target and answers. `parity packages <target>` lists the installed packages of one target, and takes `--format`, `--color` and `--max-time` too. Both take the `--become`, `--parity-collect-path` and ssh options. `parity <command> --help` shows all options.
 
 The [rules of the command line](docs/architecture.md#command-line) say what stays the same in every command.
 

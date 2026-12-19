@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
+use std::time::Duration;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use parity_proto::{Hello, SensitivePolicy};
@@ -14,6 +15,7 @@ mod color;
 mod default;
 mod error;
 mod files;
+mod max_time;
 pub mod packages;
 mod report;
 mod ssh;
@@ -23,8 +25,9 @@ use client::{Client, on_both};
 use color::{Colors, Style, When};
 use error::{Error, Result};
 use files::FileOptions;
+use max_time::within;
 use report::{Outcome, Report};
-use ssh::{ConnArgs, Connection};
+use ssh::{ConnArgs, Connection, Ssh};
 
 use default::DEFAULT_FS_EXCLUDES;
 
@@ -64,6 +67,9 @@ enum Cmd {
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         format: Format,
+        /// Give up when the run takes longer than this, not counting the start with its password prompts (suffixes s, m, h) [default: no limit]
+        #[arg(long, value_name = "TIME", value_parser = parse_time)]
+        max_time: Option<Duration>,
         /// When to colour the list and the error messages
         #[arg(long, value_enum, value_name = "WHEN", default_value = "auto")]
         color: When,
@@ -156,6 +162,9 @@ struct CompareArgs {
     /// Output format
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
+    /// Give up when the run takes longer than this, not counting the start with its password prompts (suffixes s, m, h) [default: no limit]
+    #[arg(long, value_name = "TIME", value_parser = parse_time)]
+    max_time: Option<Duration>,
     /// When to colour the report and the error messages
     #[arg(long, value_enum, value_name = "WHEN", default_value = "auto")]
     color: When,
@@ -176,6 +185,22 @@ fn parse_size(s: &str) -> std::result::Result<u64, String> {
         .ok()
         .and_then(|n| n.checked_mul(mul))
         .ok_or_else(|| format!("invalid size '{s}'"))
+}
+
+fn parse_time(s: &str) -> std::result::Result<Duration, String> {
+    [("s", 1), ("m", 60), ("h", 3600)]
+        .iter()
+        .find_map(|(suffix, seconds)| {
+            let n: u64 = s.strip_suffix(suffix)?.parse().ok()?;
+            n.checked_mul(*seconds)
+        })
+        .filter(|&seconds| seconds > 0)
+        .map(Duration::from_secs)
+        .ok_or_else(|| {
+            format!(
+                "invalid time '{s}': a whole number above 0 with the suffix s, m or h, such as 90m"
+            )
+        })
 }
 
 impl Cmd {
@@ -272,13 +297,21 @@ fn run(cli: Cli) -> Result<u8> {
         Cmd::Packages {
             conn,
             format,
+            max_time,
             color,
             target,
         } => {
             let mut c = Connection::open(&target, &conn)?;
-            let list = c.dpkg_packages()?;
-            let hostname = c.hostname.clone();
-            c.close()?;
+            let (hostname, ssh) = (c.hostname.clone(), c.ssh.clone());
+            let list = within(
+                max_time,
+                || ssh.kill(),
+                move || {
+                    let list = c.dpkg_packages()?;
+                    c.close()?;
+                    Ok(list)
+                },
+            )?;
             let Some(list) = list else {
                 return Err(Error(format!(
                     "{hostname} has no dpkg database; package collection supports Debian-based systems only"
@@ -347,13 +380,29 @@ fn compare_targets(a: &CompareArgs) -> Result<u8> {
     let mut ca = Connection::open(&a.target_a, opts)?;
     let mut cb = Connection::open(&a.target_b, opts)?;
     let targets = [ca.hostname.clone(), cb.hostname.clone()];
-    let mut notes = Vec::new();
+    let ssh = [ca.ssh.clone(), cb.ssh.clone()];
+    let check_packages = a.check.contains(&Check::Packages);
 
-    let packages = if a.check.contains(&Check::Packages) {
-        let lists = on_both(&mut [&mut ca, &mut cb], Client::dpkg_packages)?;
-        if let [Some(x), Some(y)] = &lists {
-            Some(packages::compare(x, y))
-        } else {
+    let (lists, filesystem) = within(
+        a.max_time,
+        || ssh.iter().for_each(Ssh::kill),
+        move || {
+            let lists = check_packages
+                .then(|| on_both(&mut [&mut ca, &mut cb], Client::dpkg_packages))
+                .transpose()?;
+            let filesystem = file_opts
+                .map(|o| files::compare([&mut ca, &mut cb], &o))
+                .transpose()?;
+            ca.close()?;
+            cb.close()?;
+            Ok((lists, filesystem))
+        },
+    )?;
+
+    let mut notes = Vec::new();
+    let packages = match &lists {
+        Some([Some(x), Some(y)]) => Some(packages::compare(x, y)),
+        Some(lists) => {
             let missing: Vec<&str> = lists
                 .iter()
                 .zip(&targets)
@@ -366,16 +415,8 @@ fn compare_targets(a: &CompareArgs) -> Result<u8> {
             ));
             None
         }
-    } else {
-        None
-    };
-
-    let filesystem = match &file_opts {
-        Some(o) => Some(files::compare([&mut ca, &mut cb], o)?),
         None => None,
     };
-    ca.close()?;
-    cb.close()?;
 
     let report = Report::new(targets, packages, filesystem, notes);
     let text = match a.format {
@@ -399,6 +440,46 @@ mod tests {
         assert_eq!(parse_size("1g"), Ok(1 << 30));
         assert!(parse_size("x").is_err());
         assert!(parse_size("99999999999G").is_err());
+    }
+
+    #[test]
+    fn times() {
+        let seconds = |s| parse_time(s).map(|t| t.as_secs());
+        assert_eq!(seconds("90s"), Ok(90));
+        assert_eq!(seconds("90m"), Ok(5400));
+        assert_eq!(seconds("4h"), Ok(14_400));
+        // Without a suffix, some would mean minutes. At 0 no run would ever finish.
+        for s in [
+            "90",
+            "0s",
+            "",
+            "h",
+            "-1h",
+            "1.5h",
+            "4d",
+            "4ü",
+            "99999999999999999h",
+        ] {
+            let e = format!(
+                "invalid time '{s}': a whole number above 0 with the suffix s, m or h, such as 90m"
+            );
+            assert_eq!(seconds(s), Err(e));
+        }
+    }
+
+    #[test]
+    fn max_time_is_off_by_default() {
+        let hour = Some(Duration::from_secs(3600));
+        assert_eq!(compare_args(&["a", "b"]).max_time, None);
+        assert_eq!(compare_args(&["--max-time", "1h", "a", "b"]).max_time, hour);
+        let packages = |args: &[&str]| match parse(args).unwrap().cmd {
+            Cmd::Packages { max_time, .. } => max_time,
+            _ => panic!(),
+        };
+        assert_eq!(packages(&["packages", "a"]), None);
+        assert_eq!(packages(&["packages", "--max-time", "60m", "a"]), hour);
+        // Every answer to ping has a limit of its own.
+        assert!(parse(&["ping", "--max-time", "1h", "a"]).is_err());
     }
 
     // Fails with the given error, on writing or only on flushing.
@@ -649,9 +730,9 @@ mod tests {
             }
         }
         // --become, --parity-collect-path, --ssh-config and --ssh-option on three
-        // commands, --format and --color on two and 8 options of compare
-        // targets only, for each of the three shells.
-        assert_eq!(checked, 3 * (4 * 3 + 2 * 2 + 8));
+        // commands, --max-time, --format and --color on two and 8 options of
+        // compare targets only, for each of the three shells.
+        assert_eq!(checked, 3 * (4 * 3 + 3 * 2 + 8));
     }
 
     #[test]

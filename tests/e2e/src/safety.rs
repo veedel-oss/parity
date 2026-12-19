@@ -1,6 +1,6 @@
 //! What Parity must never do to a target: change access times, or leave a
-//! process behind, also after Ctrl-C. `Vms::run_test` checks for processes
-//! after every test that runs alone.
+//! process behind, also after Ctrl-C or the end of `--max-time`.
+//! `Vms::run_test` checks for processes after every test that runs alone.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{scope, sleep};
@@ -22,7 +22,16 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         Access::AloneWithoutScenario,
         no_processes_left_after_ctrl_c,
     ),
+    (
+        "no_processes_left_after_max_time",
+        Access::AloneWithoutScenario,
+        no_processes_left_after_max_time,
+    ),
 ];
+
+/// A sparse file on both VMs, 64 GB so that hashing takes seconds even with XXH3.
+const BIG: (&str, &str) = ("truncate -s 64G /opt/big", "rm -f /opt/big");
+const HASH_BIG: &str = "compare targets --check filesystem --max-hash-size 128G vm1 vm2";
 
 /// relatime updates access times older than a day, so they are set back
 /// first: then any read would show.
@@ -54,15 +63,14 @@ fn access_times_unchanged(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// Ctrl-C while collect mode hashes a sparse file, 64 GB so that hashing
-/// takes seconds even with XXH3 and Ctrl-C arrives before it ends. It depends
-/// on timing, so not finishing within the timeout is reported, but is no
-/// failure.
+/// Ctrl-C while collect mode hashes the big file, so that Ctrl-C arrives
+/// before it ends. It depends on timing, so not finishing within the timeout
+/// is reported, but is no failure.
 fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
     const TIMEOUT: Duration = Duration::from_secs(120);
     let _big = NAMES
         .iter()
-        .map(|vm| vms.change(vm, "truncate -s 64G /opt/big", "rm -f /opt/big"))
+        .map(|vm| vms.change(vm, BIG.0, BIG.1))
         .collect::<Result<Vec<_>, _>>()?;
     let hashing = AtomicBool::new(false);
     let finished = AtomicBool::new(false);
@@ -76,7 +84,7 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
             hashing.store(true, Ordering::SeqCst);
         });
         let outcome = vms
-            .parity("compare targets --check filesystem --max-hash-size 128G vm1 vm2")
+            .parity(HASH_BIG)
             .password("testerpw")
             .password("testerpw")
             .interrupt_when(&hashing)
@@ -94,5 +102,20 @@ fn no_processes_left_after_ctrl_c(vms: &Vms) -> Result<(), Failed> {
     };
     // 128 + SIGINT; `Vms::run_test` checks for processes.
     out.exit(130)?;
+    Ok(())
+}
+
+/// The time starts after both passwords, so it ends while collect mode walks or hashes.
+fn no_processes_left_after_max_time(vms: &Vms) -> Result<(), Failed> {
+    let _big = NAMES
+        .iter()
+        .map(|vm| vms.change(vm, BIG.0, BIG.1))
+        .collect::<Result<Vec<_>, _>>()?;
+    vms.parity(&format!("{HASH_BIG} --max-time 1s"))
+        .password("testerpw")
+        .password("testerpw")
+        .run()?
+        .exit(2)?
+        .line("parity: the run took longer than --max-time allows")?;
     Ok(())
 }

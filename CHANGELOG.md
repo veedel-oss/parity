@@ -12,6 +12,7 @@ First release.
 - A file that changes, vanishes or becomes another type before it is hashed is listed as such, in the report and in JSON, and counts as a difference.
 - A target that sends nothing for 10 minutes after `parity-collect` started there ends the run with an error, with a line on stderr after each minute before that. A target that is only slow does not.
 - A target whose answer repeats itself, comes out of order or is over a limit of the protocol ends the run with an error that names it.
+- `--max-time` sets a limit on a run of `compare targets` or `packages`, for example `--max-time 4h`, also for a target that only looks slow or very large. There is none by default.
 - A target that stays connected after the last answer does not hold the report back: the CLI ends ssh after 10 seconds, with a line on stderr.
 - Packages are read from the dpkg database including pending journal entries (`/var/lib/dpkg/updates`), as `dpkg-query` sees them; version, architecture and the full status (for example a package on hold) are compared.
 - Before asking for a target's password, the CLI checks that `parity-collect` on that target speaks a protocol it can use, and says what to install or upgrade otherwise.

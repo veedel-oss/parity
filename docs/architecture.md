@@ -128,6 +128,7 @@ Each failure gets its own message:
 | a target that sends nothing for 10 minutes after its hello | the CLI, which writes a line to stderr after each silent minute before that ([collect-mode.md](collect-mode.md#signs-of-life)) |
 | an answer that repeats itself, comes out of order or is over a limit | the CLI; what it refuses is in [protocol.md](protocol.md#session) |
 | a target that closes its output, but does not end within 10 seconds | the CLI, which then kills ssh |
+| a run that takes longer than `--max-time` | the CLI, which then kills ssh; the message names no target, as the CLI cannot know which one is to blame |
 
 ## Protocol
 
@@ -239,6 +240,7 @@ The commands and options are fixed for the first release: renaming or removing o
 | `--with-mtime`, not `--compare-mtime` | the option does not repeat the command |
 | `--reveal-sensitive-metadata` | says in its name that it discloses something, since a size can give away the length of a secret; it never includes the hash |
 | `--color WHEN` | named and valued as in `ls`, `grep` and `git`: `auto`, `always`, `never`; the value is required, so `--color always` works as `--format json` does, where GNU tools need `--color=always` |
+| `--max-time TIME` | named as in `curl`; the suffix `s`, `m` or `h` is required, since a number alone could mean seconds or minutes |
 
 ### Completions
 
