@@ -22,8 +22,7 @@ pub(crate) enum WalkItem {
     Error { path: Vec<u8>, message: String },
 }
 
-// More signs of life than the time allows. The clock of this machine stands still while it sleeps, and those that the target sent meanwhile
-// arrive at once. It can also be slower than the clock of the target.
+// More signs of life than the time allows: docs/protocol.md, Session.
 const SPARE_SIGNS: u64 = 1000;
 
 // Counts the signs of life in a session. Not the time between two of them: after a pause in the network, several arrive at once.
@@ -46,26 +45,52 @@ impl SignsOfLife {
     }
 }
 
-// The last path of a walk, and whether it came with an error.
-#[derive(Default)]
-struct Position(Option<(Vec<u8>, bool)>);
+// How far a walk has come.
+struct Position {
+    start: Vec<u8>,
+    // The last path, and whether it came with an error.
+    last: Option<(Vec<u8>, bool)>,
+}
 
 impl Position {
-    // Goes on to `path` if it comes later in the walk. The error of a directory that cannot be read comes after its entry.
-    fn advance(&mut self, path: &[u8], error: bool) -> bool {
-        if let Some((last, last_error)) = &self.0
-            && files::path_cmp(last, path)
-                .then(last_error.cmp(&error))
-                .is_ge()
-        {
-            return false;
+    fn new(start: &[u8]) -> Self {
+        Position {
+            start: start.to_vec(),
+            last: None,
         }
-        let (last, last_error) = self.0.get_or_insert_default();
+    }
+
+    // Goes on to `path` if the walk can come there next.
+    fn advance(&mut self, path: &[u8], error: bool) -> bool {
+        let next = match &self.last {
+            None => path == self.start,
+            // The error of a directory that cannot be read comes after its entry.
+            Some((last, last_error)) if last == path => error && !last_error,
+            Some((last, _)) => follows(last, path, &self.start),
+        };
+        let (last, last_error) = self.last.get_or_insert_default();
         last.clear();
         last.extend_from_slice(path);
         *last_error = error;
-        true
+        next
     }
+}
+
+// Whether a walk from `start` can come from `last` to `path`: to a name in `last` or in a directory above it. So each directory comes before
+// what is below it, and the report cannot take far more memory than the messages (`files::add_parents`).
+fn follows(last: &[u8], path: &[u8], start: &[u8]) -> bool {
+    let Some(slash) = path.iter().rposition(|&c| c == b'/') else {
+        return false;
+    };
+    // Without the slash after it, so `/` is empty here.
+    let (parent, name) = (&path[..slash], &path[slash + 1..]);
+    parent != b"/"
+        && name != b"."
+        && name != b".."
+        && !name.contains(&0)
+        && files::is_within(path, start)
+        && files::is_within(last, parent)
+        && files::path_cmp(last, path).is_lt()
 }
 
 // A session with collect mode: its connection passes one message at a time, the requests are built on that.
@@ -260,10 +285,13 @@ pub(crate) trait Client {
         self.send(&Request::HashFiles(req))?;
         while open > 0 {
             match self.recv()? {
+                Response::Hashes(v) if v.is_empty() => {
+                    bail!("{} sent an empty batch of hashes", self.hostname())
+                }
                 Response::Hashes(v) => {
                     open = match open.checked_sub(v.len()) {
-                        Some(n) if !v.is_empty() => n,
-                        _ => bail!("{} sent hashes nobody asked for", self.hostname()),
+                        Some(n) => n,
+                        None => bail!("{} sent hashes nobody asked for", self.hostname()),
                     };
                     v.into_iter().try_for_each(&mut sink)?;
                 }
@@ -280,23 +308,27 @@ pub(crate) trait Client {
         Ok(())
     }
 
-    // Streams the walk to `sink` batch by batch. Each message has to go on in the order of the walk: the comparison relies on it, and else a
-    // target could answer forever.
+    // Streams the walk to `sink` batch by batch. Each message has to go on in the order of the walk: the comparison and the dpkg journal rely
+    // on it, and else a target could answer forever.
     fn walk(&mut self, req: WalkRequest, mut sink: impl FnMut(WalkItem)) -> Result<()> {
+        let mut position = Position::new(&req.path);
         self.send(&Request::Walk(req))?;
-        let mut position = Position::default();
         loop {
-            let (item, in_order) = match self.recv()? {
+            let item = match self.recv()? {
                 Response::Entries(v) if v.is_empty() => {
                     bail!("{} sent an empty batch of entries", self.hostname())
                 }
                 Response::Entries(v) => {
-                    let in_order = v.iter().all(|e| position.advance(&e.path, false));
-                    (WalkItem::Entries(v), in_order)
+                    if let Some(e) = v.iter().find(|e| !position.advance(&e.path, false)) {
+                        bail!("{}", not_in_order(self.hostname(), &e.path));
+                    }
+                    WalkItem::Entries(v)
                 }
                 Response::WalkError { path, message } => {
-                    let in_order = position.advance(&path, true);
-                    (WalkItem::Error { path, message }, in_order)
+                    if !position.advance(&path, true) {
+                        bail!("{}", not_in_order(self.hostname(), &path));
+                    }
+                    WalkItem::Error { path, message }
                 }
                 Response::WalkEnd => return Ok(()),
                 Response::Error { message, .. } => {
@@ -308,12 +340,16 @@ pub(crate) trait Client {
                     kind(&other)
                 ),
             };
-            if !in_order {
-                bail!("{} sent a walk that is not in order", self.hostname());
-            }
             sink(item);
         }
     }
+}
+
+fn not_in_order(hostname: &str, path: &[u8]) -> String {
+    format!(
+        "{hostname} sent a walk that is not in order, at {}",
+        files::show(path)
+    )
 }
 
 fn refused(hostname: &str, message: &str) -> String {
@@ -457,6 +493,25 @@ mod tests {
         }
     }
 
+    fn walk_from(start: &str) -> WalkRequest {
+        WalkRequest {
+            path: start.into(),
+            ..WalkRequest::default()
+        }
+    }
+
+    fn entries(paths: &[&str]) -> Response {
+        let entry = |p: &&str| entry(p.as_bytes(), FileKind::Directory);
+        Response::Entries(paths.iter().map(entry).collect())
+    }
+
+    fn walk_error(path: &str) -> Response {
+        Response::WalkError {
+            path: path.into(),
+            message: "denied".into(),
+        }
+    }
+
     // Three answers in two batches.
     fn hashes() -> [HashResult; 3] {
         let state = entry(b"/f", FileKind::Regular).state().unwrap();
@@ -485,7 +540,7 @@ mod tests {
             ],
             Request::Walk(_) => vec![
                 Response::Alive,
-                Response::Entries(vec![entry(b"/f", FileKind::Regular)]),
+                entries(&["/"]),
                 Response::Alive,
                 Response::WalkEnd,
             ],
@@ -493,7 +548,7 @@ mod tests {
         });
         assert_eq!(c.read_file(read(4)).unwrap().unwrap(), b"ab");
         let mut items = 0;
-        c.walk(WalkRequest::default(), |_| items += 1).unwrap();
+        c.walk(walk_from("/"), |_| items += 1).unwrap();
         assert_eq!(items, 1);
     }
 
@@ -504,7 +559,7 @@ mod tests {
             let mut c = FakeConnection::new("a", move |_| vec![answer.clone(); 100_000]);
             request(&mut c).map_err(|e| e.0)
         };
-        let walk = |c: &mut FakeConnection| c.walk(WalkRequest::default(), |_| {});
+        let walk = |c: &mut FakeConnection| c.walk(walk_from("/"), |_| {});
         let read_file = |c: &mut FakeConnection| c.read_file(read(4)).map(|_| ());
         let packages = |c: &mut FakeConnection| c.dpkg_packages().map(|_| ());
         let hash = |c: &mut FakeConnection| {
@@ -529,56 +584,91 @@ mod tests {
         let batch = Err("a sent an empty batch of entries".to_string());
         assert_eq!(endless(Response::Entries(vec![]), &walk), batch);
 
-        let order = Err("a sent a walk that is not in order".to_string());
-        let same_entry = Response::Entries(vec![entry(b"/f", FileKind::Regular)]);
-        assert_eq!(endless(same_entry, &walk), order);
-        let same_error = Response::WalkError {
-            path: b"/f".to_vec(),
-            message: "denied".into(),
-        };
-        assert_eq!(endless(same_error, &walk), order);
+        let hashes = Err("a sent an empty batch of hashes".to_string());
+        assert_eq!(endless(Response::Hashes(vec![]), &hash), hashes);
+
+        let order = Err("a sent a walk that is not in order, at /".to_string());
+        assert_eq!(endless(entries(&["/"]), &walk), order);
+        assert_eq!(endless(walk_error("/"), &walk), order);
     }
 
     #[test]
     fn a_walk_comes_in_order() {
-        let entries = |paths: &[&str]| {
-            let entry = |p: &&str| entry(p.as_bytes(), FileKind::Directory);
-            Response::Entries(paths.iter().map(entry).collect())
-        };
-        let error = |path: &str| Response::WalkError {
-            path: path.into(),
-            message: "denied".into(),
-        };
-        // How many messages reach the sink, and whether the walk ends well.
-        let walk = |answers: &[Response]| {
+        // How many messages reach the sink, and the path that ends the walk.
+        let walk = |start: &str, answers: &[Response]| {
             let mut answers = answers.to_vec();
             answers.push(Response::WalkEnd);
             let mut c = FakeConnection::new("a", move |_| answers.clone());
             let mut items = 0;
-            let r = c.walk(WalkRequest::default(), |_| items += 1);
-            (items, r.is_ok())
+            let r = c.walk(walk_from(start), |_| items += 1);
+            let refused = "a sent a walk that is not in order, at ";
+            let path = r
+                .err()
+                .map(|e| e.0.strip_prefix(refused).unwrap().to_string());
+            (items, path)
         };
+        let refused = |items, path: &str| (items, Some(path.to_string()));
 
         // By component: `/a/b` comes before `/a.b`, although `.` is the smaller byte.
         let all = ["/", "/a", "/a/b", "/a.b", "/b"];
-        assert_eq!(walk(&[entries(&all)]), (1, true));
-        assert_eq!(walk(&all.map(|p| entries(&[p]))), (5, true));
-        assert_eq!(walk(&all.map(error)), (5, true));
+        assert_eq!(walk("/", &[entries(&all)]), (1, None));
+        assert_eq!(walk("/", &all.map(|p| entries(&[p]))), (5, None));
+        assert_eq!(walk("/", &all.map(walk_error)), (5, None));
         // A directory that cannot be read: its error comes after its entry.
-        let unreadable = [entries(&["/", "/a"]), error("/a"), entries(&["/b"])];
-        assert_eq!(walk(&unreadable), (3, true));
+        let unreadable = [entries(&["/", "/a"]), walk_error("/a"), entries(&["/b"])];
+        assert_eq!(walk("/", &unreadable), (3, None));
+        // A start that is missing, or that cannot be opened.
+        assert_eq!(walk("/v/x", &[]), (0, None));
+        assert_eq!(walk("/v/x", &[walk_error("/v/x")]), (1, None));
+        // Back up over several directories at once.
+        let up = ["/v/x", "/v/x/1", "/v/x/1/2", "/v/x/1/2/3", "/v/x/4"];
+        assert_eq!(walk("/v/x", &[entries(&up)]), (1, None));
 
-        assert_eq!(walk(&[entries(&["/a", "/a"])]), (0, false));
-        assert_eq!(walk(&[entries(&["/b", "/a"])]), (0, false));
-        assert_eq!(walk(&[entries(&["/b"]), entries(&["/a"])]), (1, false));
-        assert_eq!(walk(&[entries(&["/a", "/b"]), error("/a")]), (1, false));
-        assert_eq!(walk(&[error("/a"), entries(&["/a"])]), (1, false));
-        assert_eq!(walk(&[error("/b"), entries(&["/a"])]), (1, false));
+        for (paths, path) in [
+            (&["/", "/a", "/a"][..], "/a"),
+            (&["/", "/b", "/a"], "/a"),
+            (&["/", "/a", "/a/b", "/a"], "/a"),
+            // Without the directory above it.
+            (&["/", "/a/b"], "/a/b"),
+            (&["/", "/a", "/b/c"], "/b/c"),
+            (&["/", "/a", "/a/b/c"], "/a/b/c"),
+            // Not at the start.
+            (&["/a"], "/a"),
+            (&[""], ""),
+            // Not normalised.
+            (&["/", "a"], "a"),
+            (&["/", "//a"], "//a"),
+            (&["/", "/a", "/a//b"], "/a//b"),
+            (&["/", "/a/"], "/a/"),
+            (&["/", "/a", "/a/"], "/a/"),
+            (&["/", "/."], "/."),
+            (&["/", "/a", "/a/.."], "/a/.."),
+            (&["/", "/a\0"], r#""/a\000""#),
+        ] {
+            assert_eq!(walk("/", &[entries(paths)]), refused(0, path), "{paths:?}");
+        }
+        for (paths, path) in [
+            (&["/"][..], "/"),
+            (&["/v"], "/v"),
+            (&["/v/x/1"], "/v/x/1"),
+            (&["/v/x", "/v/y"], "/v/y"),
+            (&["/v/x", "/v/x.d"], "/v/x.d"),
+            (&["/v/x", "/w"], "/w"),
+        ] {
+            let got = walk("/v/x", &[entries(paths)]);
+            assert_eq!(got, refused(0, path), "{paths:?}");
+        }
+
+        let root = || entries(&["/"]);
         // Compared with the last path of the batch before, not with its first.
-        assert_eq!(
-            walk(&[entries(&["/a", "/c"]), entries(&["/b"])]),
-            (1, false)
-        );
+        let batches = [entries(&["/", "/a", "/c"]), entries(&["/b"])];
+        assert_eq!(walk("/", &batches), refused(1, "/b"));
+        let error_again = [root(), walk_error("/a"), walk_error("/a")];
+        assert_eq!(walk("/", &error_again), refused(2, "/a"));
+        let error_too_late = [entries(&["/", "/a", "/b"]), walk_error("/a")];
+        assert_eq!(walk("/", &error_too_late), refused(1, "/a"));
+        let entry_after_error = [root(), walk_error("/a"), entries(&["/a"])];
+        assert_eq!(walk("/", &entry_after_error), refused(2, "/a"));
     }
 
     #[test]
@@ -637,7 +727,6 @@ mod tests {
     #[test]
     fn unexpected_answers_show_their_kind_only() {
         let text = || "content".to_string();
-        let entries = || Response::Entries(vec![entry(b"/content", FileKind::Regular)]);
         let walk_error = Response::WalkError {
             path: b"/content".to_vec(),
             message: text(),
@@ -650,7 +739,7 @@ mod tests {
             (Response::Bye, "Bye"),
             (Response::Chunk(text().into()), "Chunk"),
             (Response::ChunkEnd, "ChunkEnd"),
-            (entries(), "Entries"),
+            (entries(&["/content"]), "Entries"),
             (walk_error, "WalkError"),
             (Response::WalkEnd, "WalkEnd"),
             (error, "Error"),
@@ -662,12 +751,12 @@ mod tests {
             assert_eq!(e.0, format!("unexpected answer from a to ping: {kind}"));
         }
 
-        let mut c = FakeConnection::new("a", move |_| vec![entries()]);
+        let mut c = FakeConnection::new("a", |_| vec![entries(&["/content"])]);
         let e = c.read_file(read(4)).unwrap_err();
         assert_eq!(e.0, "unexpected answer from a: Entries");
 
         let mut c = FakeConnection::new("a", move |_| vec![Response::Chunk(text().into())]);
-        let e = c.walk(WalkRequest::default(), |_| {}).unwrap_err();
+        let e = c.walk(walk_from("/"), |_| {}).unwrap_err();
         assert_eq!(e.0, "unexpected answer from a: Chunk");
     }
 
@@ -780,12 +869,9 @@ mod tests {
         let (r, got, _) = hashed(4, batches());
         assert_eq!(r, Err("unexpected answer from a: Bye".into()));
         assert_eq!(got, hashes());
-        let unasked = || Err("a sent hashes nobody asked for".to_string());
         let (r, got, _) = hashed(1, batches());
-        assert_eq!((r, got), (unasked(), vec![]));
-        // Else a target could answer forever.
-        let (r, ..) = hashed(1, vec![Response::Hashes(vec![])]);
-        assert_eq!(r, unasked());
+        assert_eq!(r, Err("a sent hashes nobody asked for".into()));
+        assert_eq!(got, vec![]);
 
         let (r, ..) = hashed(1, vec![not_found()]);
         assert_eq!(r, Err("a refused the request: gone".into()));
@@ -803,17 +889,10 @@ mod tests {
     #[test]
     fn walk_streams_until_the_end() {
         let mut c = FakeConnection::new("a", |_| {
-            vec![
-                Response::Entries(vec![entry(b"/x", FileKind::Regular)]),
-                Response::WalkError {
-                    path: b"/y".to_vec(),
-                    message: "denied".into(),
-                },
-                Response::WalkEnd,
-            ]
+            vec![entries(&["/", "/x"]), walk_error("/y"), Response::WalkEnd]
         });
         let mut got = Vec::new();
-        c.walk(WalkRequest::default(), |item| {
+        c.walk(walk_from("/"), |item| {
             got.push(match item {
                 WalkItem::Entries(v) => format!("{} entries", v.len()),
                 WalkItem::Error { path, message } => {
@@ -822,10 +901,10 @@ mod tests {
             });
         })
         .unwrap();
-        assert_eq!(got, ["1 entries", "/y: denied"]);
+        assert_eq!(got, ["2 entries", "/y: denied"]);
 
         let mut c = FakeConnection::new("a", |_| vec![not_found()]);
-        let e = c.walk(WalkRequest::default(), |_| {}).unwrap_err();
+        let e = c.walk(walk_from("/"), |_| {}).unwrap_err();
         assert_eq!(e.0, "a refused the request: gone");
     }
 
@@ -837,7 +916,7 @@ mod tests {
         };
         let quoted = r#""x\nparity: \033[31mfake""#;
         let mut c = FakeConnection::new("a", move |_| vec![forged()]);
-        let e = c.walk(WalkRequest::default(), |_| {}).unwrap_err();
+        let e = c.walk(walk_from("/"), |_| {}).unwrap_err();
         assert_eq!(e.0, format!("a refused the request: {quoted}"));
         let e = c.dpkg_packages().unwrap_err();
         assert_eq!(e.0, format!("cannot read the dpkg database on a: {quoted}"));
@@ -855,7 +934,10 @@ mod tests {
                     Response::WalkEnd,
                 ],
                 Request::Walk(_) => vec![
-                    Response::Entries(vec![entry(&entry_path, FileKind::Regular)]),
+                    Response::Entries(vec![
+                        entry(packages::UPDATES_DIR, FileKind::Directory),
+                        entry(&entry_path, FileKind::Regular),
+                    ]),
                     Response::WalkEnd,
                 ],
                 _ => vec![forged()],
@@ -906,6 +988,24 @@ mod tests {
         assert_eq!(c.dpkg_packages().unwrap(), None);
     }
 
+    // Applied in another order, an older entry would win.
+    #[test]
+    fn dpkg_journal_entries_come_in_order() {
+        let mut c = FakeConnection::new("a", |r| match r {
+            Request::DpkgStatus => vec![Response::ChunkEnd],
+            Request::Walk(_) => {
+                let dir = "/var/lib/dpkg/updates";
+                let [first, second] = ["0001", "0002"].map(|n| format!("{dir}/{n}"));
+                vec![entries(&[dir, &second, &first]), Response::WalkEnd]
+            }
+            other => panic!("unexpected request {other:?}"),
+        });
+        assert_eq!(
+            c.dpkg_packages().unwrap_err().0,
+            "a sent a walk that is not in order, at /var/lib/dpkg/updates/0001"
+        );
+    }
+
     #[test]
     fn dpkg_packages_apply_the_journal() {
         let record = |name: &str, version: &str| {
@@ -923,6 +1023,7 @@ mod tests {
                 assert_eq!((&w.path[..], w.batch_size), (packages::UPDATES_DIR, 500));
                 vec![
                     Response::Entries(vec![
+                        entry(packages::UPDATES_DIR, FileKind::Directory),
                         entry(&in_updates("0001"), FileKind::Regular),
                         entry(&in_updates("0002"), FileKind::Regular),
                         entry(&in_updates("0003"), FileKind::Directory),

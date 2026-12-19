@@ -1378,7 +1378,7 @@ mod tests {
         assert_eq!(fetched(&m.report), Vec::<&str>::new());
     }
 
-    // A target whose walk gives `entries`, with each of `walk_errors` in its place. `hash` and `text` answer for each path.
+    // A target whose walk gives `entries`, with each of `walk_errors` in its place, after an entry of the same path. `hash` and `text` answer for each path.
     fn target(
         name: &'static str,
         mut entries: Vec<Entry>,
@@ -1388,7 +1388,7 @@ mod tests {
     ) -> FakeConnection {
         let mut walk = Vec::new();
         for p in walk_errors.iter().map(|p| p.as_bytes()) {
-            let after = entries.partition_point(|e| path_cmp(&e.path, p).is_lt());
+            let after = entries.partition_point(|e| path_cmp(&e.path, p).is_le());
             let rest = entries.split_off(after);
             walk.push(Response::Entries(std::mem::replace(&mut entries, rest)));
             walk.push(Response::WalkError {
@@ -1397,6 +1397,7 @@ mod tests {
             });
         }
         walk.extend([Response::Entries(entries), Response::WalkEnd]);
+        walk.retain(|r| !matches!(r, Response::Entries(v) if v.is_empty()));
         let error = |(kind, message)| Response::Error { kind, message };
         FakeConnection::new(name, move |r| match r {
             Request::Walk(w) => {
@@ -1443,6 +1444,7 @@ mod tests {
                 f("/etc/s"),
                 f("/etc/same"),
                 sized("/etc/size", own_size),
+                d("/etc/unreadable"),
                 sized("/etc/z", (1 << 20) + 1),
                 d(only),
                 f(&format!("{only}/x")),
@@ -1460,7 +1462,7 @@ mod tests {
             };
             target(name, entries, walk_errors, hash, text)
         };
-        let mut a = side("a", 2, "/srv", &["/etc/x"]);
+        let mut a = side("a", 2, "/srv", &["/etc/unreadable", "/etc/x"]);
         let mut b = side("b", 3, "/var", &[]);
         let r = compare([&mut a, &mut b], &opts()).unwrap();
 
@@ -1499,7 +1501,13 @@ mod tests {
             .iter()
             .map(|e| (e.target.as_str(), e.path.as_str(), e.message.as_str()))
             .collect();
-        assert_eq!(errors, [("a", "/etc/x", "denied")]);
+        assert_eq!(
+            errors,
+            [
+                ("a", "/etc/unreadable", "denied"),
+                ("a", "/etc/x", "denied")
+            ]
+        );
 
         // Nothing below a directory on one target only, and no hash where the sizes differ.
         for c in [a, b] {

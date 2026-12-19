@@ -198,8 +198,8 @@ impl Dir {
     }
 }
 
-// Sorted bytewise, each name once: readdir(3) can return a name twice that was removed and created again meanwhile, and the CLI refuses
-// a walk that repeats a path.
+// Sorted bytewise, each name once: readdir(3) can return a name twice that was removed and created again meanwhile. The CLI insists on this
+// order (docs/protocol.md, Session).
 fn in_order(mut names: Vec<CString>) -> Vec<CString> {
     names.sort_unstable();
     names.dedup();

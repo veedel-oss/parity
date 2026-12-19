@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::io::{self, Cursor, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1974,24 +1975,70 @@ fn walk_reports_an_entry_that_only_the_stat_could_exclude() {
     }
 }
 
-// An excluded child is skipped before its path length is checked and before any stat.
-#[test]
-fn walk_skips_an_excluded_child_whose_path_is_too_long() {
-    use std::os::unix::ffi::OsStrExt;
-    let t = TempDir::new("exclude-too-long");
-    // `start/x` is two bytes too long for a path: build `s/x` short and rename `s` below a chain of directories.
-    std::fs::create_dir_all(t.path("s/x")).unwrap();
+// Moves the directory `s` of `t` so far down that its path has `len` bytes, and returns that path. What is in it can have a path that is too
+// long to create.
+fn move_deep(t: &TempDir, len: usize) -> PathBuf {
+    let parent = len - "/s".len();
     let mut chain = t.0.join("chain");
-    while 4093 - chain.as_os_str().len() - 1 > 100 {
+    while parent - chain.as_os_str().len() - 1 > 100 {
         chain.push("n".repeat(99));
     }
-    let rest = 4093 - chain.as_os_str().len() - 1;
+    let rest = parent - chain.as_os_str().len() - 1;
     chain.push("m".repeat(rest));
-    assert_eq!(chain.as_os_str().len(), 4093);
     std::fs::create_dir_all(&chain).unwrap();
     let deep = chain.join("s");
     std::fs::rename(t.path("s"), &deep).unwrap();
-    assert_eq!(deep.as_os_str().len(), 4095);
+    assert_eq!(deep.as_os_str().len(), len);
+    deep
+}
+
+// The order the CLI insists on (docs/protocol.md, Session), with the errors in their place between the entries.
+#[test]
+fn walk_sends_entries_and_errors_in_order() {
+    let t = TempDir::new("order");
+    // By bytes of the whole path, `d-b` and `d.b` would come before `d/x`.
+    std::fs::create_dir_all(t.path("s/d/x")).unwrap();
+    let long = "l".repeat(20);
+    for f in ["s/d-b", "s/d.b", "s/e", &format!("s/d/{long}")] {
+        std::fs::write(t.path(f), b"").unwrap();
+    }
+    let start = move_deep(&t, 4080);
+    let req = WalkRequest {
+        path: start.as_os_str().as_bytes().to_vec(),
+        batch_size: 3,
+        ..Default::default()
+    };
+    let (r, _, resp) = session_in(&config(), &[Request::Walk(req), Request::End]);
+    assert_eq!(r, Ok(End::Request));
+    let below = |p: &[u8]| String::from_utf8(p[4080..].to_vec()).unwrap();
+    let got: Vec<_> = resp
+        .iter()
+        .map(|r| match r {
+            Response::Entries(v) => v.iter().map(|e| below(&e.path)).collect(),
+            Response::WalkError { path, message } => vec![below(path), message.clone()],
+            Response::WalkEnd => vec!["end".into()],
+            Response::Bye => vec!["bye".into()],
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    let expected: [&[&str]; 6] = [
+        &["", "/d"],
+        &[&format!("/d/{long}"), "path too long"],
+        &["/d/x", "/d-b", "/d.b"],
+        &["/e"],
+        &["end"],
+        &["bye"],
+    ];
+    assert_eq!(got, expected);
+}
+
+// An excluded child is skipped before its path length is checked and before any stat.
+#[test]
+fn walk_skips_an_excluded_child_whose_path_is_too_long() {
+    let t = TempDir::new("exclude-too-long");
+    std::fs::create_dir_all(t.path("s/x")).unwrap();
+    // `deep/x` has 4097 bytes.
+    let deep = move_deep(&t, 4095);
     let walk_deep = |excludes| {
         walk(WalkRequest {
             path: deep.as_os_str().as_bytes().to_vec(),

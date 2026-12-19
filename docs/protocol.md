@@ -40,14 +40,14 @@ Then the CLI sends requests, and collect mode answers each in order:
 | `ReadFile` | the content of one regular file in chunks of 256 KiB, at most 64 MiB, or an error |
 | `End` | `Bye`, and the session ends |
 
-While collect mode works on a request, it also sends `Alive` at most every 10 seconds, before or between the messages of the answer ([collect-mode.md](collect-mode.md#signs-of-life)). The CLI skips it. Only `Ping` and `End` are answered at once: there, `Alive` is an unexpected answer.
+While collect mode works on a request, it also sends `Alive` at most every 10 seconds, before or between the messages of the answer ([collect-mode.md](collect-mode.md#signs-of-life)). The CLI skips it, unless it comes more often than that (below). Only `Ping` and `End` are answered at once: there, `Alive` is an unexpected answer.
 
-Each path of a walk comes once, in the order of the walk ([collect-mode.md](collect-mode.md#walk)), as an entry or as an error; only a directory that cannot be read comes as both, first the entry, then the error.
+Each path of a walk comes once, in the order of the walk ([collect-mode.md](collect-mode.md#walk)), as an entry or as an error; only a directory that cannot be read comes as both, first the entry, then the error. The first path is that of the request, and each directory comes before what is below it.
 
-Every message has to bring the answer further, so that a target cannot keep a run going forever. The CLI ends the run with an error when a target sends:
+Every message has to bring the answer further, so that a target cannot keep a run going by repeating itself. The CLI ends the run with an error when a target sends:
 
 - a batch without an entry or a hash, or a chunk without content
-- a path of a walk that does not come after the one before
+- a path of a walk that cannot come next, or that is not normalised
 - more content or hashes than the request asked for
 - a batch, a path, a link target or a text over its limit ([collect-mode.md](collect-mode.md#requests-and-limits))
 - more `Alive` than one for every 10 seconds of the session, with 1000 to spare: the CLI's clock stands still while its machine sleeps, so from a correct collect mode too, many can come at once
