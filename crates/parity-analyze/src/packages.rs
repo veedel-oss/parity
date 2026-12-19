@@ -78,9 +78,16 @@ pub fn start_line(nonce: &str) -> String {
     format!("PARITY-PACKAGES {nonce}")
 }
 
-// What list_packages.sh prints after its first line, sorted by name and architecture. None if the target has no dpkg packages.
-pub fn parse_list(data: &[u8], nonce: &str) -> Result<Option<Vec<Package>>, String> {
-    let end = start_line(nonce) + " ";
+// A different nonce in every run, not for security.
+#[cfg(test)]
+pub(crate) fn test_nonce() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    format!("{:016x}", RandomState::new().hash_one(0u8))
+}
+
+// What list_packages.sh prints after its first line START, sorted by name and architecture. None if the target has no dpkg packages.
+pub fn parse_list(data: &[u8], start: &str) -> Result<Option<Vec<Package>>, String> {
+    let end = format!("{start} ");
     let mut packages = BTreeMap::new();
     let mut malformed = None;
     for (i, line) in data.split_inclusive(|&c| c == b'\n').enumerate() {
@@ -211,11 +218,19 @@ mod tests {
 
     const OK: &str = "install ok installed";
 
-    const END: &str = "PARITY-PACKAGES n0nce 0\n";
+    // Parses LIST and an end line with RESULT.
+    fn parse(list: &str, result: &str) -> Result<Option<Vec<Package>>, String> {
+        let start = start_line(&test_nonce());
+        parse_list(format!("{list}{start} {result}\n").as_bytes(), &start)
+    }
 
-    // Parses LIST and the end line END.
-    fn parse(list: &str, end: &str) -> Result<Option<Vec<Package>>, String> {
-        parse_list(format!("{list}{end}").as_bytes(), "n0nce")
+    #[test]
+    fn start_line_has_the_nonce() {
+        let test_nonce = test_nonce();
+        assert_eq!(
+            start_line(&test_nonce),
+            format!("PARITY-PACKAGES {test_nonce}")
+        );
     }
 
     #[test]
@@ -232,41 +247,40 @@ bare\t\t\tinstall ok half-installed
             pkg("libc6", "i386", "2.36-9", OK),
             pkg("old", "all", "1.0", "deinstall ok config-files"),
         ];
-        assert_eq!(start_line("n0nce"), "PARITY-PACKAGES n0nce");
-        assert_eq!(parse(list, END), Ok(Some(packages.clone())));
+        assert_eq!(parse(list, "0"), Ok(Some(packages.clone())));
         // What comes after the end line does not count.
-        assert_eq!(parse(list, &format!("{END}logout\n")), Ok(Some(packages)));
+        assert_eq!(parse(list, "0\nlogout"), Ok(Some(packages)));
     }
 
     #[test]
     fn target_without_dpkg_packages() {
         // Without dpkg-query, or with the tools of dpkg on another distribution.
         for end in ["none", "0 foreign", "2 foreign"] {
-            let end = format!("PARITY-PACKAGES n0nce {end}\n");
-            assert_eq!(parse("", &end), Ok(None), "{end}");
+            assert_eq!(parse("", end), Ok(None), "{end}");
         }
         // What is listed counts.
         let list = Ok(Some(vec![pkg("bash", "amd64", "5.2", OK)]));
-        assert_eq!(parse(BASH, "PARITY-PACKAGES n0nce 0 foreign\n"), list);
-        assert!(parse(BASH, "PARITY-PACKAGES n0nce 2 foreign\n").is_err());
+        assert_eq!(parse(BASH, "0 foreign"), list);
+        assert!(parse(BASH, "2 foreign").is_err());
     }
 
     const BASH: &str = "bash\tamd64\t5.2\tinstall ok installed\n";
 
     #[test]
     fn refuses_an_incomplete_list() {
-        for (list, end) in [
-            ("", ""),
-            (BASH, ""),
-            (BASH, "PARITY-PACKAGES 0ther 0\n"),
-            (BASH, "PARITY-PACKAGES n0nce\n"),
-            (BASH, "PARITY-PACKAGES n0nce x\n"),
+        let [start, other] = [(); 2].map(|()| start_line(&test_nonce()));
+        for list in [
+            "",
+            BASH,
+            &format!("{BASH}{other} 0\n"),
+            &format!("{BASH}{start}\n"),
+            &format!("{BASH}{start} x\n"),
             // Without the line break, it can be the start of a longer code.
-            (BASH, "PARITY-PACKAGES n0nce 0"),
-            ("bash\tamd", END),
+            &format!("{BASH}{start} 0"),
+            &format!("bash\tamd{start} 0\n"),
         ] {
             let e = Err("the list was cut off".to_string());
-            assert_eq!(parse(list, end), e, "{list:?} {end:?}");
+            assert_eq!(parse_list(list.as_bytes(), &start), e, "{list:?}");
         }
     }
 
@@ -274,7 +288,7 @@ bare\t\t\tinstall ok half-installed
     fn refuses_a_failed_query() {
         for list in ["", BASH, "no package\n"] {
             assert_eq!(
-                parse(list, "PARITY-PACKAGES n0nce 2\n"),
+                parse(list, "2"),
                 Err("dpkg-query ended with exit status 2; see the messages above".into())
             );
         }
@@ -283,7 +297,7 @@ bare\t\t\tinstall ok half-installed
     #[test]
     fn refuses_an_empty_list() {
         assert_eq!(
-            parse("", END),
+            parse("", "0"),
             Err(
                 "dpkg-query lists no packages, not even dpkg: its database is missing or empty"
                     .into()
@@ -302,7 +316,7 @@ bare\t\t\tinstall ok half-installed
             "a\tall\t1\tinstall ok installed x",
         ] {
             assert_eq!(
-                parse(&format!("{BASH}{line}\n{BASH}"), END),
+                parse(&format!("{BASH}{line}\n{BASH}"), "0"),
                 Err("line 2 of the list has an unexpected format".into()),
                 "{line:?}"
             );
@@ -311,10 +325,11 @@ bare\t\t\tinstall ok half-installed
 
     #[test]
     fn quotes_fields() {
-        let list =
-            b"evil\x1b[2J\tam\"d64\t1.0\xe9\tinstall ok \x1binstalled\nPARITY-PACKAGES n 0\n";
+        let start = start_line(&test_nonce());
+        let mut list = b"evil\x1b[2J\tam\"d64\t1.0\xe9\tinstall ok \x1binstalled\n".to_vec();
+        list.extend(format!("{start} 0\n").bytes());
         assert_eq!(
-            parse_list(list, "n"),
+            parse_list(&list, &start),
             Ok(Some(vec![Package {
                 name: r#""evil\033[2J""#.into(),
                 arch: r#""am\"d64""#.into(),

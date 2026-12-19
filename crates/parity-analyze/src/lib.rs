@@ -853,11 +853,9 @@ mod tests {
     #[test]
     fn packages_of_two_targets() {
         let bash = || {
-            packages::parse_list(
-                b"bash\tamd64\t5.2\tinstall ok installed\nPARITY-PACKAGES n 0\n",
-                "n",
-            )
-            .unwrap()
+            let start = packages::start_line(&packages::test_nonce());
+            let list = format!("bash\tamd64\t5.2\tinstall ok installed\n{start} 0\n");
+            packages::parse_list(list.as_bytes(), &start).unwrap()
         };
         let compare = |lists| compare_packages(&lists, &["a".into(), "b".into()]);
         assert!(compare([bash(), bash()]).unwrap().is_empty());

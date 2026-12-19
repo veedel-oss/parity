@@ -3,6 +3,8 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| {
-    let _ = parity_analyze::packages::parse_list(data, "n");
+// The start line comes from the input, so a crash input runs the same again.
+fuzz_target!(|input: (&str, &[u8])| {
+    let (start, list) = input;
+    let _ = parity_analyze::packages::parse_list(list, start);
 });

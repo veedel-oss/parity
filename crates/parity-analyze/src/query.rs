@@ -150,7 +150,7 @@ impl PackageQuery {
             )
         };
         let code = self.end();
-        parse_list(&list, &self.nonce).map_err(|reason| {
+        parse_list(&list, &start).map_err(|reason| {
             if code == Some(255) {
                 return ssh_failed(&self.hostname);
             }
@@ -180,23 +180,28 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::packages::test_nonce;
 
-    const START: &str = "PARITY-PACKAGES n0nce";
+    fn test_start() -> String {
+        start_line(&test_nonce())
+    }
 
     #[test]
     fn command_runs_the_script() {
         let script = sh_quote(LIST_PACKAGES);
         assert!(script.starts_with("'# shellcheck shell=sh"), "{script}");
+        let test_nonce = test_nonce();
         assert_eq!(
-            list_command("n0nce"),
-            format!("sh -c {script} parity n0nce")
+            list_command(&test_nonce),
+            format!("sh -c {script} parity {test_nonce}")
         );
     }
 
     #[test]
     fn skips_text_before_the_start_line() {
-        let mut out = Cursor::new("Welcome\nno break\nPARITY-PACKAGES n0nce\nbash\n");
-        assert!(skip_to_start(&mut out, START, 100).unwrap());
+        let start = test_start();
+        let mut out = Cursor::new(format!("Welcome\nno break\n{start}\nbash\n"));
+        assert!(skip_to_start(&mut out, &start, 100).unwrap());
         let mut left = String::new();
         out.read_to_string(&mut left).unwrap();
         assert_eq!(left, "bash\n");
@@ -204,22 +209,24 @@ mod tests {
 
     #[test]
     fn output_without_the_start_line() {
+        let [start, other] = [(); 2].map(|()| test_start());
         for out in [
             "",
             "Welcome\n",
-            "PARITY-PACKAGES 0ther\n",
-            "xPARITY-PACKAGES n0nce\n",
-            "PARITY-PACKAGES n0nce 0\n",
+            &format!("{other}\n"),
+            &format!("x{start}\n"),
+            &format!("{start} 0\n"),
         ] {
-            let found = skip_to_start(&mut Cursor::new(out), START, 100).unwrap();
+            let found = skip_to_start(&mut Cursor::new(out), &start, 100).unwrap();
             assert!(!found, "{out:?}");
         }
     }
 
     #[test]
     fn endless_text_before_the_start_line() {
-        let text = format!("12345\n{START}\n");
-        let found = |max| skip_to_start(&mut Cursor::new(&text), START, max).unwrap();
+        let start = test_start();
+        let text = format!("12345\n{start}\n");
+        let found = |max| skip_to_start(&mut Cursor::new(&text), &start, max).unwrap();
         assert!(found(text.len() - 1));
         assert!(!found(text.len() - 2));
     }
@@ -227,16 +234,17 @@ mod tests {
     // The session can stay open after the list, so nothing after it is read.
     #[test]
     fn reads_up_to_the_end_line() {
-        let list = "bash\nPARITY-PACKAGES n0nce 0\n";
+        let start = test_start();
+        let list = format!("bash\n{start} 0\n");
         let mut out = Cursor::new(format!("{list}more\n"));
         assert_eq!(
-            read_list(&mut out, START, 100).unwrap().unwrap(),
+            read_list(&mut out, &start, 100).unwrap().unwrap(),
             list.as_bytes()
         );
         assert_eq!(out.position(), list.len() as u64);
         let cut = "bash\nda";
         assert_eq!(
-            read_list(&mut Cursor::new(cut), START, 100)
+            read_list(&mut Cursor::new(cut), &start, 100)
                 .unwrap()
                 .unwrap(),
             cut.as_bytes()
@@ -246,13 +254,14 @@ mod tests {
     #[test]
     fn list_up_to_its_limit() {
         assert_eq!(MAX_LIST, 8 * 1024 * 1024);
-        let list = "bash\nPARITY-PACKAGES n0nce 0\n";
-        let read = |max| read_list(&mut Cursor::new(list), START, max).unwrap();
+        let start = test_start();
+        let list = format!("bash\n{start} 0\n");
+        let read = |max| read_list(&mut Cursor::new(&list), &start, max).unwrap();
         assert_eq!(read(list.len()).unwrap(), list.as_bytes());
         assert_eq!(read(list.len() - 1), None);
         // Nor one line without an end.
         assert_eq!(
-            read_list(&mut BufReader::new(io::repeat(b'x')), START, 10).unwrap(),
+            read_list(&mut BufReader::new(io::repeat(b'x')), &start, 10).unwrap(),
             None
         );
     }
