@@ -51,7 +51,7 @@ Every message has to bring the answer further, so that a target cannot keep a ru
 - more content or hashes than the request asked for
 - a batch, a path, a link target or a text over its limit ([collect-mode.md](collect-mode.md#requests-and-limits))
 - more `Alive` than one for every 10 seconds of the session, with 1000 to spare: the CLI's clock stands still while its machine sleeps, so from a correct collect mode too, many can come at once
-- more than 16 MiB after it has closed its input
+- more than 16 MiB after it has stopped taking requests, which the CLI sees when a write fails
 
 So a change of the collector that the CLI would refuse, such as larger batches or more `Alive`, needs a new major.
 

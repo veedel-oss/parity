@@ -273,8 +273,8 @@ const MAX_LEFT: u64 = 16 << 20;
 
 // Reads what is left of the output of HOSTNAME after a write has failed. Returns an error if that does not end.
 fn drain(output: impl Read, hostname: &str) -> Option<Error> {
-    match std::io::copy(&mut output.take(MAX_LEFT), &mut std::io::sink()) {
-        Ok(MAX_LEFT) => Some(Error(format!(
+    match std::io::copy(&mut output.take(MAX_LEFT + 1), &mut std::io::sink()) {
+        Ok(n) if n > MAX_LEFT => Some(Error(format!(
             "{hostname} takes no more requests, but goes on sending"
         ))),
         Err(e) if e.kind() == ErrorKind::TimedOut => Some(silence_error(hostname)),
@@ -897,7 +897,8 @@ mod tests {
         }
         let error = |output: &mut dyn Read| drain(output, "web2").map(|e| e.0);
         assert_eq!(error(&mut &b"answers"[..]), None);
-        assert_eq!(error(&mut std::io::repeat(0).take(MAX_LEFT - 1)), None);
+        assert_eq!(error(&mut std::io::repeat(0).take(MAX_LEFT)), None);
+        assert!(error(&mut std::io::repeat(0).take(MAX_LEFT + 1)).is_some());
         assert_eq!(
             error(&mut std::io::repeat(0)).unwrap(),
             "web2 takes no more requests, but goes on sending"
