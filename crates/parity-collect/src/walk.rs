@@ -158,7 +158,7 @@ impl Walker<'_, '_> {
                 e.link_target = sys::readlinkat(dir, name).ok();
             }
             FileKind::Regular if self.req.hash => {
-                e.hash = self.hash(dir, name, &st, e.sensitive, known);
+                e.hash = self.hash(dir, name, &st, e.sensitive, known)?;
             }
             _ => {}
         }
@@ -251,7 +251,7 @@ impl Walker<'_, '_> {
         }
     }
 
-    // The hash of the regular file `name` in `dir`.
+    // The hash of the regular file `name` in `dir`. The error comes from the checkpoints while a large file is read.
     fn hash(
         &mut self,
         dir: BorrowedFd<'_>,
@@ -259,28 +259,24 @@ impl Walker<'_, '_> {
         st: &libc::stat,
         sensitive: bool,
         known: &mut KnownFs,
-    ) -> HashState {
+    ) -> io::Result<HashState> {
         // Never for sensitive paths, not even with the metadata opt-in: XXH3 is not built to be hard to reverse, so the hash of a
         // short secret could give the secret away.
         if sensitive {
-            return HashState::Withheld;
+            return Ok(HashState::Withheld);
         }
         let max = self.req.max_hash_size;
         if st.st_size.cast_unsigned() > max {
-            return HashState::TooLarge;
+            return Ok(HashState::TooLarge);
         }
         // The session is checked after this entry (`push`).
         self.unchecked = CLOSED_CHECK;
         let (mut file, _) = match fs::open_regular_at(dir, name, max, Some(known)) {
             Ok(x) => x,
-            Err(e) => return hash_error(e),
+            Err(e) => return Ok(hash_error(e)),
         };
-        match fs::hash(&mut file, max, &mut self.hash_buf, self.out) {
-            Ok(Ok(h)) => HashState::Xxh3(h),
-            Ok(Err(e)) => hash_error(e),
-            // The walk ends after this entry.
-            Err(e) => HashState::Error(e.to_string()),
-        }
+        let hash = fs::hash(&mut file, max, &mut self.hash_buf, self.out)?;
+        Ok(hash.map_or_else(hash_error, HashState::Xxh3))
     }
 }
 

@@ -126,7 +126,7 @@ pub enum Response {
     WalkEnd,
     Error { kind: ErrorKind, message: String },
     Hashes(Vec<HashResult>),
-    // Collect mode is still working on the request. Comes before or between the messages of any answer.
+    // Collect mode is still working on the request. Comes before or between the messages of an answer, but never for `Ping` and `End`.
     Alive,
 }
 

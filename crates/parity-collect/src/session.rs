@@ -101,14 +101,20 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             ),
             Request::Walk(w) => {
                 let check = || walk::check(&w);
-                match cache.get(config, &w.sensitive.extra, &mut out, check) {
+                match cache
+                    .get(config, &w.sensitive.extra, &mut out, check)
+                    .map_err(werr)?
+                {
                     Ok((s, excludes)) => walk::walk(&w, excludes, s, &mut out),
                     Err(e) => out.send(&error(ErrorKind::InvalidRequest, e)),
                 }
             }
             Request::ReadFile(r) => {
                 let check = || path::validate(&r.path);
-                match cache.get(config, &r.sensitive.extra, &mut out, check) {
+                match cache
+                    .get(config, &r.sensitive.extra, &mut out, check)
+                    .map_err(werr)?
+                {
                     Ok((s, ())) => {
                         let opened =
                             open_allowed(&r.path, s, || fs::open_regular(&r.path, r.limit()));
@@ -119,7 +125,10 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             }
             Request::HashFiles(r) => {
                 let check = || r.paths.iter().try_for_each(|p| path::validate(p));
-                match cache.get(config, &r.sensitive.extra, &mut out, check) {
+                match cache
+                    .get(config, &r.sensitive.extra, &mut out, check)
+                    .map_err(werr)?
+                {
                     Ok((s, ())) => hash_files(&r, s, &mut out),
                     Err(e) => out.send(&error(ErrorKind::InvalidRequest, e)),
                 }
@@ -138,23 +147,27 @@ struct SensitiveCache {
 
 impl SensitiveCache {
     // The list with what `check` returns for the rest of the request. A request that the patterns or `check` refuse costs no scan.
+    // The outer error comes from the checkpoints of the scan, the inner one says why the request is refused.
     fn get<T>(
         &mut self,
         config: &Config,
         extra: &[Vec<u8>],
         out: &mut Output<'_>,
         check: impl FnOnce() -> Result<T, String>,
-    ) -> Result<(&Sensitive, T), String> {
+    ) -> io::Result<Result<(&Sensitive, T), String>> {
         let checked = if self.current.as_ref().is_none_or(|(e, _)| e != extra) {
-            let mut s = Sensitive::from_patterns(&config.sensitive, extra)?;
-            let checked = check()?;
+            let list = Sensitive::from_patterns(&config.sensitive, extra);
+            let (mut s, checked) = match list.and_then(|s| Ok((s, check()?))) {
+                Ok(x) => x,
+                Err(e) => return Ok(Err(e)),
+            };
             s.scan_links(&config.scan_root, out)?;
             self.current = Some((extra.to_vec(), s));
-            checked
+            Ok(checked)
         } else {
-            check()?
+            check()
         };
-        Ok((&self.current.as_ref().expect("just set").1, checked))
+        Ok(checked.map(|c| (&self.current.as_ref().expect("just set").1, c)))
     }
 }
 

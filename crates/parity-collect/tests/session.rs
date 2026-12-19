@@ -854,17 +854,8 @@ fn read_request(path: Vec<u8>, max_size: u64, extra: Vec<Vec<u8>>, metadata: boo
 fn assert_scan_closed(config: &Config, path: Vec<u8>, extra: Vec<Vec<u8>>) {
     let reqs = [read_request(path, 100, extra, false), Request::End];
     let (r, _, resp) = session_in(config, &reqs);
-    assert_eq!(r, Ok(End::Request));
-    assert_eq!(
-        resp,
-        [
-            Response::Error {
-                kind: ErrorKind::InvalidRequest,
-                message: "session closed".into()
-            },
-            Response::Bye
-        ]
-    );
+    assert_eq!(r, Err("cannot write to stdout: session closed".into()));
+    assert_eq!(resp, []);
 }
 
 fn read_in(
@@ -1260,6 +1251,17 @@ fn the_scan_for_hard_links_checks_the_session_every_4096_names() {
     assert_eq!(CHECKS.load(Ordering::SeqCst), 1);
 }
 
+// The end of the session is no directory that the scan skips.
+#[test]
+fn the_scan_for_hard_links_ends_while_it_reads_a_large_directory() {
+    let t = large_directory("scanlarge");
+    let closed = Config {
+        output_closed: || true,
+        ..scanning(&t)
+    };
+    assert_scan_closed(&closed, t.bytes("plain"), vec![t.pattern("x/y")]);
+}
+
 // No rule can reach the start of the scan: it is not even opened.
 #[test]
 fn the_scan_for_hard_links_skips_a_start_no_pattern_can_reach() {
@@ -1309,7 +1311,7 @@ fn the_scan_for_hard_links_stops_when_the_session_has_ended() {
     assert_scan_closed(&closed, t.bytes("sub/a.conf"), vec![t.pattern("secret")]);
 }
 
-// With the session ended, a scan would answer "session closed": the request is refused before it.
+// With the session ended, a scan would end it: the request is refused before it.
 #[test]
 fn an_invalid_request_starts_no_scan() {
     let t = fixture("noscan");
@@ -1683,7 +1685,8 @@ fn walk_shows_that_it_is_alive() {
         path: t.bytes(""),
         ..Default::default()
     };
-    let (_, _, resp) = session_in(&ticking(config()), &[Request::Walk(req), Request::End]);
+    let (r, _, resp) = session_in(&ticking(config()), &[Request::Walk(req), Request::End]);
+    assert_eq!(r, Ok(End::Request));
     assert_eq!(resp[..2], [Response::Alive, Response::Alive]);
     assert!(matches!(
         &resp[2..],
@@ -1698,7 +1701,8 @@ fn the_scan_for_hard_links_shows_that_it_is_alive() {
         std::fs::write(t.path(name), name).unwrap();
     }
     let req = read_request(t.bytes("plain"), 100, vec![t.pattern("f*")], false);
-    let (_, _, resp) = session_in(&ticking(scanning(&t)), &[req, Request::End]);
+    let (r, _, resp) = session_in(&ticking(scanning(&t)), &[req, Request::End]);
+    assert_eq!(r, Ok(End::Request));
     assert_eq!(
         resp,
         [
@@ -1723,7 +1727,8 @@ fn an_answer_restarts_the_time() {
         batch_size: 10,
         ..Default::default()
     };
-    let (_, _, resp) = session_in(&ticking(config()), &[Request::Walk(req), Request::End]);
+    let (r, _, resp) = session_in(&ticking(config()), &[Request::Walk(req), Request::End]);
+    assert_eq!(r, Ok(End::Request));
     assert_eq!(resp.len(), 12);
     assert!(!resp.contains(&Response::Alive));
 }
@@ -1731,10 +1736,12 @@ fn an_answer_restarts_the_time() {
 #[test]
 fn no_sign_of_life_after_the_session_has_ended() {
     let t = fixture("closedalive");
+    // A sign of life is due at every check.
     let closed = Config {
-        output_closed: || {
+        output_closed: || true,
+        now: || {
             CLOCK.set(CLOCK.get() + Duration::from_secs(60));
-            true
+            CLOCK.get()
         },
         ..config()
     };
@@ -1744,29 +1751,48 @@ fn no_sign_of_life_after_the_session_has_ended() {
     assert_eq!(resp, []);
 }
 
+// Fails once, at the frame after the hello.
+struct FailsOnce(usize);
+
+impl Write for FailsOnce {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0 += 1;
+        if self.0 == 2 {
+            return Err(io::Error::other("gone"));
+        }
+        Ok(())
+    }
+}
+
+// In each request, the second check comes before the first message of the answer: between two files, in a file, and in the scan.
 #[test]
 fn a_sign_of_life_that_cannot_be_written_ends_the_session() {
-    // Fails once, at the frame after the hello.
-    struct FailsOnce(usize);
-    impl Write for FailsOnce {
-        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            self.0 += 1;
-            if self.0 == 2 {
-                return Err(io::Error::other("gone"));
-            }
-            Ok(())
-        }
+    let t = TempDir::new("failedalive");
+    let f = std::fs::File::create(t.path("f1")).unwrap();
+    f.set_len(512 << 16).unwrap();
+    for name in ["f2", "plain"] {
+        std::fs::write(t.path(name), name).unwrap();
     }
-    let t = fixture("failedalive");
-    let req = hash_request(vec![t.bytes("big"), t.bytes("big")], u64::MAX, vec![]);
-    let mut input = Cursor::new(frames(Some(hello()), &[req, Request::End]));
-    let mut output = FailsOnce(0);
-    let r = session::run(&mut input, &mut output, &ticking(config()));
-    assert_eq!(r, Err("cannot write to stdout: gone".into()));
-    assert_eq!(output.0, 2);
+    let hash_files = hash_request(vec![t.bytes("f2"), t.bytes("plain")], u64::MAX, vec![]);
+    let walk = Request::Walk(WalkRequest {
+        max_hash_size: u64::MAX,
+        ..hashed_walk(t.bytes(""), vec![])
+    });
+    let scan = read_request(t.bytes("plain"), 100, vec![t.pattern("f*")], false);
+    for (name, config, req) in [
+        ("hash_files", config(), hash_files),
+        ("walk", config(), walk),
+        ("scan", scanning(&t), scan),
+    ] {
+        let mut input = Cursor::new(frames(Some(hello()), &[req, Request::End]));
+        let mut output = FailsOnce(0);
+        let r = session::run(&mut input, &mut output, &ticking(config));
+        assert_eq!(r, Err("cannot write to stdout: gone".into()), "{name}");
+        assert_eq!(output.0, 2, "{name}");
+    }
 }
 
 #[test]

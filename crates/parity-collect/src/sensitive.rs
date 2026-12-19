@@ -1,6 +1,7 @@
 //! Sensitive paths: `docs/collect-mode.md`, Patterns and sensitive paths.
 
 use std::collections::HashSet;
+use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 
 use parity_proto::FileKind;
@@ -72,8 +73,8 @@ impl Sensitive {
         })
     }
 
-    // Looks for hard links to sensitive files at and below `root`, a validated path.
-    pub(crate) fn scan_links(&mut self, root: &[u8], out: &mut Output<'_>) -> Result<(), String> {
+    // Looks for hard links to sensitive files at and below `root`, a validated path. Returns only the errors of the checkpoints.
+    pub(crate) fn scan_links(&mut self, root: &[u8], out: &mut Output<'_>) -> io::Result<()> {
         let mut linked = HashSet::new();
         if self.may_cover(root)
             && let Ok(fd) = fs::open_dir(root)
@@ -126,9 +127,8 @@ impl Sensitive {
         covered: bool,
         out: &mut Output<'_>,
         linked: &mut HashSet<(u64, u64)>,
-    ) -> Result<(), String> {
-        let read = sys::Dir::read(fd, &mut || out.checkpoint());
-        let Ok((dir, names)) = read.map_err(|e| e.to_string())? else {
+    ) -> io::Result<()> {
+        let Ok((dir, names)) = sys::Dir::read(fd, &mut || out.checkpoint())? else {
             return Ok(());
         };
         for name in names {
@@ -136,7 +136,7 @@ impl Sensitive {
             if path::too_long(&child) || !(covered || self.may_cover(&child)) {
                 continue;
             }
-            out.checkpoint().map_err(|e| e.to_string())?;
+            out.checkpoint()?;
             let Ok(st) = sys::fstatat(dir.as_fd(), &name) else {
                 continue;
             };
