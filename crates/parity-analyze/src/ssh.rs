@@ -282,6 +282,23 @@ fn drain(output: impl Read, hostname: &str) -> Option<Error> {
     }
 }
 
+// How long ssh may take to end after the session: far more than it needs to close the connection.
+const END_LIMIT: Duration = Duration::from_secs(10);
+
+// Asks `ended` again and again until it has ended, or LIMIT is over.
+fn ends_within(limit: Duration, mut ended: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    loop {
+        if ended() {
+            return true;
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 // A running collect mode on one target.
 #[derive(Debug)]
 pub(crate) struct Connection {
@@ -506,7 +523,14 @@ impl Connection {
     fn ended_early(&mut self) -> Error {
         drop(self.stdin.take());
         // A write can fail while answers to earlier requests still come: ssh ends only when they are read.
-        if let Some(e) = drain(&mut self.stdout, &self.hostname) {
+        let mut error = drain(&mut self.stdout, &self.hostname);
+        if error.is_none() && !self.ssh_ends() {
+            error = Some(Error(format!(
+                "parity-collect on {} closed its output, but did not end",
+                self.hostname
+            )));
+        }
+        if let Some(e) = error {
             // Without stdin, the drop does not end ssh.
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -580,14 +604,32 @@ impl Connection {
         Ok(())
     }
 
+    // Whether ssh ends by itself. A target can keep it open for as long as it likes.
+    // Not unit tested: waits for a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    fn ssh_ends(&mut self) -> bool {
+        ends_within(END_LIMIT, || !matches!(self.child.try_wait(), Ok(None)))
+    }
+
     // Ends the session cleanly and waits for ssh to exit.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn close(mut self) -> Result<()> {
         self.end()?;
         drop(self.stdin.take());
-        let _ = self.child.wait();
-        self.stderr.finish();
+        if self.ssh_ends() {
+            self.stderr.finish();
+        } else {
+            // All answers are here, so the run goes on.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = writeln!(
+                std::io::stderr(),
+                "{} did not end the session within {} seconds, so parity ended ssh",
+                self.hostname,
+                END_LIMIT.as_secs()
+            );
+        }
         Ok(())
     }
 }
@@ -906,6 +948,21 @@ mod tests {
         assert_eq!(error(&mut Fails(ErrorKind::ConnectionReset)), None);
         let silence = error(&mut Fails(ErrorKind::TimedOut));
         assert_eq!(silence.unwrap(), silence_error("web2").0);
+    }
+
+    #[test]
+    fn waits_for_an_end_up_to_the_limit() {
+        let long = Duration::from_secs(60);
+        let mut asked = 0;
+        let third = || {
+            asked += 1;
+            asked == 3
+        };
+        assert!(ends_within(long, third));
+        assert_eq!(asked, 3);
+        assert!(!ends_within(Duration::from_millis(20), || false));
+        // It asks once, also without any time.
+        assert!(ends_within(Duration::ZERO, || true));
     }
 
     #[test]

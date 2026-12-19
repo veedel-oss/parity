@@ -108,6 +108,8 @@ When the session ends or the CLI is interrupted, ssh closes the pipes. Collect m
 
 Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
 
+A target cannot keep the CLI waiting at the end either. If ssh does not end within 10 seconds after the last answer, the CLI kills it, says so on stderr and goes on with the report, since it has every answer.
+
 ### Targets and errors
 
 A target is whatever `ssh` accepts as a destination, passed on unchanged: `host`, `user@host`, an alias from `~/.ssh/config`, or `ssh://[user@]host[:port]` for a port (IPv6 as `ssh://[fe80::1]:2222`). Parity has no address syntax of its own, which avoids the IPv6 ambiguity of `host:port`. A target starting with `-` is rejected, and the CLI always puts `--` before the target, so it is never read as an ssh option.
@@ -125,6 +127,7 @@ Each failure gets its own message:
 | output that is not the protocol | for example from shell startup files |
 | a target that sends nothing for 10 minutes after its hello | the CLI, which writes a line to stderr after each silent minute before that ([collect-mode.md](collect-mode.md#signs-of-life)) |
 | an answer that repeats itself, comes out of order or is over a limit | the CLI; what it refuses is in [protocol.md](protocol.md#session) |
+| a target that closes its output, but does not end within 10 seconds | the CLI, which then kills ssh |
 
 ## Protocol
 
