@@ -6,10 +6,11 @@ use std::os::fd::AsFd;
 
 use parity_proto::{
     ErrorKind, HashFilesRequest, Hello, MAX_DPKG_STATUS, MAX_REQUEST_FRAME, PROTOCOL, Request,
-    Response, read_frame, write_frame,
+    Response, read_frame,
 };
 
 use crate::fs::{self, LastDir, OpenError};
+use crate::output::Output;
 use crate::sensitive::{self, Sensitive};
 use crate::{path, sys, walk};
 
@@ -23,9 +24,7 @@ pub struct Config {
     pub sensitive: Vec<Vec<u8>>,
     // Where the scan for hard links to sensitive files starts.
     pub scan_root: Vec<u8>,
-    // Whether nobody reads the output any more. Checked during long
-    // requests, so collect mode exits soon after the session ends, not only
-    // at its next write.
+    // Whether nobody reads the output any more.
     pub output_closed: fn() -> bool,
 }
 
@@ -51,13 +50,9 @@ pub enum End {
 
 pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Result<End, String> {
     let werr = |e: io::Error| format!("cannot write to stdout: {e}");
-    let mut write = |payload: &[u8]| -> io::Result<()> {
-        write_frame(output, payload).map_err(|e| match e {
-            parity_proto::Error::Io(e) => e,
-            e => io::Error::other(e.to_string()),
-        })
-    };
-    write(&Hello::new(env!("CARGO_PKG_VERSION")).encode()).map_err(werr)?;
+    let mut out = Output::new(output, config.output_closed);
+    out.write(&Hello::new(env!("CARGO_PKG_VERSION")).encode())
+        .map_err(werr)?;
     let hello = match read_frame(input, MAX_REQUEST_FRAME) {
         Ok(Some(f)) => Hello::decode(&f).map_err(|e| format!("invalid hello: {e}"))?,
         Ok(None) => return Ok(End::Eof),
@@ -83,18 +78,15 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
             Ok(r) => r,
             Err(e) => {
                 let message = format!("invalid request: {e}");
-                send(
-                    &mut write,
-                    &error(ErrorKind::InvalidRequest, message.clone()),
-                )
-                .map_err(werr)?;
+                out.send(&error(ErrorKind::InvalidRequest, message.clone()))
+                    .map_err(werr)?;
                 return Err(message);
             }
         };
         match req {
-            Request::Ping { nonce } => send(&mut write, &Response::Pong { nonce }),
+            Request::Ping { nonce } => out.send(&Response::Pong { nonce }),
             Request::End => {
-                send(&mut write, &Response::Bye).map_err(werr)?;
+                out.send(&Response::Bye).map_err(werr)?;
                 return Ok(End::Request);
             }
             Request::DpkgStatus => send_opened(
@@ -102,29 +94,31 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
                     .map(|(file, _)| file)
                     .map_err(reason),
                 MAX_DPKG_STATUS,
-                &mut write,
+                &mut out,
             ),
-            Request::Walk(w) => match cache.get(config, &w.sensitive.extra, || walk::check(&w)) {
-                Ok((s, excludes)) => walk::walk(&w, excludes, s, config.output_closed, &mut |r| {
-                    send(&mut write, &r)
-                }),
-                Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
-            },
+            Request::Walk(w) => {
+                let check = || walk::check(&w);
+                match cache.get(config, &w.sensitive.extra, &mut out, check) {
+                    Ok((s, excludes)) => walk::walk(&w, excludes, s, &mut out),
+                    Err(e) => out.send(&error(ErrorKind::InvalidRequest, e)),
+                }
+            }
             Request::ReadFile(r) => {
-                match cache.get(config, &r.sensitive.extra, || path::validate(&r.path)) {
+                let check = || path::validate(&r.path);
+                match cache.get(config, &r.sensitive.extra, &mut out, check) {
                     Ok((s, ())) => {
                         let opened =
                             open_allowed(&r.path, s, || fs::open_regular(&r.path, r.limit()));
-                        send_opened(opened, r.limit(), &mut write)
+                        send_opened(opened, r.limit(), &mut out)
                     }
-                    Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
+                    Err(e) => out.send(&error(ErrorKind::InvalidRequest, e)),
                 }
             }
             Request::HashFiles(r) => {
                 let check = || r.paths.iter().try_for_each(|p| path::validate(p));
-                match cache.get(config, &r.sensitive.extra, check) {
-                    Ok((s, ())) => hash_files(&r, s, config.output_closed, &mut write),
-                    Err(e) => send(&mut write, &error(ErrorKind::InvalidRequest, e)),
+                match cache.get(config, &r.sensitive.extra, &mut out, check) {
+                    Ok((s, ())) => hash_files(&r, s, &mut out),
+                    Err(e) => out.send(&error(ErrorKind::InvalidRequest, e)),
                 }
             }
         }
@@ -145,12 +139,13 @@ impl SensitiveCache {
         &mut self,
         config: &Config,
         extra: &[Vec<u8>],
+        out: &mut Output<'_>,
         check: impl FnOnce() -> Result<T, String>,
     ) -> Result<(&Sensitive, T), String> {
         let checked = if self.current.as_ref().is_none_or(|(e, _)| e != extra) {
             let mut s = Sensitive::from_patterns(&config.sensitive, extra)?;
             let checked = check()?;
-            s.scan_links(&config.scan_root, config.output_closed)?;
+            s.scan_links(&config.scan_root, out)?;
             self.current = Some((extra.to_vec(), s));
             checked
         } else {
@@ -158,13 +153,6 @@ impl SensitiveCache {
         };
         Ok((&self.current.as_ref().expect("just set").1, checked))
     }
-}
-
-// Writes one payload as a frame.
-type Payloads<'a> = dyn FnMut(&[u8]) -> io::Result<()> + 'a;
-
-fn send(write: &mut Payloads<'_>, r: &Response) -> io::Result<()> {
-    write(&r.encode())
 }
 
 fn error(kind: ErrorKind, message: impl Into<String>) -> Response {
@@ -201,12 +189,7 @@ fn open_allowed(
 }
 
 // `r` has validated paths.
-fn hash_files(
-    r: &HashFilesRequest,
-    sensitive: &Sensitive,
-    closed: fn() -> bool,
-    write: &mut Payloads<'_>,
-) -> io::Result<()> {
+fn hash_files(r: &HashFilesRequest, sensitive: &Sensitive, out: &mut Output<'_>) -> io::Result<()> {
     let mut buf = vec![0; fs::HASH_BUF];
     let mut dir = LastDir::default();
     for paths in r.paths.chunks(HASH_BATCH) {
@@ -214,7 +197,7 @@ fn hash_files(
         for p in paths {
             let answer = match open_allowed(p, sensitive, || dir.open_regular(p, r.max_size)) {
                 Ok(mut file) => {
-                    let hash = fs::hash(&mut file, r.max_size, &mut buf, closed)?;
+                    let hash = fs::hash(&mut file, r.max_size, &mut buf, out)?;
                     // Only now, so that it shows a change while the file was read.
                     let state = sys::fstat(file.as_fd()).map(|st| sys::file_state(&st));
                     hash.and_then(|h| Ok((h, state?))).map_err(reason)
@@ -223,29 +206,27 @@ fn hash_files(
             };
             answers.push(answer);
             // As the walk: reading a batch of files can take long.
-            if closed() {
-                return Err(io::Error::other("session closed"));
-            }
+            out.checkpoint()?;
         }
-        send(write, &Response::Hashes(answers))?;
+        out.send(&Response::Hashes(answers))?;
     }
     Ok(())
 }
 
 // Sends the content of a file that was opened with the limit `max`, or why it was not opened.
-fn send_opened(opened: Result<File, Reason>, max: u64, write: &mut Payloads<'_>) -> io::Result<()> {
+fn send_opened(opened: Result<File, Reason>, max: u64, out: &mut Output<'_>) -> io::Result<()> {
     let mut file = match opened {
         Ok(file) => file,
-        Err((kind, message)) => return send(write, &error(kind, message)),
+        Err((kind, message)) => return out.send(&error(kind, message)),
     };
     let mut buf = vec![0u8; parity_proto::CHUNK_SIZE];
     match fs::read_chunks(&mut file, max, &mut buf, |b| {
-        write(&Response::encode_chunk(b))
+        out.write(&Response::encode_chunk(b))
     })? {
-        Ok(()) => send(write, &Response::ChunkEnd),
+        Ok(()) => out.send(&Response::ChunkEnd),
         Err(e) => {
             let (kind, message) = reason(e);
-            send(write, &error(kind, message))
+            out.send(&error(kind, message))
         }
     }
 }

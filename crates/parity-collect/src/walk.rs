@@ -8,6 +8,7 @@ use parity_proto::pattern::{Decision, RuleSet};
 use parity_proto::{Entry, FileKind, HashState, Response, WalkRequest};
 
 use crate::fs::{self, KnownFs, OpenError};
+use crate::output::Output;
 use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
@@ -17,16 +18,13 @@ pub(crate) const DEFAULT_BATCH: u32 = 500;
 // Entries between two checks for the end of the session, in a walk that does not hash.
 const CLOSED_CHECK: u32 = 32;
 
-pub(crate) type Sink<'a> = dyn FnMut(Response) -> io::Result<()> + 'a;
-
-// Walks for a request that `check` accepted, with the excludes it returned. Returns only write errors and `closed`; problems
-// with the file system are reported over `out`.
+// Walks for a request that `check` accepted, with the excludes it returned. Returns only write errors and the end of the
+// session; problems with the file system are reported over `out`.
 pub(crate) fn walk(
     req: &WalkRequest,
     excludes: RuleSet,
     sensitive: &Sensitive,
-    closed: fn() -> bool,
-    out: &mut Sink<'_>,
+    out: &mut Output<'_>,
 ) -> io::Result<()> {
     let batch_size = match req.batch_size {
         0 => DEFAULT_BATCH,
@@ -40,12 +38,11 @@ pub(crate) fn walk(
         batch_size,
         hash_buf: vec![0; fs::HASH_BUF],
         unchecked: 0,
-        closed,
         out,
     };
     w.walk_from(&req.path)?;
     w.flush()?;
-    (w.out)(Response::WalkEnd)
+    w.out.send(&Response::WalkEnd)
 }
 
 // Checks the limits and the path of a request and returns its excludes as rules.
@@ -67,8 +64,7 @@ struct Walker<'a, 'b> {
     hash_buf: Vec<u8>,
     // Entries since the last check for the end of the session.
     unchecked: u32,
-    closed: fn() -> bool,
-    out: &'a mut Sink<'b>,
+    out: &'a mut Output<'b>,
 }
 
 impl Walker<'_, '_> {
@@ -77,7 +73,7 @@ impl Walker<'_, '_> {
             return Ok(());
         }
         let batch = std::mem::replace(&mut self.batch, Vec::with_capacity(self.batch_size));
-        (self.out)(Response::Entries(batch))
+        self.out.send(&Response::Entries(batch))
     }
 
     fn push(&mut self, e: Entry) -> io::Result<()> {
@@ -86,9 +82,7 @@ impl Walker<'_, '_> {
         self.unchecked += 1;
         if self.unchecked >= CLOSED_CHECK {
             self.unchecked = 0;
-            if (self.closed)() {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "session closed"));
-            }
+            self.out.checkpoint()?;
         }
         self.batch.push(e);
         if self.batch.len() >= self.batch_size {
@@ -99,7 +93,7 @@ impl Walker<'_, '_> {
 
     fn error(&mut self, p: &[u8], e: impl std::fmt::Display) -> io::Result<()> {
         self.flush()?;
-        (self.out)(Response::WalkError {
+        self.out.send(&Response::WalkError {
             path: p.to_vec(),
             message: e.to_string(),
         })
@@ -262,7 +256,7 @@ impl Walker<'_, '_> {
         if sensitive {
             return HashState::Withheld;
         }
-        let (max, closed) = (self.req.max_hash_size, self.closed);
+        let max = self.req.max_hash_size;
         if st.st_size.cast_unsigned() > max {
             return HashState::TooLarge;
         }
@@ -272,7 +266,7 @@ impl Walker<'_, '_> {
             Ok(x) => x,
             Err(e) => return hash_error(e),
         };
-        match fs::hash(&mut file, max, &mut self.hash_buf, closed) {
+        match fs::hash(&mut file, max, &mut self.hash_buf, self.out) {
             Ok(Ok(h)) => HashState::Xxh3(h),
             Ok(Err(e)) => hash_error(e),
             // The walk ends after this entry.

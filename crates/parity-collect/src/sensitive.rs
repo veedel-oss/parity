@@ -6,6 +6,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use parity_proto::FileKind;
 use parity_proto::pattern::RuleSet;
 
+use crate::output::Output;
 use crate::{fs, path, sys};
 
 // Built in, always applied. Extra patterns from the CLI only add to it.
@@ -72,12 +73,12 @@ impl Sensitive {
     }
 
     // Looks for hard links to sensitive files at and below `root`, a validated path.
-    pub(crate) fn scan_links(&mut self, root: &[u8], closed: fn() -> bool) -> Result<(), String> {
+    pub(crate) fn scan_links(&mut self, root: &[u8], out: &mut Output<'_>) -> Result<(), String> {
         let mut linked = HashSet::new();
         if self.may_cover(root)
             && let Ok(fd) = fs::open_dir(root)
         {
-            self.scan(fd, root, self.matches(root, true), closed, &mut linked)?;
+            self.scan(fd, root, self.matches(root, true), out, &mut linked)?;
         }
         self.linked = linked;
         Ok(())
@@ -123,7 +124,7 @@ impl Sensitive {
         fd: OwnedFd,
         p: &[u8],
         covered: bool,
-        closed: fn() -> bool,
+        out: &mut Output<'_>,
         linked: &mut HashSet<(u64, u64)>,
     ) -> Result<(), String> {
         let Ok((dir, names)) = sys::Dir::read(fd) else {
@@ -134,9 +135,7 @@ impl Sensitive {
             if path::too_long(&child) || !(covered || self.may_cover(&child)) {
                 continue;
             }
-            if closed() {
-                return Err("session closed".into());
-            }
+            out.checkpoint().map_err(|e| e.to_string())?;
             let Ok(st) = sys::fstatat(dir.as_fd(), &name) else {
                 continue;
             };
@@ -144,7 +143,7 @@ impl Sensitive {
             let sensitive = self.matches_below(covered.then_some(true), &child, is_dir);
             if is_dir {
                 if let Ok(sub) = sys::openat(dir.as_fd(), &name, sys::DIR_FLAGS) {
-                    self.scan(sub, &child, sensitive, closed, linked)?;
+                    self.scan(sub, &child, sensitive, out, linked)?;
                 }
             } else if sensitive {
                 note(&st, linked);

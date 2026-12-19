@@ -9,6 +9,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use parity_proto::FileKind;
 use xxhash_rust::xxh3::Xxh3;
 
+use crate::output::Output;
 use crate::{path, sys};
 
 // Opens a validated absolute path as an `O_PATH` directory descriptor: good
@@ -209,15 +210,15 @@ pub(crate) fn hash(
     file: &mut impl Read,
     max: u64,
     buf: &mut [u8],
-    closed: fn() -> bool,
+    out: &mut Output<'_>,
 ) -> io::Result<Result<[u8; 16], OpenError>> {
     let mut h = Xxh3::new();
     let mut chunks = 0u32;
     let read = read_chunks(file, max, buf, |b| {
         h.update(b);
         chunks = chunks.wrapping_add(1);
-        if chunks.is_multiple_of(256) && closed() {
-            return Err(io::Error::other("session closed"));
+        if chunks.is_multiple_of(256) {
+            out.checkpoint()?;
         }
         Ok(())
     })?;
