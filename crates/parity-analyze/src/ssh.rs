@@ -555,7 +555,7 @@ impl Client for Connection {
         self.write(&r.encode())
     }
 
-    fn recv(&mut self) -> Result<Response> {
+    fn recv_any(&mut self) -> Result<Response> {
         let frame = self.read()?;
         Response::decode(&frame)
             .map_err(|e| Error(format!("invalid answer from {}: {e}", self.hostname)))

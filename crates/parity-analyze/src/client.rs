@@ -25,7 +25,18 @@ pub(crate) enum WalkItem {
 pub(crate) trait Client {
     fn hostname(&self) -> &str;
     fn send(&mut self, r: &Request) -> Result<()>;
-    fn recv(&mut self) -> Result<Response>;
+    // The next message, also a sign of life.
+    fn recv_any(&mut self) -> Result<Response>;
+
+    // The next message of an answer.
+    fn recv(&mut self) -> Result<Response> {
+        loop {
+            match self.recv_any()? {
+                Response::Alive => {}
+                answer => return Ok(answer),
+            }
+        }
+    }
 
     fn ping(&mut self) -> Result<()> {
         let nonce = random_nonce()?;
@@ -244,6 +255,7 @@ pub(crate) fn kind(answer: &Response) -> &'static str {
         Response::WalkEnd => "WalkEnd",
         Response::Error { .. } => "Error",
         Response::Hashes(_) => "Hashes",
+        Response::Alive => "Alive",
     }
 }
 
@@ -328,7 +340,7 @@ pub(crate) mod fake {
             Ok(())
         }
 
-        fn recv(&mut self) -> Result<Response> {
+        fn recv_any(&mut self) -> Result<Response> {
             self.received += 1;
             self.queue
                 .pop_front()
@@ -371,6 +383,28 @@ mod tests {
             Response::Hashes(vec![c]),
             Response::Bye,
         ]
+    }
+
+    #[test]
+    fn a_sign_of_life_is_no_answer() {
+        let mut c = FakeConnection::new("a", |r| match r {
+            Request::Ping { nonce } => vec![
+                Response::Alive,
+                Response::Alive,
+                Response::Pong { nonce: *nonce },
+            ],
+            Request::Walk(_) => vec![
+                Response::Alive,
+                Response::Entries(vec![entry(b"/f", FileKind::Regular)]),
+                Response::Alive,
+                Response::WalkEnd,
+            ],
+            _ => vec![],
+        });
+        c.ping().unwrap();
+        let mut items = 0;
+        c.walk(WalkRequest::default(), |_| items += 1).unwrap();
+        assert_eq!(items, 1);
     }
 
     #[test]

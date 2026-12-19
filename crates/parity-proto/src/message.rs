@@ -126,6 +126,8 @@ pub enum Response {
     WalkEnd,
     Error { kind: ErrorKind, message: String },
     Hashes(Vec<HashResult>),
+    // Collect mode is still working on the request. Comes before or between the messages of any answer.
+    Alive,
 }
 
 // XXH3-128 as in [`HashState::Xxh3`] and the state of the file after it was read, or why there is no hash.
@@ -342,6 +344,7 @@ impl Response {
                 e.u8(9);
                 e.list(v, encode_hash);
             }
+            Response::Alive => e.u8(10),
         }
         e.finish()
     }
@@ -364,6 +367,7 @@ impl Response {
                 message: d.str()?,
             },
             9 => Response::Hashes(d.list(decode_hash)?),
+            10 => Response::Alive,
             tag => {
                 return Err(Error::UnknownTag {
                     what: "response",
@@ -654,6 +658,7 @@ mod tests {
                 )),
                 Err((ErrorKind::PseudoFs, "proc".into())),
             ]),
+            Response::Alive,
         ];
         for r in all {
             assert_eq!(Response::decode(&r.encode()).unwrap(), r);
