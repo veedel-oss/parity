@@ -83,11 +83,10 @@ fn hello() -> Hello {
     Hello::new(env!("CARGO_PKG_VERSION"))
 }
 
-// No built-in sensitive patterns, and a dpkg database and a start of the scan for hard links that do not exist: nothing outside the
-// fixtures is read. Tests of these set their own.
+// No built-in sensitive patterns, and a start of the scan for hard links that does not exist: nothing outside the fixtures is read. Tests of
+// these set their own.
 fn config() -> Config {
     Config {
-        dpkg_status: b"/nonexistent/parity-test/dpkg-status".to_vec(),
         sensitive: Vec::new(),
         scan_root: b"/nonexistent/parity-test/scan-root".to_vec(),
         output_closed: || false,
@@ -980,41 +979,6 @@ fn sensitive_content_is_never_sent() {
         read(t.bytes("alias"), 100, extra, true),
         Err(ErrorKind::NotRegular)
     );
-}
-
-#[test]
-fn dpkg_status() {
-    let t = TempDir::new("dpkg");
-    let status = b"Package: bash\nStatus: install ok installed\nVersion: 5.2\n\n".repeat(20_000);
-    std::fs::write(t.path("status"), &status).unwrap();
-    let present = Config {
-        dpkg_status: t.bytes("status"),
-        ..config()
-    };
-    let (_, _, resp) = session_in(&present, &[Request::DpkgStatus]);
-    let mut data = Vec::new();
-    for r in &resp[..resp.len() - 1] {
-        let Response::Chunk(b) = r else {
-            panic!("unexpected {r:?}")
-        };
-        data.extend_from_slice(b);
-    }
-    assert_eq!(resp.last(), Some(&Response::ChunkEnd));
-    assert!(resp.len() > 2, "sent in chunks");
-    assert_eq!(data, status);
-
-    let missing = Config {
-        dpkg_status: t.bytes("missing"),
-        ..config()
-    };
-    let (_, _, resp) = session_in(&missing, &[Request::DpkgStatus]);
-    assert!(matches!(
-        resp[..],
-        [Response::Error {
-            kind: ErrorKind::NotFound,
-            ..
-        }]
-    ));
 }
 
 #[test]

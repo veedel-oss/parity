@@ -54,9 +54,6 @@ pub const CHUNK_SIZE: usize = 256 * 1024;
 // Largest file content sent for a [`Request::ReadFile`].
 pub const MAX_READ: u64 = 64 * 1024 * 1024;
 
-// Largest dpkg status database sent for a [`Request::DpkgStatus`].
-pub const MAX_DPKG_STATUS: u64 = 256 * 1024 * 1024;
-
 // Entries in one message.
 pub const MAX_ENTRIES: usize = 1000;
 
@@ -148,7 +145,6 @@ mod tests {
         assert_eq!(MAX_REQUEST_FRAME, 1 << 20);
         assert_eq!(CHUNK_SIZE, 256 << 10);
         assert_eq!(MAX_READ, 64 << 20);
-        assert_eq!(MAX_DPKG_STATUS, 256 << 20);
         assert_eq!(MAX_ENTRIES, 1000);
         assert_eq!(MAX_HASHES, 500);
         assert_eq!(MAX_PATH, 4096);

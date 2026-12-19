@@ -56,9 +56,6 @@ pub enum Request {
     Ping { nonce: u64 },
     // Ends the session. Answered with [`Response::Bye`].
     End,
-    // Raw content of the dpkg status database, as [`Response::Chunk`]s
-    // followed by [`Response::ChunkEnd`].
-    DpkgStatus,
     // File metadata of a path and everything below it, as batches of
     // [`Response::Entries`] and [`Response::WalkError`], then
     // [`Response::WalkEnd`].
@@ -234,7 +231,6 @@ impl Request {
                 e.u64(*nonce);
             }
             Request::End => e.u8(2),
-            Request::DpkgStatus => e.u8(3),
             Request::Walk(w) => {
                 e.u8(4);
                 e.bytes(&w.path);
@@ -265,7 +261,6 @@ impl Request {
         let r = match d.u8()? {
             1 => Request::Ping { nonce: d.u64()? },
             2 => Request::End,
-            3 => Request::DpkgStatus,
             4 => Request::Walk(WalkRequest {
                 path: d.bytes()?,
                 excludes: d.list(Decoder::bytes)?,
@@ -584,7 +579,6 @@ mod tests {
         let all = [
             Request::Ping { nonce: 42 },
             Request::End,
-            Request::DpkgStatus,
             Request::Walk(WalkRequest {
                 path: b"/etc".to_vec(),
                 excludes: vec![b"/etc/x".to_vec(), b"/proc".to_vec()],
@@ -743,6 +737,8 @@ mod tests {
     #[test]
     fn unknown_tags_and_trailing_bytes() {
         assert!(Request::decode(&[99]).is_err());
+        // Between two requests.
+        assert!(Request::decode(&[3]).is_err());
         assert!(Response::decode(&[99]).is_err());
         // One hash with an unknown result.
         assert!(Response::decode(&[9, 0, 0, 0, 1, 2]).is_err());

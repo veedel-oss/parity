@@ -34,7 +34,6 @@ Then the CLI sends requests, and collect mode answers each in order:
 | Request | Answer |
 | --- | --- |
 | `Ping` | `Pong` with the same nonce |
-| `DpkgStatus` | the raw `/var/lib/dpkg/status` in chunks of 256 KiB, at most 256 MiB, which the CLI parses |
 | `Walk` | the metadata of one directory and of everything below it, if asked with the hash of each file, in batches of 1 to 1000 entries, errors per path, then an end marker |
 | `HashFiles` | for each of a list of files, in their order, the hash with the size, modification time, ctime and inode number the file has after it was read, or an error, in batches of at most 500 |
 | `ReadFile` | the content of one regular file in chunks of 256 KiB, at most 64 MiB, or an error |

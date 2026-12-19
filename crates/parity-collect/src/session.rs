@@ -6,8 +6,8 @@ use std::os::fd::AsFd;
 use std::time::Instant;
 
 use parity_proto::{
-    ErrorKind, HashFilesRequest, Hello, MAX_DPKG_STATUS, MAX_HASHES, MAX_REQUEST_FRAME, PROTOCOL,
-    Request, Response, read_frame,
+    ErrorKind, HashFilesRequest, Hello, MAX_HASHES, MAX_REQUEST_FRAME, PROTOCOL, Request, Response,
+    read_frame,
 };
 
 use crate::fs::{self, LastDir, OpenError};
@@ -15,13 +15,10 @@ use crate::output::Output;
 use crate::sensitive::{self, Sensitive};
 use crate::{path, sys, walk};
 
-const DPKG_STATUS: &[u8] = b"/var/lib/dpkg/status";
-
 // What collect mode reads that no request names. Fixed on a target
 // ([`Config::target`]); tests pass their own.
 #[derive(Debug)]
 pub struct Config {
-    pub dpkg_status: Vec<u8>,
     pub sensitive: Vec<Vec<u8>>,
     // Where the scan for hard links to sensitive files starts.
     pub scan_root: Vec<u8>,
@@ -33,7 +30,6 @@ pub struct Config {
 impl Config {
     pub fn target() -> Config {
         Config {
-            dpkg_status: DPKG_STATUS.to_vec(),
             sensitive: sensitive::builtin(),
             scan_root: b"/".to_vec(),
             output_closed: sys::output_closed,
@@ -92,13 +88,6 @@ pub fn run(input: &mut dyn Read, output: &mut dyn Write, config: &Config) -> Res
                 out.send(&Response::Bye).map_err(werr)?;
                 return Ok(End::Request);
             }
-            Request::DpkgStatus => send_opened(
-                fs::open_regular(&config.dpkg_status, MAX_DPKG_STATUS)
-                    .map(|(file, _)| file)
-                    .map_err(reason),
-                MAX_DPKG_STATUS,
-                &mut out,
-            ),
             Request::Walk(w) => {
                 let check = || walk::check(&w);
                 match cache

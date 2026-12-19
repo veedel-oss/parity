@@ -7,7 +7,7 @@ The collector that the parity CLI starts on each target. The changelog of the CL
 First release.
 
 - Collect mode of Parity: the parity CLI starts it over SSH on a target, with sudo, su or as root, for one run. It reads the CLI's requests from stdin, answers on stdout and exits when the run is over. The password goes to sudo or su directly, never through Parity.
-- Sends the raw data the CLI compares: the dpkg database with its pending journal entries, the metadata of every file, and the XXH3-128 content hash and the content of the files the CLI asks for.
+- Sends the raw data the CLI compares: the metadata of every file, and the XXH3-128 content hash and the content of the files the CLI asks for.
 - Tells the CLI during long work that it is still working.
 - Read-only: Parity writes no files on the target; ssh, sudo and su leave their usual records there, such as login records, sudo's timestamp and their logs. Access times stay unchanged, symlinks are never followed and pseudo file systems never read.
 - Sensitive paths such as `/etc/shadow` and SSH host keys are sent with type, mode, owner and group only; their content and hash are never sent.
