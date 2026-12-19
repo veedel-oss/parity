@@ -148,8 +148,8 @@ pub(crate) struct Dir(*mut libc::DIR);
 pub(crate) const NAMES_CHECK: usize = 4096;
 
 impl Dir {
-    // Takes the directory `fd` and returns it with its names, without `.` and `..`, sorted bytewise. The outer error comes from
-    // `check`, called after every name with their number so far, the inner one from reading the directory.
+    // Takes the directory `fd` and returns it with its names, without `.` and `..`, as `in_order` returns them. The outer error
+    // comes from `check`, called after every name with their number so far, the inner one from reading the directory.
     pub(crate) fn read(
         fd: OwnedFd,
         check: &mut dyn FnMut(usize) -> io::Result<()>,
@@ -194,10 +194,16 @@ impl Dir {
                 check(names.len())?;
             }
         }
-        // Names are unique, so the order is that of a stable sort.
-        names.sort_unstable();
-        Ok(Ok(names))
+        Ok(Ok(in_order(names)))
     }
+}
+
+// Sorted bytewise, each name once: readdir(3) can return a name twice that was removed and created again meanwhile, and the CLI refuses
+// a walk that repeats a path.
+fn in_order(mut names: Vec<CString>) -> Vec<CString> {
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 impl AsFd for Dir {
@@ -341,6 +347,13 @@ mod tests {
             -1
         });
         assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::EACCES));
+    }
+
+    #[test]
+    fn names_are_sorted_and_unique() {
+        let names = |v: &[&CStr]| v.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+        let read = names(&[c"b", c"a.b", c"b", c"a", c"\xff", c"b"]);
+        assert_eq!(in_order(read), names(&[c"a", c"a.b", c"b", c"\xff"]));
     }
 
     #[test]
