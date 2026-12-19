@@ -3,11 +3,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write as _};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write as _};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 use parity_proto::{
@@ -21,7 +22,7 @@ use rand::{RngExt, SeedableRng};
 use crate::client::Client;
 use crate::error::{Error, Result, bail};
 use crate::files::show;
-use crate::watched::Watched;
+use crate::watched::{Limit, Watched};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Become {
@@ -248,6 +249,24 @@ pub(crate) fn random_token(n: usize) -> Result<String> {
         .collect())
 }
 
+// How long a target may send nothing, not even a sign of life (docs/collect-mode.md, Signs of life).
+const SILENCE_STEP: Duration = Duration::from_secs(60);
+const SILENCE_STEPS: u32 = 10;
+
+fn silence_line(hostname: &str, minutes: u32) -> String {
+    let s = if minutes == 1 { "" } else { "s" };
+    format!(
+        "no answer from {hostname} for {minutes} minute{s}, giving up after {SILENCE_STEPS} minutes"
+    )
+}
+
+fn silence_error(hostname: &str) -> Error {
+    Error(format!(
+        "no answer from {hostname} for {SILENCE_STEPS} minutes: the connection is dead, or parity-collect was killed or hangs there, for example \
+         on a network mount whose server is gone. If it hangs, it stays on {hostname} until the kernel lets it go."
+    ))
+}
+
 // A running collect mode on one target.
 #[derive(Debug)]
 pub(crate) struct Connection {
@@ -465,10 +484,19 @@ impl Connection {
         bail!("no answer from parity-collect on {}", self.hostname)
     }
 
+    // Not unit tested: waits for a real ssh process, e2e tests; the silence limit takes 10 minutes and is checked by hand.
+    #[cfg_attr(test, mutants::skip)]
     fn ended_early(&mut self) -> Error {
         drop(self.stdin.take());
         // A write can fail while answers to earlier requests still come: ssh ends only when they are read.
-        let _ = std::io::copy(&mut self.stdout, &mut std::io::sink());
+        if let Err(e) = std::io::copy(&mut self.stdout, &mut std::io::sink())
+            && e.kind() == ErrorKind::TimedOut
+        {
+            // Without stdin, the drop does not end ssh.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            return silence_error(&self.hostname);
+        }
         let status = self.child.wait().ok();
         let lines = self.stderr.finish();
         classify_exit(&self.hostname, &self.parity_collect_path, status, &lines)
@@ -500,7 +528,17 @@ impl Connection {
             .inspect_err(|_| self.kill())?;
         self.remote = hello;
         let ours = Hello::new(env!("CARGO_PKG_VERSION")).encode();
-        self.write(&ours)
+        self.write(&ours)?;
+        // Only now: before the hello, ssh, sudo or su can wait for a password.
+        self.stdout.get_mut().set_limit(Limit {
+            step: SILENCE_STEP,
+            steps: SILENCE_STEPS,
+            hostname: self.hostname.clone(),
+            silent: |hostname, minutes| {
+                let _ = writeln!(std::io::stderr(), "{}", silence_line(hostname, minutes));
+            },
+        });
+        Ok(())
     }
 
     // Not unit tested: talks to a real ssh process, e2e tests.
@@ -509,6 +547,9 @@ impl Connection {
         match read_frame(&mut self.stdout, MAX_FRAME) {
             Ok(Some(f)) => Ok(f),
             Ok(None) | Err(parity_proto::Error::Truncated) => Err(self.ended_early()),
+            Err(parity_proto::Error::Io(e)) if e.kind() == ErrorKind::TimedOut => {
+                Err(silence_error(&self.hostname))
+            }
             Err(e) => bail!("cannot read from {}: {e}", self.hostname),
         }
     }
@@ -825,6 +866,23 @@ mod tests {
                 r#"parity-collect "9\nparity: \033[31mfake" on h speaks protocol 1.0,"#
             ),
             "{e}"
+        );
+    }
+
+    #[test]
+    fn silence_texts() {
+        assert_eq!(
+            silence_line("web2", 1),
+            "no answer from web2 for 1 minute, giving up after 10 minutes"
+        );
+        assert_eq!(
+            silence_line("web2", 2),
+            "no answer from web2 for 2 minutes, giving up after 10 minutes"
+        );
+        assert_eq!(
+            silence_error("web2").0,
+            "no answer from web2 for 10 minutes: the connection is dead, or parity-collect was killed or hangs there, for example on a network \
+             mount whose server is gone. If it hangs, it stays on web2 until the kernel lets it go."
         );
     }
 

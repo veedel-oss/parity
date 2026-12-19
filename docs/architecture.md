@@ -106,6 +106,8 @@ Each session runs the binary through the CLI's own check in the target's shell, 
 
 When the session ends or the CLI is interrupted, ssh closes the pipes. Collect mode sees the end of its input or a failed write and exits, also in the middle of a walk, and the holder sees the hangup and exits. No process stays behind, and Parity writes nothing on the target; ssh, sudo and su leave their usual records, such as login records, sudo's timestamp and their logs ([decisions.md](decisions.md#reading-the-target)).
 
+Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
+
 ### Targets and errors
 
 A target is whatever `ssh` accepts as a destination, passed on unchanged: `host`, `user@host`, an alias from `~/.ssh/config`, or `ssh://[user@]host[:port]` for a port (IPv6 as `ssh://[fe80::1]:2222`). Parity has no address syntax of its own, which avoids the IPv6 ambiguity of `host:port`. A target starting with `-` is rejected, and the CLI always puts `--` before the target, so it is never read as an ssh option.
@@ -121,6 +123,7 @@ Each failure gets its own message:
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |
 | output that is not the protocol | for example from shell startup files |
+| a target that sends nothing for 10 minutes after its hello | the CLI, which writes a line to stderr after each silent minute before that ([collect-mode.md](collect-mode.md#signs-of-life)) |
 
 ## Protocol
 
