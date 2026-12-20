@@ -234,6 +234,9 @@ pub(crate) fn spawn(hostname: &str, args: Vec<OsString>, stdin: Stdio) -> Result
 // How long to wait for the last lines of the remote stderr.
 const STDERR_LIMIT: Duration = Duration::from_secs(1);
 
+// The most bytes of a line from a target that are read at once, as it may have no end. A longer one is shown in parts.
+const MAX_LINE: usize = 4096;
+
 // Keeps the last lines of the remote stderr for error messages while
 // forwarding all of it to the local stderr.
 #[derive(Debug)]
@@ -261,8 +264,20 @@ impl StderrForward {
         let lines = Arc::new(Mutex::new(Lines::default()));
         let shared = Arc::clone(&lines);
         let thread = std::thread::spawn(move || {
-            for line in BufReader::new(r).split(b'\n') {
-                let Ok(line) = line else { break };
+            let mut r = BufReader::new(r);
+            // Whether a longer line goes on.
+            let mut goes_on = false;
+            loop {
+                let mut line = Vec::new();
+                let n = (&mut r).take(MAX_LINE as u64).read_until(b'\n', &mut line);
+                if !matches!(n, Ok(1..)) {
+                    break;
+                }
+                let only_its_end = goes_on && line == b"\n";
+                goes_on = !line.ends_with(b"\n");
+                if only_its_end {
+                    continue;
+                }
                 let line = String::from_utf8_lossy(&line).trim_end().to_string();
                 let mut lines = shared.lock().expect("no thread panics with the lock");
                 if lines.ended {
@@ -764,7 +779,7 @@ impl Connection {
         for _ in 0..200 {
             let mut line = Vec::new();
             let n = (&mut self.stdout)
-                .take(4096)
+                .take(MAX_LINE as u64)
                 .read_until(b'\n', &mut line)
                 .map_err(|e| Error(format!("cannot read from ssh: {e}")))?;
             if n == 0 {
@@ -1348,6 +1363,23 @@ mod tests {
         let want: Vec<String> = (5..25).map(|i| format!("line {i}")).collect();
         assert_eq!(f.finish(), want);
         assert_eq!(f.finish(), [""; 0]);
+    }
+
+    #[test]
+    fn long_stderr_lines_come_in_parts() {
+        let x = |n| "x".repeat(n);
+        let parts = |text: &str| -> Vec<usize> {
+            let r = std::io::Cursor::new(text.to_string());
+            let mut f = StderrForward::start("t", r, std::io::sink());
+            f.finish().iter().map(String::len).collect()
+        };
+        assert_eq!(MAX_LINE, 4096);
+        assert_eq!(parts(&x(10_000)), [4096, 4096, 1808]);
+        assert_eq!(parts(&format!("{}\nab\n", x(4097))), [4096, 1, 2]);
+        // No empty line after a line that fills its last part.
+        assert_eq!(parts(&format!("{}\nab\n", x(4096))), [4096, 2]);
+        assert_eq!(parts(&format!("{}\n\nab", x(4095))), [4095, 0, 2]);
+        assert_eq!(parts("\n\n"), [0, 0]);
     }
 
     // A process that outlives ssh holds stderr open, and writes a line after the end.
