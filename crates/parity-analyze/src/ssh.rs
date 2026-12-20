@@ -212,13 +212,18 @@ pub(crate) fn further_args(
     own_first(&own, opts, target, remote)
 }
 
-// Whether ssh ended a further session with its own exit code: it could not run the command.
-pub(crate) fn session_refused(status: Option<ExitStatus>) -> bool {
-    status.and_then(|s| s.code()) == Some(255)
+// What ssh says when sshd refuses a further session (mux.c of OpenSSH).
+const REFUSED: &str = "Session open refused by peer";
+
+// Whether sshd refused a further session, so that its command did not run: ssh's own exit code with that message on its stderr. The exit code
+// alone also comes after the command, for example when a signal ended it.
+pub(crate) fn session_refused(status: Option<ExitStatus>, stderr: &[String]) -> bool {
+    status.and_then(|s| s.code()) == Some(255) && stderr.iter().any(|l| l.contains(REFUSED))
 }
 
-// Runs a further session, and once more if it was REFUSED. sshd frees the slot of a session only a moment after the session has ended, so it
-// can refuse the one that follows at once, although the target allows it. When ssh has ended after that, the slot is free.
+// Runs a further session that follows another one, and once more if it was REFUSED. sshd frees the slot of a session only a moment after the
+// session has ended, so it can refuse the one that follows at once, although the target allows it. When ssh has ended after that, the slot is
+// free.
 pub(crate) fn once_more_if_refused<T>(
     mut run: impl FnMut() -> Result<T>,
     refused: impl Fn(&T) -> bool,
@@ -478,13 +483,17 @@ impl Ssh {
     }
 
     // Waits for its end after the last answer of HOSTNAME. One that does not end is killed, and the run goes on: then there is no status.
-    pub(crate) fn end(&self, hostname: &str, stderr: &mut StderrForward) -> Option<ExitStatus> {
+    pub(crate) fn end(
+        &self,
+        hostname: &str,
+        stderr: &mut StderrForward,
+    ) -> (Option<ExitStatus>, Vec<String>) {
         let ended = self.ends();
         let status = self.status();
         if !ended {
             self.kill();
         }
-        stderr.finish();
+        let lines = stderr.finish();
         if !ended {
             let _ = writeln!(
                 std::io::stderr(),
@@ -492,7 +501,7 @@ impl Ssh {
                 END_LIMIT.as_secs()
             );
         }
-        status
+        (status, lines)
     }
 
     fn has_ended(&self) -> bool {
@@ -676,23 +685,36 @@ impl Connection {
             .inspect_err(|_| c.kill())?;
 
         let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
-        let status = once_more_if_refused(
-            || {
-                Command::new("ssh")
-                    .args(further_args(&opts.ssh, &ctl, "-tt", target, &cmd))
-                    .stdin(Stdio::inherit())
-                    .stdout(terminal_or_stderr())
-                    .stderr(Stdio::inherit())
-                    .status()
-                    .map_err(|e| Error(format!("cannot run ssh: {e}")))
-            },
-            |status| session_refused(Some(*status)),
+        let (status, _) = once_more_if_refused(
+            || Self::escalate(hostname, further_args(&opts.ssh, &ctl, "-tt", target, &cmd)),
+            |(status, stderr)| session_refused(Some(*status), stderr),
         )?;
         if !status.success() {
             c.kill();
             return Err(escalation_failure(opts.become_, hostname, status.code()));
         }
         Ok(c)
+    }
+
+    // One escalation session: how its ssh ended, and the last lines of ssh's own stderr. What sudo or su print comes on stdout.
+    // Not unit tested: talks to a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    fn escalate(hostname: &str, args: Vec<OsString>) -> Result<(ExitStatus, Vec<String>)> {
+        let cannot_run = |e| Error(format!("cannot run ssh: {e}"));
+        let mut child = Command::new("ssh")
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(terminal_or_stderr())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(cannot_run)?;
+        let mut stderr = StderrForward::start(
+            hostname,
+            child.stderr.take().expect("piped"),
+            std::io::stderr(),
+        );
+        let status = child.wait().map_err(cannot_run)?;
+        Ok((status, stderr.finish()))
     }
 
     // Runs check_command on the binary the holder reported, over the master connection of CTL, before it runs as root. A holder that
@@ -706,31 +728,6 @@ impl Connection {
         ctl: &OsStr,
         exe: &str,
     ) -> Result<()> {
-        let (status, lines) = once_more_if_refused(
-            || Self::run_check(target, hostname, opts, ctl, exe),
-            |(status, _)| session_refused(*status),
-        )?;
-        if status.is_some_and(|s| s.success()) {
-            return Ok(());
-        }
-        Err(classify_exit(
-            hostname,
-            &opts.parity_collect_path,
-            status,
-            &lines,
-        ))
-    }
-
-    // One session of check_holder_binary: how its ssh ended, and the last lines of its stderr.
-    // Not unit tested: as check_holder_binary.
-    #[cfg_attr(test, mutants::skip)]
-    fn run_check(
-        target: &str,
-        hostname: &str,
-        opts: &ConnArgs,
-        ctl: &OsStr,
-        exe: &str,
-    ) -> Result<(Option<ExitStatus>, Vec<String>)> {
         let mut child = Command::new("ssh")
             .args(further_args(
                 &opts.ssh,
@@ -756,7 +753,17 @@ impl Connection {
             stderr.finish();
             return Err(check_hangs(hostname));
         }
-        Ok((ssh.status(), stderr.finish()))
+        let status = ssh.status();
+        let lines = stderr.finish();
+        if status.is_some_and(|s| s.success()) {
+            return Ok(());
+        }
+        Err(classify_exit(
+            hostname,
+            &opts.parity_collect_path,
+            status,
+            &lines,
+        ))
     }
 
     // Reads lines until the holder's line. Other lines (for example from
@@ -1389,12 +1396,21 @@ mod tests {
     #[test]
     fn ssh_could_not_run_the_session() {
         use std::os::unix::process::ExitStatusExt;
-        assert!(session_refused(Some(ExitStatus::from_raw(255 << 8))));
-        assert!(!session_refused(Some(ExitStatus::from_raw(0))));
-        assert!(!session_refused(Some(ExitStatus::from_raw(1 << 8))));
+        let said = [
+            "mux_client_request_session: session request failed: Session open refused by peer"
+                .to_string(),
+        ];
+        let refused =
+            |raw: i32, stderr: &[String]| session_refused(Some(ExitStatus::from_raw(raw)), stderr);
+        assert!(refused(255 << 8, &said));
+        // Ctrl-C at the prompt of su ends ssh with 255 too: its command ran.
+        assert!(!refused(255 << 8, &[]));
+        assert!(!refused(255 << 8, &["Connection closed".to_string()]));
+        assert!(!refused(1 << 8, &said));
+        assert!(!refused(0, &said));
         // Killed by a signal.
-        assert!(!session_refused(Some(ExitStatus::from_raw(15))));
-        assert!(!session_refused(None));
+        assert!(!refused(15, &said));
+        assert!(!session_refused(None, &said));
     }
 
     #[test]

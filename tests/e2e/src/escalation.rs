@@ -5,6 +5,7 @@ use libtest_mimic::Failed;
 use snapbox::str;
 
 use crate::packages::{logins, max_sessions};
+use crate::parity::Outcome;
 use crate::reports::OUTSIDE;
 use crate::vms::Vms;
 use crate::{Access, Test};
@@ -25,6 +26,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("wrong_password", Access::Reads, wrong_password),
     ("not_in_sudoers", Access::Reads, not_in_sudoers),
     ("wrong_su_password", Access::Reads, wrong_su_password),
+    (
+        "interrupt_at_the_su_prompt",
+        Access::Reads,
+        interrupt_at_the_su_prompt,
+    ),
     ("binary_not_found", Access::Reads, binary_not_found),
     ("ssh_failure", Access::Reads, ssh_failure),
     ("option_like_target", Access::Reads, option_like_target),
@@ -153,6 +159,25 @@ fn wrong_su_password(vms: &Vms) -> Result<(), Failed> {
 parity: privilege escalation with su on vm1 failed (exit status 1): wrong password, not allowed, or su not available; see the message above
 
 "#]])?;
+    Ok(())
+}
+
+/// How many password prompts the terminal showed.
+fn prompts(out: &Outcome) -> Result<usize, Failed> {
+    let prompt = regex::Regex::new(r"(?i)password[^:\n]*:")?;
+    Ok(prompt.find_iter(&out.text).count())
+}
+
+/// Ctrl-C at the prompt of su ends ssh with its own exit code, as a refused session does: the CLI does not ask again.
+fn interrupt_at_the_su_prompt(vms: &Vms) -> Result<(), Failed> {
+    let out = vms.parity("ping --become su vm1").password("\u{3}").run()?;
+    // The error follows the prompt on its line.
+    out.exit(2)?
+        .line_matching(r"parity: ssh to vm1 failed during privilege escalation \(exit status 255\); see ssh's message above$")?;
+    let asked = prompts(&out)?;
+    if asked != 1 {
+        return Err(format!("{asked} prompts, want 1:\n{}", out.text).into());
+    }
     Ok(())
 }
 
@@ -344,22 +369,31 @@ EOF"#,
 );
 
 /// sshd frees the slot of a session a moment after the session has ended. So a slow target that allows two sessions for each connection refuses
-/// the session of sudo, which follows the check at once, in most runs. The CLI opens it once more: the run works, with one login.
+/// the session of sudo, which follows the check at once, in most runs. The CLI opens it once more: the run works, also with the packages, with
+/// one login and one prompt for each target.
 fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
     let _sshd = max_sessions(vms, 2)?;
-    let _slow = vms.change("vm1", SLOW_SSHD.0, SLOW_SSHD.1)?;
-    let before = logins(vms, "tester")?;
-    vms.parity("ping vm1")
-        .password("testerpw")
-        .run()?
-        .exit(0)?
-        .own_lines(str![[r#"
-vm1: collect mode running, parity-collect VERSION (protocol 1.0)
-
-"#]])?;
-    let new = logins(vms, "tester")? - before;
-    if new != 1 {
-        return Err(format!("{new} logins on vm1, want 1").into());
+    let compare = format!("compare targets {OUTSIDE} vm2 vm1");
+    for (command, result, targets) in [
+        ("ping vm1", "vm1: collect mode running", 1),
+        (compare.as_str(), "Result", 2),
+    ] {
+        let _slow = vms.change("vm1", SLOW_SSHD.0, SLOW_SSHD.1)?;
+        let before = logins(vms, "tester")?;
+        let out = vms.parity(command).password("testerpw").run()?;
+        out.line_starting(result)?;
+        let new = logins(vms, "tester")? - before;
+        if new != 1 {
+            return Err(format!("{new} logins on vm1 with {command:?}, want 1").into());
+        }
+        let asked = prompts(&out)?;
+        if asked != targets {
+            return Err(format!(
+                "{asked} prompts with {command:?}, want {targets}:\n{}",
+                out.text
+            )
+            .into());
+        }
     }
     Ok(())
 }

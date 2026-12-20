@@ -8,7 +8,8 @@ use crate::error::{Error, Result, bail};
 use crate::packages::{Package, parse_list, start_line};
 use crate::ssh::{
     SILENCE_STEPS, Ssh, SshArgs, StderrForward, further_args, hostname, once_more_if_refused,
-    plain_args, random_token, sh_quote, silence_limit, spawn, ssh_failed, validate_target,
+    plain_args, random_token, session_refused, sh_quote, silence_limit, spawn, ssh_failed,
+    validate_target,
 };
 use crate::watched::Watched;
 
@@ -77,7 +78,7 @@ fn read_error(hostname: &str, e: &io::Error) -> Error {
 enum Start {
     Runs,
     // The session ended before, with this exit code of ssh, None if ssh did not end by itself.
-    Ended(Option<i32>),
+    Ended { code: Option<i32>, refused: bool },
 }
 
 // A session that runs list_packages.sh on a target.
@@ -115,7 +116,7 @@ impl PackageQuery {
                 let start = q.wait_for_start()?;
                 Ok((q, start))
             },
-            |(_, start)| matches!(start, Start::Ended(Some(255))),
+            |(_, start)| matches!(start, Start::Ended { refused: true, .. }),
         )?;
         q.started(start)
     }
@@ -123,7 +124,7 @@ impl PackageQuery {
     fn started(self, start: Start) -> Result<Self> {
         match start {
             Start::Runs => Ok(self),
-            Start::Ended(code) => Err(no_start(&self.hostname, code)),
+            Start::Ended { code, .. } => Err(no_start(&self.hostname, code)),
         }
     }
 
@@ -150,7 +151,13 @@ impl PackageQuery {
     fn wait_for_start(&mut self) -> Result<Start> {
         match skip_to_start(&mut self.stdout, &start_line(&self.nonce), MAX_LIST) {
             Ok(true) => Ok(Start::Runs),
-            Ok(false) => Ok(Start::Ended(self.end())),
+            Ok(false) => {
+                let (status, stderr) = self.ssh.end(&self.hostname, &mut self.stderr);
+                Ok(Start::Ended {
+                    code: status.and_then(|s| s.code()),
+                    refused: session_refused(status, &stderr),
+                })
+            }
             Err(e) => Err(read_error(&self.hostname, &e)),
         }
     }
@@ -181,7 +188,7 @@ impl PackageQuery {
 
     // The exit code of ssh, None if it did not end by itself. What it wrote to stderr is shown then.
     fn end(&mut self) -> Option<i32> {
-        self.ssh.end(&self.hostname, &mut self.stderr)?.code()
+        self.ssh.end(&self.hostname, &mut self.stderr).0?.code()
     }
 }
 
