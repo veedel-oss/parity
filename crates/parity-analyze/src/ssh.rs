@@ -191,8 +191,9 @@ fn master_args(opts: &SshArgs, ctl: &OsStr, target: &str, remote: &str) -> Vec<O
 }
 
 // A further session over the connection of CTL, with or without a terminal (TTY is -tt or -T). With another ControlMaster, ssh would not use the
-// connection. If it cannot carry the session, ssh logs in again.
-fn further_args(
+// connection. If it cannot carry the session, ssh fails instead of logging in again: nothing would end that login with the connection, and its
+// prompt could wait without a limit.
+pub(crate) fn further_args(
     opts: &SshArgs,
     ctl: &OsStr,
     tty: &str,
@@ -200,6 +201,8 @@ fn further_args(
     remote: &str,
 ) -> Vec<OsString> {
     let own = [
+        OsStr::new("-o"),
+        OsStr::new("ProxyCommand=false"),
         OsStr::new(tty),
         OsStr::new("-S"),
         ctl,
@@ -207,18 +210,6 @@ fn further_args(
         OsStr::new("ControlMaster=no"),
     ];
     own_first(&own, opts, target, remote)
-}
-
-// As further_args without a terminal, but ssh fails instead of logging in again: nothing would end that login with the connection.
-pub(crate) fn same_login_args(
-    opts: &SshArgs,
-    ctl: &OsStr,
-    target: &str,
-    remote: &str,
-) -> Vec<OsString> {
-    let mut a = vec!["-o".into(), "ProxyCommand=false".into()];
-    a.extend(further_args(opts, ctl, "-T", target, remote));
-    a
 }
 
 pub(crate) fn spawn(hostname: &str, args: Vec<OsString>, stdin: Stdio) -> Result<Child> {
@@ -422,6 +413,17 @@ fn ends_within(limit: Duration, mut ended: impl FnMut() -> bool) -> bool {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+// How long the check of the holder's binary may take: far more than its few short commands over the open connection need.
+const CHECK_LIMIT: Duration = Duration::from_mins(1);
+
+fn check_hangs(hostname: &str) -> Error {
+    Error(format!(
+        "the check of parity-collect on {hostname} did not end within {} seconds: the connection is dead, or the check hangs there, for example \
+         on a network mount whose server is gone. If it hangs, it stays on {hostname} until the kernel lets it go.",
+        CHECK_LIMIT.as_secs()
+    ))
 }
 
 // How long ssh may take to end after SIGTERM.
@@ -675,7 +677,7 @@ impl Connection {
 
     // Runs check_command on the binary the holder reported, over the master connection of CTL, before it runs as root. A holder that
     // someone has replaced could report a binary its own check would refuse.
-    // Not unit tested: talks to a real ssh process, e2e tests.
+    // Not unit tested: talks to a real ssh process, e2e tests; a check that hangs takes a minute and is checked by hand.
     #[cfg_attr(test, mutants::skip)]
     fn check_holder_binary(
         target: &str,
@@ -702,17 +704,22 @@ impl Connection {
             child.stderr.take().expect("piped"),
             std::io::stderr(),
         );
-        let status = child
-            .wait()
-            .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
+        let ssh = Ssh::new(child);
+        // No prompt can come here: the session runs over the open connection or not at all.
+        if !ends_within(CHECK_LIMIT, || ssh.has_ended()) {
+            ssh.kill();
+            stderr.finish();
+            return Err(check_hangs(hostname));
+        }
+        let status = ssh.status();
         let lines = stderr.finish();
-        if status.success() {
+        if status.is_some_and(|s| s.success()) {
             return Ok(());
         }
         Err(classify_exit(
             hostname,
             &opts.parity_collect_path,
-            Some(status),
+            status,
             &lines,
         ))
     }
@@ -1059,24 +1066,9 @@ mod tests {
         assert_eq!(
             further_args(&opts, ctl, "-tt", "root@host", "cmd"),
             [
-                "-tt",
-                "-S",
-                "/run/c",
-                "-o",
-                "ControlMaster=no",
-                "-o",
-                "ControlMaster=ask",
-                "--",
-                "root@host",
-                "cmd"
-            ]
-        );
-        assert_eq!(
-            same_login_args(&opts, ctl, "root@host", "cmd"),
-            [
                 "-o",
                 "ProxyCommand=false",
-                "-T",
+                "-tt",
                 "-S",
                 "/run/c",
                 "-o",
@@ -1325,6 +1317,16 @@ mod tests {
         assert_eq!(
             check_command("/usr/bin/parity-collect"),
             format!("sh -c {check} parity check /usr/bin/parity-collect")
+        );
+    }
+
+    #[test]
+    fn check_that_does_not_end() {
+        assert_eq!(CHECK_LIMIT, Duration::from_mins(1));
+        assert_eq!(
+            check_hangs("web2").0,
+            "the check of parity-collect on web2 did not end within 60 seconds: the connection is dead, or the check hangs there, for example on a \
+             network mount whose server is gone. If it hangs, it stays on web2 until the kernel lets it go."
         );
     }
 

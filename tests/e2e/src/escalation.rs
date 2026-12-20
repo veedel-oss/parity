@@ -4,6 +4,8 @@
 use libtest_mimic::Failed;
 use snapbox::str;
 
+use crate::packages::{ONE_SESSION, logins};
+use crate::reports::OUTSIDE;
 use crate::vms::Vms;
 use crate::{Access, Test};
 
@@ -57,6 +59,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         Access::Alone,
         become_none_checks_the_binary,
     ),
+    ("no_further_session", Access::Alone, no_further_session),
     (
         "holder_refuses_write_acl",
         Access::Alone,
@@ -285,6 +288,33 @@ fn acl_above_binary(vms: &Vms) -> Result<(), Failed> {
 parity: parity-collect on vm1 is not safe to run as root; see the messages above
 
 "#]])?;
+    Ok(())
+}
+
+/// A target that allows one session for each connection: an error with sudo and su, no second login. Without escalation, the files need one
+/// session.
+fn no_further_session(vms: &Vms) -> Result<(), Failed> {
+    let _sshd = vms.change("vm1", ONE_SESSION.0, ONE_SESSION.1)?;
+    for (escalation, password) in [("sudo", "testerpw"), ("su", "rootpw")] {
+        let before = logins(vms, "tester")?;
+        vms.parity(&format!("ping --become {escalation} vm1"))
+            .password(password)
+            .run()?
+            .exit(2)?
+            .own_lines(str![[r#"
+parity: ssh to vm1 failed (exit status 255); see ssh's message above
+
+"#]])?;
+        let new = logins(vms, "tester")? - before;
+        if new != 1 {
+            return Err(format!("{new} logins on vm1 with {escalation}, want 1").into());
+        }
+    }
+    vms.parity(&format!(
+        "compare targets --become none --check filesystem {OUTSIDE} root@vm1 root@vm1"
+    ))
+    .run()?
+    .exit(0)?;
     Ok(())
 }
 

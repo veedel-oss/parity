@@ -7,8 +7,8 @@ use std::process::Stdio;
 use crate::error::{Error, Result, bail};
 use crate::packages::{Package, parse_list, start_line};
 use crate::ssh::{
-    SILENCE_STEPS, Ssh, SshArgs, StderrForward, hostname, plain_args, random_token,
-    same_login_args, sh_quote, silence_limit, spawn, ssh_failed, validate_target,
+    SILENCE_STEPS, Ssh, SshArgs, StderrForward, further_args, hostname, plain_args, random_token,
+    sh_quote, silence_limit, spawn, ssh_failed, validate_target,
 };
 use crate::watched::Watched;
 
@@ -99,7 +99,7 @@ impl PackageQuery {
     // Over the open connection of the control socket CTL.
     pub(crate) fn over(ctl: &OsStr, target: &str, opts: &SshArgs) -> Result<Self> {
         let nonce = random_token(32)?;
-        let args = same_login_args(opts, ctl, target, &list_command(&nonce));
+        let args = further_args(opts, ctl, "-T", target, &list_command(&nonce));
         let mut q = Self::start(target, args, nonce)?;
         q.limit_silence();
         q.wait_for_start()?;

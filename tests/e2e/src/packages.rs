@@ -177,7 +177,7 @@ fn forced_command(vms: &Vms) -> Result<(), Failed> {
 }
 
 /// How often USER logged in on vm1.
-fn logins(vms: &Vms, user: &str) -> Result<u32, Failed> {
+pub(crate) fn logins(vms: &Vms, user: &str) -> Result<u32, Failed> {
     let count =
         format!("journalctl -u ssh -o cat | grep -c '^Accepted publickey for {user} ' || true");
     Ok(vms.root("vm1", &count)?.trim().parse()?)
@@ -210,15 +210,15 @@ fn one_login(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
+/// vm1 allows one session for each connection, and what undoes it. Not reload: that returns before sshd listens again.
+pub(crate) const ONE_SESSION: (&str, &str) = (
+    "cp -a /etc/ssh/sshd_config /root/ && sed -i '1i MaxSessions 1' /etc/ssh/sshd_config && systemctl restart ssh",
+    "cp -a /root/sshd_config /etc/ssh/ && rm /root/sshd_config && systemctl restart ssh",
+);
+
 /// A target that allows one session for each connection: an error, no second login.
 fn no_further_session(vms: &Vms) -> Result<(), Failed> {
-    // Not reload: that returns before sshd listens again.
-    let _sshd = vms.change(
-        "vm1",
-        "cp -a /etc/ssh/sshd_config /root/ && sed -i '1i MaxSessions 1' /etc/ssh/sshd_config &&
-            systemctl restart ssh",
-        "cp -a /root/sshd_config /etc/ssh/ && rm /root/sshd_config && systemctl restart ssh",
-    )?;
+    let _sshd = vms.change("vm1", ONE_SESSION.0, ONE_SESSION.1)?;
     let before = logins(vms, "root")?;
     vms.parity(&format!(
         "compare targets --become none {OUTSIDE} root@vm1 root@vm2"

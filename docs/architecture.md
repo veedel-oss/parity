@@ -90,13 +90,13 @@ CLI  ◀═══════════ protocol ════════▶  
 ```
 
 1. The protocol session runs `parity-collect hold <nonce>` as the SSH user. It prints one line with its PID, the protocol version and the path of its binary, and keeps its pipes open.
-2. A short session over the same connection checks the binary at the path the holder reported. Then the escalation session runs `sudo` or `su` with `parity-collect attach <pid> <nonce>` on a terminal, so the prompt reaches the user.
+2. A short session over the same connection checks the binary at the path the holder reported, in at most 60 seconds. Then the escalation session runs `sudo` or `su` with `parity-collect attach <pid> <nonce>` on a terminal, so the prompt reaches the user.
 3. Collect mode, now root, checks that the holder is the user's own `parity-collect hold` with the same nonce, takes over its pipes and detaches. sudo or su return, and the escalation session ends.
 4. The CLI speaks the protocol over the protocol session.
 
 The checks of steps 1 and 3 are in [collect-mode.md](collect-mode.md#attaching).
 
-A further session over the connection lists the packages ([Packages](#packages)). If the target allows no second session at the same time (`MaxSessions 1` in sshd_config(5)), that is an error, not a second login, whose prompts would mix; `--check filesystem` needs no such session.
+The check of the binary, the escalation session and the session that lists the packages ([Packages](#packages)) are further sessions over the connection. If the connection cannot carry one, for example because the target allows one session for each connection (`MaxSessions 1` in sshd_config(5)), that is an error, never a second login: its prompts would mix, and nothing would limit how long it waits for a password. A run needs further sessions only with sudo or su, or when `compare targets` checks the packages together with the file systems.
 
 Everything the escalation session prints, the prompt of sudo or su and their own messages, goes to the terminal, or to the CLI's stderr when there is none, never to its stdout. So stdout carries only the output of the `parity` command: with `--format json > file` the file holds nothing but the JSON document, and the prompt stays on the terminal, also with stderr in a file.
 
@@ -112,7 +112,7 @@ Each session runs the binary through the CLI's own check in the target's shell, 
 
 When the session ends or the CLI is interrupted, ssh closes the pipes. Collect mode sees the end of its input or a failed write and exits, also in the middle of a walk, and the holder sees the hangup and exits. No process stays behind, and Parity writes nothing on the target; ssh, sudo and su leave their usual records, such as login records, sudo's timestamp and their logs ([decisions.md](decisions.md#reading-the-target)).
 
-Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. The same holds for a `dpkg-query` that hangs. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
+Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. The same holds for a `dpkg-query` and for a check of the holder's binary that hang. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
 
 If ssh does not end within 10 seconds after collect mode's `Bye`, the CLI ends it, says so on stderr and goes on with the report, since it has every answer.
 
@@ -130,6 +130,7 @@ Each failure gets its own message:
 | `parity-collect` not found on the target | exit code 126 or 127; the message names the package `parity-collect` and `--parity-collect-path` |
 | not root with `--become none` | collect mode refuses |
 | a binary run as root that others could change | exit code 3; the CLI's check on the target, the holder, collect mode or `attach` names the path and why ([collect-mode.md](collect-mode.md#the-binary-run-as-root)) |
+| a check of the holder's binary that does not end within 60 seconds | the CLI, which then ends the connection, and with it that session and the holder |
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |
 | output that is not the protocol | for example from shell startup files |
