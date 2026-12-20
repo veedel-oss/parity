@@ -133,7 +133,7 @@ Each failure gets its own message:
 | not root with `--become none` | collect mode refuses |
 | a binary run as root that others could change | exit code 3; the CLI's check on the target, the holder, collect mode or `attach` names the path and why ([collect-mode.md](collect-mode.md#the-binary-run-as-root)) |
 | a check of the holder's binary that does not end within 60 seconds | the CLI, which then ends the connection, and with it that session and the holder |
-| sudo or su on a target that allows no terminal (`PermitTTY no` in sshd_config(5)) | exit code 4. Without a terminal, the password would show while it is typed, so nothing asks for it: su does not start, and sudo runs with `-n`, which works only if it needs no password |
+| sudo or su on a target that allows no terminal (`PermitTTY no` in sshd_config(5)) | exit code 4. Without a terminal, the password would show while it is typed, so nothing asks for it: su does not start, and sudo runs with `-n`, which works only if it needs no password ([escalate.sh](../crates/parity-analyze/src/escalate.sh)) |
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |
 | output that is not the protocol | for example from shell startup files |

@@ -174,23 +174,28 @@ parity: privilege escalation with su on vm1 failed (exit status 1): wrong passwo
     Ok(())
 }
 
-/// How many password prompts the terminal showed.
-fn prompts(out: &Outcome) -> Result<usize, Failed> {
+/// The run of COMMAND showed WANT password prompts on the terminal.
+fn prompts(command: &str, out: &Outcome, want: usize) -> Result<(), Failed> {
     let prompt = regex::Regex::new(r"(?i)password[^:\n]*:")?;
-    Ok(prompt.find_iter(&out.text).count())
+    let asked = prompt.find_iter(&out.text).count();
+    if asked != want {
+        return Err(format!(
+            "{asked} prompts with {command:?}, want {want}:\n{}",
+            out.text
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Ctrl-C at the prompt of su ends ssh with its own exit code, as a refused session does: the CLI does not ask again.
 fn interrupt_at_the_su_prompt(vms: &Vms) -> Result<(), Failed> {
-    let out = vms.parity("ping --become su vm1").password("\u{3}").run()?;
+    let command = "ping --become su vm1";
+    let out = vms.parity(command).password("\u{3}").run()?;
     // The error follows the prompt on its line.
     out.exit(2)?
         .line_matching(r"parity: ssh to vm1 failed during privilege escalation \(exit status 255\); see ssh's message above$")?;
-    let asked = prompts(&out)?;
-    if asked != 1 {
-        return Err(format!("{asked} prompts, want 1:\n{}", out.text).into());
-    }
-    Ok(())
+    prompts(command, &out, 1)
 }
 
 /// The sudo of vm1 also follows RULE until the guard is dropped.
@@ -217,19 +222,13 @@ fn no_terminal_no_prompt(vms: &Vms) -> Result<(), Failed> {
             "^parity: su needs a terminal to ask for the password, and vm1 allows none for this login",
         ),
     ] {
+        let command = format!("ping --become {escalation} vm1");
         let out = vms
-            .parity(&format!("ping --become {escalation} vm1"))
+            .parity(&command)
             .password("rootpw")
             .timeout(Duration::from_secs(60))
             .run()?;
-        let asked = prompts(&out)?;
-        if asked != 0 {
-            return Err(format!(
-                "{asked} prompts with {escalation}, want none:\n{}",
-                out.text
-            )
-            .into());
-        }
+        prompts(&command, &out, 0)?;
         out.exit(2)?.line_matching(error)?;
     }
     Ok(())
@@ -459,14 +458,7 @@ fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
         if new != 1 {
             return Err(format!("{new} logins on vm1 with {command:?}, want 1").into());
         }
-        let asked = prompts(&out)?;
-        if asked != targets {
-            return Err(format!(
-                "{asked} prompts with {command:?}, want {targets}:\n{}",
-                out.text
-            )
-            .into());
-        }
+        prompts(command, &out, targets)?;
     }
     Ok(())
 }

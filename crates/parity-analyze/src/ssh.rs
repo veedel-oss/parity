@@ -580,30 +580,22 @@ pub(crate) fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
     hold.holder.map(Some).ok_or_else(unrecognised)
 }
 
-// The exit code of the escalation command if a missing terminal can be the reason why it failed.
+// Becomes root on the target with sudo or su.
+const ESCALATE: &str = include_str!("escalate.sh");
+
+// The exit code of ESCALATE if a missing terminal can be the reason why it failed.
 const NO_TERMINAL: i32 = 4;
 
-// The command run in the escalation session. Without a terminal, nothing would hide a password while it is typed, so nothing may ask for one:
-// sudo runs with -n, as with visiblepw in sudoers(5) it would ask all the same, and su, which always asks, does not start. Exit code 1 of sudo
-// becomes NO_TERMINAL, the others are those of `parity-collect attach`.
+// The command run in the escalation session.
 pub(crate) fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String {
-    let inner = format!("{} attach {pid} {nonce}", sh_quote(exe));
-    match b {
-        Become::Sudo => format!(
-            "sh -c {} parity {inner}",
-            sh_quote(&format!(
-                r#"test -t 0 && exec sudo -- "$@"; sudo -n -- "$@"; c=$?; test $c = 1 && exit {NO_TERMINAL}; exit $c"#
-            ))
-        ),
-        Become::Su => format!(
-            "sh -c {} parity {}",
-            sh_quote(&format!(
-                r#"test -t 0 || exit {NO_TERMINAL}; exec su -c "$1" root"#
-            )),
-            sh_quote(&inner)
-        ),
-        Become::None => inner,
-    }
+    let attach = format!("{} attach {pid} {nonce}", sh_quote(exe));
+    // sudo takes the words of the command, su one string for root's shell.
+    let args = match b {
+        Become::Sudo => attach,
+        Become::Su => sh_quote(&attach),
+        Become::None => return attach,
+    };
+    format!("sh -c {} parity {} {args}", sh_quote(ESCALATE), b.name())
 }
 
 // Whether the collector on HOSTNAME, of PROTOCOL and VERSION, serves a CLI that needs NEEDED, this one's [`PROTOCOL`]: docs/protocol.md, Session.
@@ -708,7 +700,7 @@ impl Connection {
         let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
         let (status, _) = once_more_if_refused(
             || Self::escalate(hostname, further_args(&opts.ssh, &ctl, "-tt", target, &cmd)),
-            |(status, stderr)| session_refused(Some(*status), stderr),
+            |(_, refused)| *refused,
         )?;
         if !status.success() {
             c.kill();
@@ -717,10 +709,11 @@ impl Connection {
         Ok(c)
     }
 
-    // One escalation session: how its ssh ended, and its stderr. The prompt of sudo or su comes on stdout, as they ask only on a terminal.
+    // One escalation session: how its ssh ended, and whether sshd refused the session. The prompt of sudo or su comes on stdout, as they ask
+    // only on a terminal.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    fn escalate(hostname: &str, args: Vec<OsString>) -> Result<(ExitStatus, StderrForward)> {
+    fn escalate(hostname: &str, args: Vec<OsString>) -> Result<(ExitStatus, bool)> {
         let cannot_run = |e| Error(format!("cannot run ssh: {e}"));
         let mut child = Command::new("ssh")
             .args(args)
@@ -736,7 +729,7 @@ impl Connection {
         );
         let status = child.wait().map_err(cannot_run)?;
         stderr.finish();
-        Ok((status, stderr))
+        Ok((status, session_refused(Some(status), &stderr)))
     }
 
     // Runs check_command on the binary the holder reported, over the master connection of CTL, before it runs as root. A holder that
@@ -1168,17 +1161,14 @@ mod tests {
     fn escalation_commands() {
         // A real nonce, as the CLI generates one for every session.
         let nonce = random_token(32).unwrap();
+        let script = sh_quote(ESCALATE);
         assert_eq!(
             escalation_command(Become::Sudo, "/opt/my parity", 42, &nonce),
-            format!(
-                r#"sh -c 'test -t 0 && exec sudo -- "$@"; sudo -n -- "$@"; c=$?; test $c = 1 && exit 4; exit $c' parity '/opt/my parity' attach 42 {nonce}"#
-            )
+            format!("sh -c {script} parity sudo '/opt/my parity' attach 42 {nonce}")
         );
         assert_eq!(
             escalation_command(Become::Su, "/opt/my parity", 42, &nonce),
-            format!(
-                r#"sh -c 'test -t 0 || exit 4; exec su -c "$1" root' parity ''\''/opt/my parity'\'' attach 42 {nonce}'"#
-            )
+            format!(r"sh -c {script} parity su ''\''/opt/my parity'\'' attach 42 {nonce}'")
         );
     }
 
