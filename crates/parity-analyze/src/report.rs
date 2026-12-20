@@ -117,9 +117,11 @@ impl Report {
                     .filter(|d| d.differs() && d.presence == presence)
                     .count()
             };
+            // A file that only changed during the run is a difference too, as in the heading.
+            let changed = present(Presence::Both) + f.only_changed;
             rows.push(counts(
                 "Files",
-                [Presence::OnlyA, Presence::OnlyB, Presence::Both].map(present),
+                [present(Presence::OnlyA), present(Presence::OnlyB), changed],
             ));
             table(o, colors, rows);
             let _ = writeln!(
@@ -849,7 +851,7 @@ Excluded: /tmp
 
 Summary:
          host-a (a)  host-b (b)  CHANGED
-  Files  0           0           0
+  Files  0           0           2
   Changed during the run: 3
   File errors: 0
 
