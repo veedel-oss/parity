@@ -64,4 +64,10 @@ Excluded: /dev, /proc, /sys, /run, /var/run, /var/lock, /boot, /initrd.img, /ini
 
 Diff paths: /etc, /scenario/patterns/keep, /scenario/patterns/log-*, !/scenario/patterns/log-2020-old
 
+Summary:
+         vm1 (a)  vm2 (b)  CHANGED
+  Files  0        0        9
+  Changed during the run: 0
+  File errors: 0
+
 Result: differences found

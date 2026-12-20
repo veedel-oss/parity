@@ -209,4 +209,11 @@ Excluded: /dev, /proc, /sys, /run, /var/run, /var/lock, /boot, /initrd.img, /ini
 
 Diff paths: /etc, /scenario
 
+Summary:
+            vm2 (a)  vm1 (b)  CHANGED
+  Packages  1        0        4
+  Files     4        1        29
+  Changed during the run: 0
+  File errors: 0
+
 Result: differences found

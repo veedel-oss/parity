@@ -81,8 +81,56 @@ impl Report {
                 "comparison incomplete, see the errors above",
             ),
         };
+        let _ = writeln!(o, "\n{}", colors.paint(Style::Bold, "Summary:"));
+        self.summary(&mut o, colors);
         let _ = writeln!(o, "\n{}", colors.paint(style, &format!("Result: {result}")));
         o
+    }
+
+    // The counts of what was compared, as the sections above show them: what is only on each target and what changed.
+    fn summary(&self, o: &mut String, colors: Colors) {
+        let [a, b] = &self.targets;
+        let cell = |n: usize, style| (n.to_string(), if n > 0 { style } else { Style::Plain });
+        let counts = |name: &str, [x, y, z]: [usize; 3]| {
+            [
+                (name.to_string(), Style::Plain),
+                cell(x, Style::Red),
+                cell(y, Style::Green),
+                cell(z, Style::Yellow),
+            ]
+        };
+        let mut rows = vec![row(
+            ["", &side_header(a, "a"), &side_header(b, "b"), "CHANGED"],
+            Style::Bold,
+        )];
+        rows[0][0].1 = Style::Plain;
+        if let Some(p) = &self.packages {
+            rows.push(counts(
+                "Packages",
+                [p.only_a.len(), p.only_b.len(), p.changed.len()],
+            ));
+        }
+        if let Some(f) = &self.filesystem {
+            let present = |presence| {
+                f.differences
+                    .iter()
+                    .filter(|d| d.differs() && d.presence == presence)
+                    .count()
+            };
+            rows.push(counts(
+                "Files",
+                [Presence::OnlyA, Presence::OnlyB, Presence::Both].map(present),
+            ));
+            table(o, colors, rows);
+            let _ = writeln!(
+                o,
+                "  Changed during the run: {}",
+                f.changed_during_run.len()
+            );
+            let _ = writeln!(o, "  File errors: {}", f.errors.len());
+        } else {
+            table(o, colors, rows);
+        }
     }
 }
 
@@ -570,6 +618,10 @@ Packages: 3 differences
   nano     amd64  -           7.0
   vim      amd64  9.0         -
 
+Summary:
+            host-a (a)  host-b (b)  CHANGED
+  Packages  1           1           1
+
 Result: differences found
 "
         );
@@ -579,7 +631,9 @@ Result: differences found
         let none = crate::packages::compare(&a, &a);
         let s = Report::new(t(), Some(none), None).text(Colors(false));
         assert!(
-            s.contains("Packages: identical\n\nResult: identical\n"),
+            s.contains(
+                "Packages: identical\n\nSummary:\n            host-a (a)  host-b (b)  CHANGED\n  Packages  0           0           0\n\nResult: identical\n"
+            ),
             "{s}"
         );
     }
@@ -750,6 +804,12 @@ Excluded: /etc/skip, /etc/tmp
 Errors (1):
   [host-a] /etc/x: I/O error
 
+Summary:
+         host-a (a)  host-b (b)  CHANGED
+  Files  1           1           4
+  Changed during the run: 0
+  File errors: 1
+
 Result: comparison incomplete, see the errors above
 "
         );
@@ -757,7 +817,7 @@ Result: comparison incomplete, see the errors above
         f.skipped.clear();
         let s = files_report(f).text(Colors(false));
         assert!(
-            s.ends_with("Files below /: identical\n\nResult: identical\n"),
+            s.ends_with("Files below /: identical\n\nSummary:\n         host-a (a)  host-b (b)  CHANGED\n  Files  0           0           0\n  Changed during the run: 0\n  File errors: 0\n\nResult: identical\n"),
             "{s}"
         );
     }
@@ -786,6 +846,12 @@ Changed during the run (3):
   [host-b] /etc/c: became another type
 
 Excluded: /tmp
+
+Summary:
+         host-a (a)  host-b (b)  CHANGED
+  Files  0           0           0
+  Changed during the run: 3
+  File errors: 0
 
 Result: differences found
 "
@@ -940,6 +1006,13 @@ Hint: many of these differences can be files of the packages that differ: make t
 \x1b[1;31mErrors (1):\x1b[0m
   [host-a] /etc/x: I/O error
 
+\x1b[1mSummary:\x1b[0m
+            \x1b[1mhost-a (a)\x1b[0m  \x1b[1mhost-b (b)\x1b[0m  \x1b[1mCHANGED\x1b[0m
+  Packages  \x1b[31m1\x1b[0m           \x1b[32m1\x1b[0m           \x1b[33m1\x1b[0m
+  Files     \x1b[31m1\x1b[0m           \x1b[32m1\x1b[0m           \x1b[33m1\x1b[0m
+  Changed during the run: 0
+  File errors: 1
+
 \x1b[1;31mResult: comparison incomplete, see the errors above\x1b[0m
 "
         );
@@ -954,13 +1027,17 @@ Hint: many of these differences can be files of the packages that differ: make t
 
 \x1b[1mPackages: identical\x1b[0m
 
+\x1b[1mSummary:\x1b[0m
+            \x1b[1mhost-a (a)\x1b[0m  \x1b[1mhost-b (b)\x1b[0m  \x1b[1mCHANGED\x1b[0m
+  Packages  0           0           0
+
 \x1b[1;32mResult: identical\x1b[0m
 "
         );
         let p = crate::packages::compare(&[pkg("vim", "9.0", "install ok installed")], &[]);
         let one = Report::new(t(), Some(p), None).text(Colors(true));
         assert!(
-            one.ends_with("\n\n\x1b[1;33mResult: differences found\x1b[0m\n"),
+            one.ends_with("\n\n\x1b[1mSummary:\x1b[0m\n            \x1b[1mhost-a (a)\x1b[0m  \x1b[1mhost-b (b)\x1b[0m  \x1b[1mCHANGED\x1b[0m\n  Packages  \x1b[31m1\x1b[0m           0           0\n\n\x1b[1;33mResult: differences found\x1b[0m\n"),
             "{one}"
         );
     }
