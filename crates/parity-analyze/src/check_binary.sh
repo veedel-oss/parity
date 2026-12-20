@@ -1,8 +1,8 @@
 # shellcheck shell=sh
 # The CLI's own check of parity-collect on a target, in the target's shell before the binary runs: docs/collect-mode.md, The binary
 # run as root. The CLI runs it as sh -c "$script" parity run PATH [ARG...], which checks PATH and runs it with the ARGs, or as
-# sh -c "$script" parity check PATH. Exits with 127 or 126 if PATH is not found or not executable, as a shell does, and 3 if it
-# refuses.
+# sh -c "$script" parity check PATH, which refuses a PATH that is not the real one. Exits with 127 or 126 if PATH is not found or not
+# executable, as a shell does, and 3 if it refuses.
 
 action=$1
 given=$2
@@ -25,6 +25,11 @@ refuse() {
     echo "parity: refusing to run ${real} as root: $1" >&2
     exit 3
 }
+
+# The command that follows this check runs the path as given: a symlink could lead elsewhere by then.
+if [ "${action}" = check ] && [ "${given}" != "${real}" ]; then
+    refuse "the holder reported ${given}, which is not its real path"
+fi
 
 path=${real}
 while :; do

@@ -73,6 +73,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ),
     ("acl_above_binary", Access::Alone, acl_above_binary),
     (
+        "holder_reports_a_symlink",
+        Access::Alone,
+        holder_reports_a_symlink,
+    ),
+    (
         "become_none_checks_the_binary",
         Access::Alone,
         become_none_checks_the_binary,
@@ -376,6 +381,33 @@ fn acl_above_binary(vms: &Vms) -> Result<(), Failed> {
         .exit(2)?
         .own_lines(str![[r#"
 [vm1] parity: refusing to run /opt/acl/parity-collect as root: /opt/acl has an ACL, which parity cannot check on the target
+parity: parity-collect on vm1 is not safe to run as root; see the messages above
+
+"#]])?;
+    Ok(())
+}
+
+/// A holder that someone has replaced can report a symlink, and point it elsewhere after the check: refused before the password prompt. The
+/// stand-in stays until the CLI ends its session.
+fn holder_reports_a_symlink(vms: &Vms) -> Result<(), Failed> {
+    let hex: String = "/usr/local/bin/parity-collect-link"
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let _false = vms.change(
+        "vm1",
+        &format!(
+            r#"ln -s /usr/bin/parity-collect /usr/local/bin/parity-collect-link &&
+                printf '#!/bin/sh\necho "PARITY-HOLD 1 0 1.0.0 $$ {hex}"\nexec cat\n' >/usr/local/bin/parity-collect-false &&
+                chmod 755 /usr/local/bin/parity-collect-false"#
+        ),
+        "rm -f /usr/local/bin/parity-collect-link /usr/local/bin/parity-collect-false",
+    )?;
+    let command = "ping --parity-collect-path /usr/local/bin/parity-collect-false vm1";
+    let out = vms.parity(command).password("testerpw").run()?;
+    prompts(command, &out, 0)?;
+    out.exit(2)?.own_lines(str![[r#"
+[vm1] parity: refusing to run /usr/bin/parity-collect as root: the holder reported /usr/local/bin/parity-collect-link, which is not its real path
 parity: parity-collect on vm1 is not safe to run as root; see the messages above
 
 "#]])?;
