@@ -580,15 +580,21 @@ pub(crate) fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
     hold.holder.map(Some).ok_or_else(unrecognised)
 }
 
-// The exit code of the command for su if it has no terminal.
+// The exit code of the escalation command if a missing terminal can be the reason why it failed.
 const NO_TERMINAL: i32 = 4;
 
-// The command run in the escalation session. Without a terminal, su would ask all the same, and nothing would hide the password while it is
-// typed: sudo refuses that itself.
+// The command run in the escalation session. Without a terminal, nothing would hide a password while it is typed, so nothing may ask for one:
+// sudo runs with -n, as with visiblepw in sudoers(5) it would ask all the same, and su, which always asks, does not start. Exit code 1 of sudo
+// becomes NO_TERMINAL, the others are those of `parity-collect attach`.
 pub(crate) fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String {
     let inner = format!("{} attach {pid} {nonce}", sh_quote(exe));
     match b {
-        Become::Sudo => format!("sudo -- {inner}"),
+        Become::Sudo => format!(
+            "sh -c {} parity {inner}",
+            sh_quote(&format!(
+                r#"test -t 0 && exec sudo -- "$@"; sudo -n -- "$@"; c=$?; test $c = 1 && exit {NO_TERMINAL}; exit $c"#
+            ))
+        ),
         Become::Su => format!(
             "sh -c {} parity {}",
             sh_quote(&format!(
@@ -954,6 +960,10 @@ pub(crate) fn escalation_failure(b: Become, hostname: &str, code: Option<i32>) -
             "su needs a terminal to ask for the password, and {hostname} allows none for this login (PermitTTY in its sshd_config, or no-pty \
              for the SSH key); log in as root with --become none instead"
         )),
+        Some(NO_TERMINAL) => Error(format!(
+            "sudo on {hostname} failed and cannot ask for a password, as {hostname} allows no terminal for this login (PermitTTY in its \
+             sshd_config, or no-pty for the SSH key); see the message above, or log in as root with --become none instead"
+        )),
         _ => Error(format!(
             "privilege escalation with {} on {hostname} failed ({status}): wrong password, not allowed, or {} not available; see the message above",
             b.name(),
@@ -1159,8 +1169,10 @@ mod tests {
         // A real nonce, as the CLI generates one for every session.
         let nonce = random_token(32).unwrap();
         assert_eq!(
-            escalation_command(Become::Sudo, "/usr/bin/parity-collect", 42, &nonce),
-            format!("sudo -- /usr/bin/parity-collect attach 42 {nonce}")
+            escalation_command(Become::Sudo, "/opt/my parity", 42, &nonce),
+            format!(
+                r#"sh -c 'test -t 0 && exec sudo -- "$@"; sudo -n -- "$@"; c=$?; test $c = 1 && exit 4; exit $c' parity '/opt/my parity' attach 42 {nonce}"#
+            )
         );
         assert_eq!(
             escalation_command(Become::Su, "/opt/my parity", 42, &nonce),
@@ -1473,7 +1485,8 @@ mod tests {
         );
         assert_eq!(
             escalation_failure(Become::Sudo, "h", Some(4)).to_string(),
-            "privilege escalation with sudo on h failed (exit status 4): wrong password, not allowed, or sudo not available; see the message above"
+            "sudo on h failed and cannot ask for a password, as h allows no terminal for this login (PermitTTY in its sshd_config, or no-pty \
+             for the SSH key); see the message above, or log in as root with --become none instead"
         );
         assert_eq!(
             escalation_failure(Become::Sudo, "h", Some(255)).to_string(),

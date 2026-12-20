@@ -9,7 +9,7 @@ use snapbox::str;
 use crate::packages::{logins, sshd_option};
 use crate::parity::Outcome;
 use crate::reports::OUTSIDE;
-use crate::vms::Vms;
+use crate::vms::{Change, Vms};
 use crate::{Access, Test};
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[
@@ -37,6 +37,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         "no_terminal_no_prompt",
         Access::Alone,
         no_terminal_no_prompt,
+    ),
+    (
+        "no_terminal_no_password_needed",
+        Access::Alone,
+        no_terminal_no_password_needed,
     ),
     ("binary_not_found", Access::Reads, binary_not_found),
     ("ssh_failure", Access::Reads, ssh_failure),
@@ -188,14 +193,24 @@ fn interrupt_at_the_su_prompt(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// Without a terminal on the target, nothing would hide a password while it is typed. So nothing asks for one: sudo refuses that itself, and the
-/// CLI does not start su.
+/// The sudo of vm1 also follows RULE until the guard is dropped.
+fn sudoers_rule<'a>(vms: &'a Vms, rule: &str) -> Result<Change<'a>, Failed> {
+    vms.change(
+        "vm1",
+        &format!("umask 227 && echo '{rule}' >/etc/sudoers.d/zz-e2e && visudo -c >/dev/null"),
+        "rm -f /etc/sudoers.d/zz-e2e",
+    )
+}
+
+/// Without a terminal on the target, nothing would hide a password while it is typed. So nothing asks for one, not even a sudo that is allowed
+/// to (`visiblepw` in sudoers(5)).
 fn no_terminal_no_prompt(vms: &Vms) -> Result<(), Failed> {
     let _sshd = sshd_option(vms, "PermitTTY no")?;
+    let _sudo = sudoers_rule(vms, "Defaults visiblepw")?;
     for (escalation, error) in [
         (
             "sudo",
-            "^parity: privilege escalation with sudo on vm1 failed \\(exit status 1\\)",
+            "^parity: sudo on vm1 failed and cannot ask for a password, as vm1 allows no terminal for this login",
         ),
         (
             "su",
@@ -217,6 +232,14 @@ fn no_terminal_no_prompt(vms: &Vms) -> Result<(), Failed> {
         }
         out.exit(2)?.line_matching(error)?;
     }
+    Ok(())
+}
+
+/// A sudo that needs no password needs no terminal either.
+fn no_terminal_no_password_needed(vms: &Vms) -> Result<(), Failed> {
+    let _sshd = sshd_option(vms, "PermitTTY no")?;
+    let _sudo = sudoers_rule(vms, "tester ALL = NOPASSWD: ALL")?;
+    vms.parity("ping vm1").run()?.exit(0)?;
     Ok(())
 }
 
