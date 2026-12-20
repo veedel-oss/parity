@@ -70,7 +70,8 @@ cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-coll
 The e2e tests boot two virtual machines from the cloud image of an OS and test against them over real ssh ([tests/e2e/README.md](tests/e2e/README.md)):
 
 ```bash
-make e2e OS=debian-12     # or debian-10, debian-11, debian-13
+make e2e                  # all OSes at the same time, the output of each in target/e2e/<OS>.log
+make e2e OS=debian-12     # one, or several: OS="debian-12 debian-13"
 # the same, here only the tests of the reports
 PARITY_E2E_OS=debian-12 cargo test --locked --manifest-path tests/e2e/Cargo.toml -- reports
 ```

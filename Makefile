@@ -9,7 +9,6 @@ SHELL := bash
 TARGET := x86_64-unknown-linux-musl
 RELEASE := target/$(TARGET)/release
 BINS := $(RELEASE)/parity $(RELEASE)/parity-collect
-OS := debian-12
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct)
 
 # $(call each,PATTERN) COMMAND: COMMAND on the files matching PATTERN, also
@@ -118,8 +117,15 @@ build-deb: static copyright ## Build the Debian packages in target/, with dpkg-d
 			parity-deb packaging/deb/build.sh "$$bin" "$$bin.copyright" target; \
 	done
 
-e2e: ## Run the e2e tests on VMs with OS (make e2e OS=debian-10)
-	PARITY_E2E_OS=$(OS) cargo test --locked --manifest-path tests/e2e/Cargo.toml
+# What the runs share is built once, as in e2e.yml; the workspace tests here, so that each run's build of them finds nothing to do.
+e2e: copyright ## Run the e2e tests on VMs, for all OSes at the same time or for OS (make e2e OS=debian-10)
+	cargo build --release --locked --target $(TARGET) -p parity
+	cargo build --release --locked --target $(TARGET) -p parity-collect
+	cargo test --workspace --locked --target $(TARGET) --no-run
+	cargo test --locked --manifest-path tests/e2e/Cargo.toml --no-run
+	docker build -q -t parity-vm-runner tests/e2e >/dev/null
+	PARITY_E2E_BIN=$(RELEASE)/parity PARITY_E2E_COLLECT_BIN=$(RELEASE)/parity-collect PARITY_E2E_IMAGE=parity-vm-runner \
+		tests/e2e/run.sh $(OS)
 
 gitignore-comparison: ## Compare the pattern matcher with git check-ignore
 	cargo test --locked --manifest-path tests/gitignore-comparison/Cargo.toml
