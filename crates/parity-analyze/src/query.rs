@@ -7,8 +7,8 @@ use std::process::Stdio;
 use crate::error::{Error, Result, bail};
 use crate::packages::{Package, parse_list, start_line};
 use crate::ssh::{
-    SILENCE_STEPS, Ssh, SshArgs, StderrForward, further_args, hostname, plain_args, random_token,
-    sh_quote, silence_limit, spawn, ssh_failed, validate_target,
+    SILENCE_STEPS, Ssh, SshArgs, StderrForward, further_args, hostname, once_more_if_refused,
+    plain_args, random_token, sh_quote, silence_limit, spawn, ssh_failed, validate_target,
 };
 use crate::watched::Watched;
 
@@ -72,6 +72,14 @@ fn read_error(hostname: &str, e: &io::Error) -> Error {
     }
 }
 
+// Whether the script of a session runs.
+#[derive(Debug, Clone, Copy)]
+enum Start {
+    Runs,
+    // The session ended before, with this exit code of ssh, None if ssh did not end by itself.
+    Ended(Option<i32>),
+}
+
 // A session that runs list_packages.sh on a target.
 #[derive(Debug)]
 pub(crate) struct PackageQuery {
@@ -91,19 +99,32 @@ impl PackageQuery {
         let nonce = random_token(32)?;
         let args = plain_args(opts, target, &list_command(&nonce));
         let mut q = Self::start(target, args, nonce)?;
-        q.wait_for_start()?;
+        let start = q.wait_for_start()?;
         q.limit_silence();
-        Ok(q)
+        q.started(start)
     }
 
     // Over the open connection of the control socket CTL.
     pub(crate) fn over(ctl: &OsStr, target: &str, opts: &SshArgs) -> Result<Self> {
-        let nonce = random_token(32)?;
-        let args = further_args(opts, ctl, "-T", target, &list_command(&nonce));
-        let mut q = Self::start(target, args, nonce)?;
-        q.limit_silence();
-        q.wait_for_start()?;
-        Ok(q)
+        let (q, start) = once_more_if_refused(
+            || {
+                let nonce = random_token(32)?;
+                let args = further_args(opts, ctl, "-T", target, &list_command(&nonce));
+                let mut q = Self::start(target, args, nonce)?;
+                q.limit_silence();
+                let start = q.wait_for_start()?;
+                Ok((q, start))
+            },
+            |(_, start)| matches!(start, Start::Ended(Some(255))),
+        )?;
+        q.started(start)
+    }
+
+    fn started(self, start: Start) -> Result<Self> {
+        match start {
+            Start::Runs => Ok(self),
+            Start::Ended(code) => Err(no_start(&self.hostname, code)),
+        }
     }
 
     fn start(target: &str, args: Vec<OsString>, nonce: String) -> Result<Self> {
@@ -126,13 +147,10 @@ impl PackageQuery {
         self.stdout.get_mut().set_limit(limit);
     }
 
-    fn wait_for_start(&mut self) -> Result<()> {
+    fn wait_for_start(&mut self) -> Result<Start> {
         match skip_to_start(&mut self.stdout, &start_line(&self.nonce), MAX_LIST) {
-            Ok(true) => Ok(()),
-            Ok(false) => {
-                let code = self.end();
-                Err(no_start(&self.hostname, code))
-            }
+            Ok(true) => Ok(Start::Runs),
+            Ok(false) => Ok(Start::Ended(self.end())),
             Err(e) => Err(read_error(&self.hostname, &e)),
         }
     }

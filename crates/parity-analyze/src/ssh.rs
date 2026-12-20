@@ -212,6 +212,21 @@ pub(crate) fn further_args(
     own_first(&own, opts, target, remote)
 }
 
+// Whether ssh ended a further session with its own exit code: it could not run the command.
+pub(crate) fn session_refused(status: Option<ExitStatus>) -> bool {
+    status.and_then(|s| s.code()) == Some(255)
+}
+
+// Runs a further session, and once more if it was REFUSED. sshd frees the slot of a session only a moment after the session has ended, so it
+// can refuse the one that follows at once, although the target allows it. When ssh has ended after that, the slot is free.
+pub(crate) fn once_more_if_refused<T>(
+    mut run: impl FnMut() -> Result<T>,
+    refused: impl Fn(&T) -> bool,
+) -> Result<T> {
+    let first = run()?;
+    if refused(&first) { run() } else { Ok(first) }
+}
+
 pub(crate) fn spawn(hostname: &str, args: Vec<OsString>, stdin: Stdio) -> Result<Child> {
     Command::new("ssh")
         .args(args)
@@ -661,13 +676,18 @@ impl Connection {
             .inspect_err(|_| c.kill())?;
 
         let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
-        let status = Command::new("ssh")
-            .args(further_args(&opts.ssh, &ctl, "-tt", target, &cmd))
-            .stdin(Stdio::inherit())
-            .stdout(terminal_or_stderr())
-            .stderr(Stdio::inherit())
-            .status()
-            .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
+        let status = once_more_if_refused(
+            || {
+                Command::new("ssh")
+                    .args(further_args(&opts.ssh, &ctl, "-tt", target, &cmd))
+                    .stdin(Stdio::inherit())
+                    .stdout(terminal_or_stderr())
+                    .stderr(Stdio::inherit())
+                    .status()
+                    .map_err(|e| Error(format!("cannot run ssh: {e}")))
+            },
+            |status| session_refused(Some(*status)),
+        )?;
         if !status.success() {
             c.kill();
             return Err(escalation_failure(opts.become_, hostname, status.code()));
@@ -686,6 +706,31 @@ impl Connection {
         ctl: &OsStr,
         exe: &str,
     ) -> Result<()> {
+        let (status, lines) = once_more_if_refused(
+            || Self::run_check(target, hostname, opts, ctl, exe),
+            |(status, _)| session_refused(*status),
+        )?;
+        if status.is_some_and(|s| s.success()) {
+            return Ok(());
+        }
+        Err(classify_exit(
+            hostname,
+            &opts.parity_collect_path,
+            status,
+            &lines,
+        ))
+    }
+
+    // One session of check_holder_binary: how its ssh ended, and the last lines of its stderr.
+    // Not unit tested: as check_holder_binary.
+    #[cfg_attr(test, mutants::skip)]
+    fn run_check(
+        target: &str,
+        hostname: &str,
+        opts: &ConnArgs,
+        ctl: &OsStr,
+        exe: &str,
+    ) -> Result<(Option<ExitStatus>, Vec<String>)> {
         let mut child = Command::new("ssh")
             .args(further_args(
                 &opts.ssh,
@@ -711,17 +756,7 @@ impl Connection {
             stderr.finish();
             return Err(check_hangs(hostname));
         }
-        let status = ssh.status();
-        let lines = stderr.finish();
-        if status.is_some_and(|s| s.success()) {
-            return Ok(());
-        }
-        Err(classify_exit(
-            hostname,
-            &opts.parity_collect_path,
-            status,
-            &lines,
-        ))
+        Ok((ssh.status(), stderr.finish()))
     }
 
     // Reads lines until the holder's line. Other lines (for example from
@@ -1318,6 +1353,48 @@ mod tests {
             check_command("/usr/bin/parity-collect"),
             format!("sh -c {check} parity check /usr/bin/parity-collect")
         );
+    }
+
+    #[test]
+    fn refused_session_runs_once_more() {
+        let run = |codes: &[i32]| {
+            let mut left = codes.iter();
+            let mut runs = 0;
+            let last = once_more_if_refused(
+                || {
+                    runs += 1;
+                    Ok(*left.next().expect("no third run"))
+                },
+                |code| *code == 255,
+            );
+            (runs, last.unwrap())
+        };
+        assert_eq!(run(&[0]), (1, 0));
+        assert_eq!(run(&[1, 0]), (1, 1));
+        assert_eq!(run(&[255, 0]), (2, 0));
+        assert_eq!(run(&[255, 255]), (2, 255));
+
+        let mut runs = 0;
+        let failed: Result<i32> = once_more_if_refused(
+            || {
+                runs += 1;
+                Err(Error("cannot run ssh".to_string()))
+            },
+            |_| true,
+        );
+        assert_eq!(failed.unwrap_err().0, "cannot run ssh");
+        assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn ssh_could_not_run_the_session() {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(session_refused(Some(ExitStatus::from_raw(255 << 8))));
+        assert!(!session_refused(Some(ExitStatus::from_raw(0))));
+        assert!(!session_refused(Some(ExitStatus::from_raw(1 << 8))));
+        // Killed by a signal.
+        assert!(!session_refused(Some(ExitStatus::from_raw(15))));
+        assert!(!session_refused(None));
     }
 
     #[test]

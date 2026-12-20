@@ -4,7 +4,7 @@
 use libtest_mimic::Failed;
 use snapbox::str;
 
-use crate::packages::{ONE_SESSION, logins};
+use crate::packages::{logins, max_sessions};
 use crate::reports::OUTSIDE;
 use crate::vms::Vms;
 use crate::{Access, Test};
@@ -60,6 +60,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         become_none_checks_the_binary,
     ),
     ("no_further_session", Access::Alone, no_further_session),
+    (
+        "two_sessions_on_a_slow_target",
+        Access::Alone,
+        two_sessions_on_a_slow_target,
+    ),
     (
         "holder_refuses_write_acl",
         Access::Alone,
@@ -294,7 +299,7 @@ parity: parity-collect on vm1 is not safe to run as root; see the messages above
 /// A target that allows one session for each connection: an error with sudo and su, no second login. Without escalation, the files need one
 /// session.
 fn no_further_session(vms: &Vms) -> Result<(), Failed> {
-    let _sshd = vms.change("vm1", ONE_SESSION.0, ONE_SESSION.1)?;
+    let _sshd = max_sessions(vms, 1)?;
     for (escalation, password) in [("sudo", "testerpw"), ("su", "rootpw")] {
         let before = logins(vms, "tester")?;
         vms.parity(&format!("ping --become {escalation} vm1"))
@@ -315,6 +320,47 @@ parity: ssh to vm1 failed (exit status 255); see ssh's message above
     ))
     .run()?
     .exit(0)?;
+    Ok(())
+}
+
+/// A `stat` that slows down the sshd of the session which checks the holder's binary, once: it gets the CPU only when nothing else wants it,
+/// and loops want it for 3 seconds. What undoes it.
+const SLOW_SSHD: (&str, &str) = (
+    r#"cat >/usr/local/bin/stat <<'EOF' && chmod 755 /usr/local/bin/stat
+#!/bin/sh
+if pgrep -u tester -x parity-collect >/dev/null && mkdir /tmp/slow-sshd 2>/dev/null; then
+    sshd=$PPID
+    until case $(ps -o comm= -p "$sshd") in sshd*) true ;; *) false ;; esac || [ "${sshd:-1}" -le 1 ]; do
+        sshd=$(ps -o ppid= -p "$sshd" | tr -d ' ')
+    done
+    chrt -i -p 0 "$sshd"
+    for _ in $(seq "$(nproc)"); do
+        timeout 3 sh -c 'while :; do :; done' </dev/null >/dev/null 2>&1 &
+    done
+fi
+exec /usr/bin/stat "$@"
+EOF"#,
+    "rm -rf /usr/local/bin/stat /tmp/slow-sshd; pkill -u tester -x timeout; true",
+);
+
+/// sshd frees the slot of a session a moment after the session has ended. So a slow target that allows two sessions for each connection refuses
+/// the session of sudo, which follows the check at once, in most runs. The CLI opens it once more: the run works, with one login.
+fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
+    let _sshd = max_sessions(vms, 2)?;
+    let _slow = vms.change("vm1", SLOW_SSHD.0, SLOW_SSHD.1)?;
+    let before = logins(vms, "tester")?;
+    vms.parity("ping vm1")
+        .password("testerpw")
+        .run()?
+        .exit(0)?
+        .own_lines(str![[r#"
+vm1: collect mode running, parity-collect VERSION (protocol 1.0)
+
+"#]])?;
+    let new = logins(vms, "tester")? - before;
+    if new != 1 {
+        return Err(format!("{new} logins on vm1, want 1").into());
+    }
     Ok(())
 }
 

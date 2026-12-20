@@ -6,7 +6,7 @@ use std::process::Command;
 use libtest_mimic::Failed;
 
 use crate::reports::OUTSIDE;
-use crate::vms::{Vms, run};
+use crate::vms::{Change, Vms, run};
 use crate::{Access, Test};
 
 pub(crate) const TESTS: &[(&str, Access, Test)] = &[
@@ -210,15 +210,18 @@ fn one_login(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// vm1 allows one session for each connection, and what undoes it. Not reload: that returns before sshd listens again.
-pub(crate) const ONE_SESSION: (&str, &str) = (
-    "cp -a /etc/ssh/sshd_config /root/ && sed -i '1i MaxSessions 1' /etc/ssh/sshd_config && systemctl restart ssh",
-    "cp -a /root/sshd_config /etc/ssh/ && rm /root/sshd_config && systemctl restart ssh",
-);
+/// vm1 allows MAX sessions for each connection until the guard is dropped. Not reload: that returns before sshd listens again.
+pub(crate) fn max_sessions(vms: &Vms, max: u32) -> Result<Change<'_>, Failed> {
+    vms.change(
+        "vm1",
+        &format!("cp -a /etc/ssh/sshd_config /root/ && sed -i '1i MaxSessions {max}' /etc/ssh/sshd_config && systemctl restart ssh"),
+        "cp -a /root/sshd_config /etc/ssh/ && rm /root/sshd_config && systemctl restart ssh",
+    )
+}
 
 /// A target that allows one session for each connection: an error, no second login.
 fn no_further_session(vms: &Vms) -> Result<(), Failed> {
-    let _sshd = vms.change("vm1", ONE_SESSION.0, ONE_SESSION.1)?;
+    let _sshd = max_sessions(vms, 1)?;
     let before = logins(vms, "root")?;
     vms.parity(&format!(
         "compare targets --become none {OUTSIDE} root@vm1 root@vm2"
