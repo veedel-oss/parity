@@ -54,6 +54,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ),
     ("no_bye", Access::Alone, no_bye),
     ("answer_too_many", Access::Alone, answer_too_many),
+    ("first_error", Access::Alone, first_error),
     ("silent_at_once", Access::Alone, silent_at_once),
     (
         "output_ends_without_the_session",
@@ -358,6 +359,23 @@ fn answer_too_many(vms: &Vms) -> Result<(), Failed> {
         .run()?;
     out.exit(2)?.own_lines(str![[r#"
 parity: unexpected answer from vm1 to the end request: ChunkEnd
+
+"#]])?;
+    Ok(())
+}
+
+/// The error of vm2 ends the run, although the walk of vm1 goes on.
+fn first_error(vms: &Vms) -> Result<(), Failed> {
+    let _slow = vms.change("vm1", &stops_before(5, "time.sleep(90)"), NO_STAND_IN)?;
+    // A `ChunkEnd` in place of the first entries.
+    let wrong = stops_before(5, r#"sys.stdout.buffer.write(b"\0\0\0\1\4")"#);
+    let _wrong = vms.change("vm2", &wrong, NO_STAND_IN)?;
+    let out = vms
+        .parity("compare targets --become none --check filesystem --parity-collect-path /usr/local/bin/stand-in root@vm1 root@vm2")
+        .timeout(Duration::from_secs(60))
+        .run()?;
+    out.exit(2)?.own_lines(str![[r#"
+parity: unexpected answer from vm2: ChunkEnd
 
 "#]])?;
     Ok(())

@@ -20,7 +20,7 @@ use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
 
-use crate::client::{Client, SignsOfLife, decode, only_bye};
+use crate::client::{Client, SignsOfLife, Stop, decode, only_bye};
 use crate::error::{Error, Result, bail};
 use crate::files::show;
 use crate::max_time::within;
@@ -540,6 +540,16 @@ impl Ssh {
     }
 }
 
+// Not unit tested: ends a real ssh process, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+impl Stop for Ssh {
+    // With every session over its connection.
+    fn stopper(&self) -> Box<dyn FnOnce() + Send> {
+        let ssh = self.clone();
+        Box::new(move || ssh.kill())
+    }
+}
+
 // A running collect mode on one target.
 #[derive(Debug)]
 pub(crate) struct Connection {
@@ -900,6 +910,14 @@ impl Connection {
         };
         let _ = writeln!(std::io::stderr(), "{line}");
         Ok(())
+    }
+}
+
+// Not unit tested: ends a real ssh process, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+impl Stop for Connection {
+    fn stopper(&self) -> Box<dyn FnOnce() + Send> {
+        self.ssh.stopper()
     }
 }
 

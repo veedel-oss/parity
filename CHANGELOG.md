@@ -12,6 +12,7 @@ First release.
 - A file that changes, vanishes or becomes another type before it is hashed is listed as such, in the report and in JSON, and counts as a difference.
 - A target that sends nothing for 10 minutes after `parity-collect` started there ends the run with an error, with a line on stderr after each minute. A target that is slow, but works, is not silent.
 - `parity-collect` that does not answer within 30 seconds after sudo or su started it, or to the question of `parity ping`, ends the run with an error that names the target.
+- The first error of a target ends the run, also while the other target still works.
 - A target whose answer repeats itself, comes out of order or is over a limit of the protocol ends the run with an error that names it.
 - A run of `compare targets` or `packages` ends with an error after 20 minutes, the password prompts not counted. `--max-time` sets another limit, at least 10 minutes: a slow or very large target can need more, for example `--max-time 4h`.
 - A target that does not end the session, or ends it too early after its last answer, does not hold the report back: the CLI ends ssh after 10 seconds at the latest, with a line on stderr.

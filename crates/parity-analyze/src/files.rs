@@ -12,7 +12,7 @@ use parity_proto::{
 };
 use serde::Serialize;
 
-use crate::client::{Client, FileResult, WalkItem};
+use crate::client::{Client, FileResult, WalkItem, on_both};
 use crate::error::{Error, Result};
 
 // Where the walk starts.
@@ -559,29 +559,27 @@ pub(crate) fn compare<C: Client + Send>(
     let targets = conns.each_ref().map(|c| c.hostname().to_string());
     let [ca, cb] = conns;
     let (merged, walk_errors) = std::thread::scope(|s| -> Result<_> {
-        let [(mut sa, ha), (mut sb, hb)] =
-            [(&mut *ca, &targets[0]), (&mut *cb, &targets[1])].map(|(c, t)| {
-                let (tx, rx) = sync_channel(16);
-                let req = req.clone();
-                let walk = s.spawn(move || {
-                    c.walk(req, |item| {
-                        // The receiver only goes away on a panic; keep reading so the
-                        // session stays in step.
-                        let _ = tx.send(item);
-                    })
-                });
-                let stream = Stream {
-                    rx,
-                    buf: Vec::new().into_iter(),
-                    target: t.clone(),
-                    errors: Vec::new(),
-                };
-                (stream, walk)
-            });
+        let [(tx_a, mut sa), (tx_b, mut sb)] = targets.each_ref().map(|t| {
+            let (tx, rx) = sync_channel(16);
+            let stream = Stream {
+                rx,
+                buf: Vec::new().into_iter(),
+                target: t.clone(),
+                errors: Vec::new(),
+            };
+            (tx, stream)
+        });
+        let walks = s.spawn(|| {
+            on_both([&mut *ca, &mut *cb], [tx_a, tx_b], |c, tx| {
+                c.walk(req.clone(), |item| {
+                    // The receiver only goes away on a panic.
+                    let _ = tx.send(item);
+                })
+            })
+        });
+        // A walk that failed ends its stream like one that is complete, so the error decides.
         let merged = merge(&mut sa, &mut sb, opts);
-        for h in [ha, hb] {
-            h.join().expect("walk thread panicked")?;
-        }
+        walks.join().expect("walk thread panicked")?;
         Ok((merged, sa.errors.into_iter().chain(sb.errors)))
     })?;
     // The connections are free again after the scope.
@@ -632,34 +630,29 @@ fn add_parents(differences: Vec<FileDiff>) -> Vec<FileDiff> {
 }
 
 // Runs `read` on both connections at once and gives `compare` the two answers for each of `items` as soon as both arrived. A target is
-// at most `ahead` answers ahead of the other, and stops when the other failed.
-fn read_pairs<C: Client + Send, I, T: Send, R>(
+// at most `ahead` answers ahead of the other.
+fn read_pairs<C: Client + Send, I, T: Send>(
     conns: [&mut C; 2],
     ahead: usize,
-    read: impl Fn(&mut C, &mut dyn FnMut(T) -> Result<()>) -> Result<()> + Sync,
+    read: impl Fn(&mut C, &mut dyn FnMut(T)) -> Result<()> + Sync,
     items: impl Iterator<Item = I>,
-    mut compare: impl FnMut(I, T, T) -> R,
-) -> Result<Vec<R>> {
+    mut compare: impl FnMut(I, T, T),
+) -> Result<()> {
     std::thread::scope(|s| {
-        let [ra, rb] = conns.map(|c| {
-            let (tx, rx) = sync_channel(ahead);
-            let read = &read;
-            s.spawn(move || {
-                let mut sink = |answer| {
-                    // The receiver goes away when the other target failed.
-                    tx.send(Ok(answer))
-                        .map_err(|_| Error("the comparison ended".into()))
-                };
-                if let Err(e) = read(c, &mut sink) {
-                    let _ = tx.send(Err(e));
-                }
-            });
-            rx
+        let [(tx_a, rx_a), (tx_b, rx_b)] = [sync_channel(ahead), sync_channel(ahead)];
+        let reads = s.spawn(|| {
+            on_both(conns, [tx_a, tx_b], |c, tx| {
+                read(c, &mut |answer| {
+                    // The receiver goes away when the other target failed, which stops this one.
+                    let _ = tx.send(answer);
+                })
+            })
         });
-        let pairs = items.zip(ra).zip(rb);
-        pairs
-            .map(|((item, a), b)| Ok(compare(item, a?, b?)))
-            .collect()
+        for ((item, a), b) in items.zip(rx_a).zip(rx_b) {
+            compare(item, a, b);
+        }
+        reads.join().expect("read thread panicked")?;
+        Ok(())
     })
 }
 
@@ -703,7 +696,7 @@ fn hash_pairs<C: Client + Send>(
     // Every request holds the sensitive patterns too.
     let empty = Request::HashFiles(request(vec![])).encode().len();
     let max = HASH_BATCH.min(MAX_REQUEST_FRAME.saturating_sub(empty));
-    let hash = |c: &mut C, sink: &mut dyn FnMut(HashResult) -> Result<()>| {
+    let hash = |c: &mut C, sink: &mut dyn FnMut(HashResult)| {
         batches(pairs, max).try_for_each(|batch| {
             let paths = batch.iter().map(|p| p.path.clone()).collect();
             c.hash_files(request(paths), &mut *sink)
@@ -738,7 +731,7 @@ fn fetch_contents<C: Client + Send>(
         .filter(|d| d.fetch)
         .map(|d| d.raw_path.clone())
         .collect();
-    let read = |c: &mut C, sink: &mut dyn FnMut(FileResult) -> Result<()>| {
+    let read = |c: &mut C, sink: &mut dyn FnMut(FileResult)| {
         let reqs = paths.iter().map(|p| ReadFileRequest {
             path: p.clone(),
             max_size: opts.max_diffed_size(),
@@ -749,8 +742,7 @@ fn fetch_contents<C: Client + Send>(
     let marked = differences.iter_mut().filter(|d| d.fetch);
     read_pairs(conns, 1, read, marked, |d, a, b| {
         d.content = Some(compare_contents(&d.raw_path, a, b, targets));
-    })?;
-    Ok(())
+    })
 }
 
 fn compare_contents(path: &[u8], a: FileResult, b: FileResult, targets: &[String; 2]) -> Content {
@@ -1603,27 +1595,34 @@ mod tests {
         }
     }
 
+    // A target with 100 files that answers the first `steps` of the walk, the hashes and the contents.
+    fn target_with_steps(name: &'static str, steps: usize) -> FakeConnection {
+        let mut whole = target_with_files(name, 100);
+        FakeConnection::new(name, move |r| {
+            let (step, answers) = match r {
+                Request::Walk(_) => (0, 2),
+                Request::HashFiles(_) => (1, 1),
+                _ => (2, 2),
+            };
+            if step >= steps {
+                return vec![];
+            }
+            whole.send(r).unwrap();
+            (0..answers).map(|_| whole.recv().unwrap()).collect()
+        })
+    }
+
+    // The other target does not answer the step in which this one fails, until it is stopped.
     #[test]
     fn compare_stops_when_a_target_failed() {
-        // The failing target answers the walk, and with `hashes` the hashes too.
-        for (failing, hashes) in [(0, false), (1, false), (0, true), (1, true)] {
-            let mut conns = ["a", "b"].map(|t| target_with_files(t, 100));
-            let mut other = target_with_files("c", 100);
-            conns[failing] = FakeConnection::new("c", move |r| {
-                let answers = match r {
-                    Request::Walk(_) => 2,
-                    Request::HashFiles(_) if hashes => 1,
-                    _ => return vec![Response::Bye],
-                };
-                other.send(r).unwrap();
-                (0..answers).map(|_| other.recv().unwrap()).collect()
-            });
-            let [a, b] = &mut conns;
-            let e = compare([a, b], &opts()).unwrap_err();
-            assert_eq!(e.0, "unexpected answer from c: Bye");
-            // Of 2 messages for the walk, 1 for the hashes and 200 for the contents, which nobody asks for without the hashes.
-            let most = if hashes { 20 } else { 3 };
-            assert!(conns[1 - failing].received <= most);
+        for steps in 0..3 {
+            for failing in 0..2 {
+                let mut conns = ["a", "b"].map(|t| target_with_steps(t, steps));
+                conns[1 - failing].slow = true;
+                let [a, b] = &mut conns;
+                let e = compare([a, b], &opts()).unwrap_err();
+                assert_eq!(e.0, "the fake has no answer left", "{steps} {failing}");
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Requests over an open connection.
 
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use parity_proto::{
@@ -109,7 +110,7 @@ pub(crate) fn decode(hostname: &str, frame: &[u8]) -> Result<Response> {
 }
 
 // A session with collect mode: its connection passes one message at a time, the requests are built on that.
-pub(crate) trait Client {
+pub(crate) trait Client: Stop {
     fn hostname(&self) -> &str;
     fn send(&mut self, r: &Request) -> Result<()>;
     // The next message, also a sign of life.
@@ -174,7 +175,7 @@ pub(crate) trait Client {
         &mut self,
         reqs: impl IntoIterator<Item = ReadFileRequest>,
         ahead: usize,
-        mut sink: impl FnMut(FileResult) -> Result<()>,
+        mut sink: impl FnMut(FileResult),
     ) -> Result<()> {
         let mut reqs = reqs
             .into_iter()
@@ -199,7 +200,7 @@ pub(crate) trait Client {
             let Some((limit, size)) = open.pop_front() else {
                 return Ok(());
             };
-            sink(self.chunks(limit)?)?;
+            sink(self.chunks(limit)?);
             bytes -= size;
         }
     }
@@ -208,7 +209,7 @@ pub(crate) trait Client {
     fn hash_files(
         &mut self,
         req: HashFilesRequest,
-        mut sink: impl FnMut(HashResult) -> Result<()>,
+        mut sink: impl FnMut(HashResult),
     ) -> Result<()> {
         let mut open = req.paths.len();
         self.send(&Request::HashFiles(req))?;
@@ -222,7 +223,7 @@ pub(crate) trait Client {
                         Some(n) => n,
                         None => bail!("{} sent hashes nobody asked for", self.hostname()),
                     };
-                    v.into_iter().try_for_each(&mut sink)?;
+                    v.into_iter().for_each(&mut sink);
                 }
                 Response::Error { message, .. } => {
                     bail!("{}", refused(self.hostname(), &message))
@@ -304,27 +305,50 @@ fn kind(answer: &Response) -> &'static str {
     }
 }
 
-// Runs `f` on both connections at once.
-pub(crate) fn on_both<C: Send, T: Send>(
-    [a, b]: &mut [&mut C; 2],
-    f: impl Fn(&mut C) -> Result<T> + Sync,
+// A connection that another thread can end.
+pub(crate) trait Stop {
+    // Ends it, so that whatever waits for the target fails.
+    fn stopper(&self) -> Box<dyn FnOnce() + Send>;
+}
+
+// Runs `f` on both connections at once, each with its one of `args`. The first error ends the other connection, as the run cannot succeed any
+// more, and is the one returned.
+pub(crate) fn on_both<C: Stop + Send, A: Send, T: Send>(
+    [a, b]: [&mut C; 2],
+    [arg_a, arg_b]: [A; 2],
+    f: impl Fn(&mut C, A) -> Result<T> + Sync,
 ) -> Result<[T; 2]> {
-    let (ra, rb) = std::thread::scope(|s| {
-        let h = s.spawn(|| f(a));
-        let rb = f(b);
-        (h.join().expect("thread panicked"), rb)
+    let (stop_a, stop_b) = (a.stopper(), b.stopper());
+    let first = OnceLock::new();
+    let run = |c: &mut C, arg: A, stop_other: Box<dyn FnOnce() + Send>| {
+        f(c, arg)
+            .map_err(|e| {
+                if first.set(e).is_ok() {
+                    stop_other();
+                }
+            })
+            .ok()
+    };
+    let got = std::thread::scope(|s| {
+        let h = s.spawn(|| run(a, arg_a, stop_b));
+        let got_b = run(b, arg_b, stop_a);
+        (h.join().expect("thread panicked"), got_b)
     });
-    Ok([ra?, rb?])
+    match (got, first.into_inner()) {
+        ((Some(a), Some(b)), None) => Ok([a, b]),
+        (_, e) => Err(e.expect("one of them failed")),
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod fake {
     use std::collections::VecDeque;
-    use std::time::Instant;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::{Duration, Instant};
 
     use parity_proto::{Entry, FileKind, HashState, Request, Response};
 
-    use super::{Client, SignsOfLife};
+    use super::{Client, SignsOfLife, Stop};
     use crate::error::{Error, Result};
 
     pub(crate) fn entry(path: &[u8], kind: FileKind) -> Entry {
@@ -357,6 +381,9 @@ pub(crate) mod fake {
         pub received: usize,
         // `received` at the time of each request in `sent`.
         pub sent_after: Vec<usize>,
+        // Without an answer it waits until it is stopped, like a slow target.
+        pub slow: bool,
+        stop: (Sender<()>, Receiver<()>),
     }
 
     impl FakeConnection {
@@ -372,7 +399,16 @@ pub(crate) mod fake {
                 sent: Vec::new(),
                 received: 0,
                 sent_after: Vec::new(),
+                slow: false,
+                stop: channel(),
             }
+        }
+    }
+
+    impl Stop for FakeConnection {
+        fn stopper(&self) -> Box<dyn FnOnce() + Send> {
+            let stop = self.stop.0.clone();
+            Box::new(move || stop.send(()).unwrap())
         }
     }
 
@@ -390,6 +426,11 @@ pub(crate) mod fake {
 
         fn recv_any(&mut self) -> Result<Response> {
             self.received += 1;
+            if self.slow && self.queue.is_empty() {
+                let stopped = self.stop.1.recv_timeout(Duration::from_secs(10));
+                stopped.expect("nobody stopped the slow target");
+                return Err(Error(format!("{} was stopped", self.hostname)));
+            }
             self.queue
                 .pop_front()
                 .ok_or_else(|| Error("the fake has no answer left".into()))
@@ -421,10 +462,7 @@ mod tests {
     // One file.
     fn read_file(c: &mut FakeConnection, max_size: u64) -> Result<FileResult> {
         let mut result = None;
-        c.read_files([read(max_size)], 0, |r| {
-            result = Some(r);
-            Ok(())
-        })?;
+        c.read_files([read(max_size)], 0, |r| result = Some(r))?;
         Ok(result.expect("one answer"))
     }
 
@@ -509,7 +547,7 @@ mod tests {
                 max_size: 4,
                 sensitive: SensitivePolicy::default(),
             };
-            c.hash_files(req, |_| Ok(()))
+            c.hash_files(req, |_| {})
         };
 
         let alive = Err("a sent too many signs of life".to_string());
@@ -745,7 +783,6 @@ mod tests {
             let mut files = Vec::new();
             c.read_files(vec![read(4); 4], ahead, |f| {
                 files.push(f.unwrap());
-                Ok(())
             })
             .unwrap();
             assert_eq!(files, vec![b"ab"; 4]);
@@ -772,23 +809,14 @@ mod tests {
         answers([1, 4])
             .read_files(reqs.clone(), 1 << 10, |f| {
                 got.push(f.map(|d| d.len()));
-                Ok(())
             })
             .unwrap();
         assert_eq!(
             got,
             [Ok(1), Ok(4), Err((ErrorKind::NotFound, "gone".into()))]
         );
-        let e = answers([1, 5]).read_files(reqs, 1 << 10, |_| Ok(()));
+        let e = answers([1, 5]).read_files(reqs, 1 << 10, |_| {});
         assert_eq!(e.unwrap_err().0, "a sent more data than requested");
-    }
-
-    #[test]
-    fn read_files_ends_when_the_sink_refuses() {
-        let mut c = FakeConnection::new("a", |_| vec![Response::ChunkEnd]);
-        let e = c.read_files(vec![read(4); 3], 1 << 10, |_| bail!("enough"));
-        assert_eq!(e.unwrap_err().0, "enough");
-        assert_eq!(c.received, 1);
     }
 
     #[test]
@@ -801,10 +829,7 @@ mod tests {
         let hashed = |files, answers: Vec<Response>| {
             let mut c = FakeConnection::new("a", move |_| answers.clone());
             let mut got = Vec::new();
-            let r = c.hash_files(req(files), |h| {
-                got.push(h);
-                Ok(())
-            });
+            let r = c.hash_files(req(files), |h| got.push(h));
             (r.map_err(|e| e.0), got, c.received)
         };
         assert_eq!(hashed(3, batches()), (Ok(()), hashes().to_vec(), 2));
@@ -819,15 +844,28 @@ mod tests {
 
         let (r, ..) = hashed(1, vec![not_found()]);
         assert_eq!(r, Err("a refused the request: gone".into()));
+    }
 
-        let mut c = FakeConnection::new("a", |_| batches());
-        let mut taken = 0;
-        let e = c.hash_files(req(3), |_| {
-            taken += 1;
-            bail!("enough")
+    #[test]
+    fn the_first_error_stops_the_other_target() {
+        let new = |name| FakeConnection::new(name, |_| vec![]);
+        for failing in ["a", "b"] {
+            let (mut a, mut b) = (new("a"), new("b"));
+            (a.slow, b.slow) = (failing == "b", failing == "a");
+            // The slow one fails too, as it is stopped.
+            let e = on_both([&mut a, &mut b], [1, 2], |c, n: i32| {
+                c.recv_any().map_err(|e| Error(format!("{n}: {}", e.0)))
+            });
+            let n = if failing == "a" { 1 } else { 2 };
+            assert_eq!(
+                e.unwrap_err().0,
+                format!("{n}: the fake has no answer left")
+            );
+        }
+        let names = on_both([&mut new("a"), &mut new("b")], [1, 2], |c, n| {
+            Ok(format!("{}{n}", c.hostname()))
         });
-        assert_eq!(e.unwrap_err().0, "enough");
-        assert_eq!((taken, c.received), (1, 1));
+        assert_eq!(names.unwrap(), ["a1", "b2"]);
     }
 
     #[test]

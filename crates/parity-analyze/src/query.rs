@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::process::Stdio;
 
+use crate::client::Stop;
 use crate::error::{Error, Result, bail};
 use crate::packages::{Package, parse_list, start_line};
 use crate::ssh::{
@@ -189,6 +190,14 @@ impl PackageQuery {
     // The exit code of ssh, None if it did not end by itself. What it wrote to stderr is shown then.
     fn end(&mut self) -> Option<i32> {
         self.ssh.end(&self.hostname, &mut self.stderr)?.code()
+    }
+}
+
+// Not unit tested: ends a real ssh process, e2e tests.
+#[cfg_attr(test, mutants::skip)]
+impl Stop for PackageQuery {
+    fn stopper(&self) -> Box<dyn FnOnce() + Send> {
+        self.ssh.stopper()
     }
 }
 

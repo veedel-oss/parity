@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::process::Command;
+use std::time::Duration;
 
 use libtest_mimic::Failed;
 
@@ -17,6 +18,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         without_sudo_and_collector,
     ),
     ("lost_database", Access::Alone, lost_database),
+    ("first_error", Access::Alone, first_error),
     ("without_dpkg_query", Access::Alone, without_dpkg_query),
     ("dpkg_tools_elsewhere", Access::Alone, dpkg_tools_elsewhere),
     (
@@ -59,6 +61,29 @@ fn lost_database(vms: &Vms) -> Result<(), Failed> {
         "compare targets --check packages vm2 vm1",
     ] {
         vms.parity(args)
+            .run()?
+            .exit(2)?
+            .line_starting("parity: cannot list the packages on vm2: dpkg-query ")?;
+    }
+    Ok(())
+}
+
+/// The error of vm2 ends the run, although `dpkg-query` still runs on vm1.
+fn first_error(vms: &Vms) -> Result<(), Failed> {
+    let query = |command| {
+        format!(
+            r"mv /usr/bin/dpkg-query /root/ && printf '#!/bin/sh\n{command}\n' >/usr/bin/dpkg-query && chmod 755 /usr/bin/dpkg-query"
+        )
+    };
+    let undo = "mv /root/dpkg-query /usr/bin/";
+    let _slow = vms.change("vm1", &query("exec sleep 90"), undo)?;
+    let _fails = vms.change("vm2", &query("exit 3"), undo)?;
+    for args in [
+        "compare targets --check packages vm1 vm2",
+        "compare targets --become none root@vm1 root@vm2",
+    ] {
+        vms.parity(args)
+            .timeout(Duration::from_secs(60))
             .run()?
             .exit(2)?
             .line_starting("parity: cannot list the packages on vm2: dpkg-query ")?;

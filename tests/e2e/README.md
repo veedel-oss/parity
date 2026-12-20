@@ -49,6 +49,7 @@ The static binaries are built, and `make copyright` generates the copyright file
 - no report shows the content of a sensitive path, built in or added, or of a hard link to one, also with `--reveal-sensitive-metadata`
 - dpkg's journal
 - access times on ext4
+- the error of one target, which ends the run although the walk or `dpkg-query` goes on on the other
 - a target that keeps the session open, after its last answer and after it closed its output, one that never confirms the end, one that sends an answer too many, and one that sends no hello after sudo or no answer to a ping
 - no process left behind after errors, also behind a proxy that outlives ssh, and after Ctrl-C while hashing a 64 GB file
 

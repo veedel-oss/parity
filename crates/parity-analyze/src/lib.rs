@@ -384,7 +384,7 @@ fn collect_packages(a: &CompareArgs) -> Result<[PackageList; 2]> {
         a.max_time,
         too_long(a.max_time),
         || ssh.iter().for_each(Ssh::kill),
-        move || on_both(&mut [&mut qa, &mut qb], PackageQuery::read),
+        move || on_both([&mut qa, &mut qb], [(), ()], |q, ()| q.read()),
     )
 }
 
@@ -406,7 +406,7 @@ fn collect(a: &CompareArgs, file_opts: FileOptions) -> Result<(Option<PackageDif
             // Before the file systems, which can take long.
             let packages = check_packages
                 .then(|| {
-                    let lists = on_both(&mut [&mut ca, &mut cb], Connection::packages)?;
+                    let lists = on_both([&mut ca, &mut cb], [(), ()], |c, ()| c.packages())?;
                     compare_packages(&lists, &targets, true)
                 })
                 .transpose()?;
