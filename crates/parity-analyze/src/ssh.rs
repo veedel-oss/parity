@@ -104,7 +104,9 @@ pub(crate) fn hostname(target: &str) -> String {
 // Root runs this path, so it comes from the user alone: nothing on the target may choose it, neither the PATH there nor the holder.
 fn validate_parity_collect_path(p: &str) -> Result<()> {
     if !p.starts_with('/') || p.chars().any(char::is_control) {
-        bail!("invalid --parity-collect-path {p:?}: it must be an absolute path");
+        bail!(
+            "invalid --parity-collect-path {p:?}: it must be an absolute path without control characters"
+        );
     }
     Ok(())
 }
@@ -1346,6 +1348,12 @@ mod tests {
         ] {
             assert!(validate_parity_collect_path(p).is_err(), "{p:?}");
         }
+        assert_eq!(
+            validate_parity_collect_path("/bin/a\tb")
+                .unwrap_err()
+                .to_string(),
+            r#"invalid --parity-collect-path "/bin/a\tb": it must be an absolute path without control characters"#
+        );
     }
 
     #[test]

@@ -448,7 +448,7 @@ parity: ssh to vm1 failed (exit status 255); see ssh's message above
     Ok(())
 }
 
-/// A `stat` that slows down the sshd of the session which checks the holder's binary, once: it gets the CPU only when nothing else wants it,
+/// A `stat` that slows down the sshd of the session which checks the binary, once: it gets the CPU only when nothing else wants it,
 /// and loops want it for 3 seconds. What undoes it.
 const SLOW_SSHD: (&str, &str) = (
     r#"cat >/usr/local/bin/stat <<'EOF' && chmod 755 /usr/local/bin/stat
