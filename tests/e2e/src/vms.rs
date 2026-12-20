@@ -131,6 +131,8 @@ impl Vms {
         for (i, vm) in NAMES.iter().enumerate() {
             vms.wait_for(vm, &vms.containers[i])?;
             vms.collect_version = vms.install_collector(vm)?;
+            // Their services change files on one VM a moment before the other, such as apt-listchanges at every full hour.
+            vms.root(vm, "systemctl stop '*.timer'")?;
             let kernel = vms.ssh(vm, "uname -r")?;
             eprintln!("{vm}: {os}, Linux {}", kernel.trim());
         }
