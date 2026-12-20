@@ -5,6 +5,7 @@ use std::process::Command;
 
 use libtest_mimic::Failed;
 
+use crate::parity::Outcome;
 use crate::reports::OUTSIDE;
 use crate::vms::{Change, Vms, run};
 use crate::{Access, Test};
@@ -222,16 +223,27 @@ pub(crate) fn sshd_option<'a>(vms: &'a Vms, option: &str) -> Result<Change<'a>, 
     )
 }
 
-/// A target that allows one session for each connection: an error, no second login.
+/// Whether sshd refused WANT sessions on the target, by what ssh says each time.
+pub(crate) fn refusals(out: &Outcome, want: usize) -> Result<(), Failed> {
+    let refused = out.text.matches("Session open refused by peer").count();
+    if refused != want {
+        return Err(format!("{refused} refused sessions, want {want} in:\n{}", out.text).into());
+    }
+    Ok(())
+}
+
+/// A target that allows one session for each connection: an error after the second try, no second login.
 fn no_further_session(vms: &Vms) -> Result<(), Failed> {
     let _sshd = sshd_option(vms, "MaxSessions 1")?;
     let before = logins(vms, "root")?;
-    vms.parity(&format!(
-        "compare targets --become none {OUTSIDE} root@vm1 root@vm2"
-    ))
-    .run()?
-    .exit(2)?
-    .line("parity: ssh to vm1 failed (exit status 255); see ssh's message above")?;
+    let out = vms
+        .parity(&format!(
+            "compare targets --become none {OUTSIDE} root@vm1 root@vm2"
+        ))
+        .run()?;
+    refusals(&out, 2)?;
+    out.exit(2)?
+        .line("parity: ssh to vm1 failed (exit status 255); see ssh's message above")?;
     // One of them counts.
     let new = logins(vms, "root")? - before - 1;
     if new != 1 {

@@ -6,7 +6,7 @@ use std::time::Duration;
 use libtest_mimic::Failed;
 use snapbox::str;
 
-use crate::packages::{logins, sshd_option};
+use crate::packages::{logins, refusals, sshd_option};
 use crate::parity::Outcome;
 use crate::reports::OUTSIDE;
 use crate::vms::{Change, Vms};
@@ -426,17 +426,18 @@ fn another_binary_in_the_path(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// A target that allows one session for each connection: an error with sudo and su, no second login. Without escalation, the files need one
-/// session.
+/// A target that allows one session for each connection: an error with sudo and su, no second try and no second login. Without escalation, the
+/// files need one session.
 fn no_further_session(vms: &Vms) -> Result<(), Failed> {
     let _sshd = sshd_option(vms, "MaxSessions 1")?;
     for (escalation, password) in [("sudo", "testerpw"), ("su", "rootpw")] {
         let before = logins(vms, "tester")?;
-        vms.parity(&format!("ping --become {escalation} vm1"))
+        let out = vms
+            .parity(&format!("ping --become {escalation} vm1"))
             .password(password)
-            .run()?
-            .exit(2)?
-            .own_lines(str![[r#"
+            .run()?;
+        refusals(&out, 1)?;
+        out.exit(2)?.own_lines(str![[r#"
 parity: ssh to vm1 failed during privilege escalation (exit status 255); see ssh's message above
 
 "#]])?;
@@ -471,34 +472,29 @@ EOF"#,
     "rm -f /usr/local/bin/sudo; pkill -u tester -x timeout; true",
 );
 
-/// sshd frees the slot of a session a moment after the session has ended. So a slow target that allows two sessions for each connection refuses
-/// the session for the packages, which follows the one of sudo at once, in most runs. The CLI opens it once more: every run works, with one
-/// login on vm1. Without a refusal the test shows nothing, so it waits for one.
+/// sshd frees the slot of a session a moment after the session has ended. So a slow target that allows two sessions for each connection can
+/// refuse the session for the packages, which follows the one of sudo at once. The CLI opens it once more: the run works, with one login on
+/// vm1. Whether sshd refuses it depends on the timing; `packages::no_further_session` counts the tries.
 fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
     let _sshd = sshd_option(vms, "MaxSessions 2")?;
     // A prompt would take longer than the loops.
     let _sudo = sudoers_rule(vms, "tester ALL = NOPASSWD: ALL")?;
     let _slow = vms.change("vm1", SLOW_SSHD.0, SLOW_SSHD.1)?;
+    let before = logins(vms, "tester")?;
     // vm1 last: its session for the packages then follows the one of sudo without the login of vm2 between them. Not the scenario, with its
     // sensitive file.
     let command = format!("compare targets {OUTSIDE} --exclude /scenario vm2 vm1");
-    for _ in 0..5 {
-        let before = logins(vms, "tester")?;
-        let out = vms.parity(&command).password("testerpw").run()?;
-        out.line_matching("^Result: (identical|differences found)$")?;
-        // The packages of the scenario can differ.
-        if !(0..=1).contains(&out.code) {
-            return Err(format!("exit {}, want 0 or 1", out.code).into());
-        }
-        let new = logins(vms, "tester")? - before;
-        if new != 1 {
-            return Err(format!("{new} logins on vm1, want 1").into());
-        }
-        if out.text.contains("Session open refused by peer") {
-            return Ok(());
-        }
+    let out = vms.parity(&command).password("testerpw").run()?;
+    out.line_matching("^Result: (identical|differences found)$")?;
+    // The packages of the scenario can differ.
+    if !(0..=1).contains(&out.code) {
+        return Err(format!("exit {}, want 0 or 1", out.code).into());
     }
-    Err("sshd on vm1 refused no session in 5 runs".into())
+    let new = logins(vms, "tester")? - before;
+    if new != 1 {
+        return Err(format!("{new} logins on vm1, want 1").into());
+    }
+    Ok(())
 }
 
 /// The CLI checks the binary before the holder starts, and not again before sudo. Only this check runs `stat`.
