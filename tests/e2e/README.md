@@ -30,7 +30,7 @@ The static binaries are built, and `make copyright` generates the copyright file
 - the JSON of `packages`: the whole output is one object with `version`, the target without its user name and the packages
 - with stdout in a file, sudo's prompt on the terminal and nothing but the JSON in the file
 - with stderr in a file, sudo's prompt still on the terminal and not in the file
-- escalation and connection errors, and the checks of the installed `parity-collect`, the CLI's only once, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))
+- escalation and connection errors, and the checks of the installed `parity-collect`, the CLI's not again before sudo, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))
 - colours on a terminal, none with `NO_COLOR`, a dumb `TERM` or `--color never`, and into a pipe with `--color always`
 - a target compared with itself is identical, and `/proc/kmsg`, bound to another path, is never read
 - two fresh installs compare as identical, and changes made to one show up

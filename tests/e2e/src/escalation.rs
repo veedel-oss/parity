@@ -199,7 +199,7 @@ fn prompts(command: &str, out: &Outcome, want: usize) -> Result<(), Failed> {
     Ok(())
 }
 
-/// Ctrl-C at the prompt of su ends ssh with its own exit code, as a refused session does: the CLI does not ask again.
+/// Ctrl-C at the prompt of su ends ssh with its own exit code: the CLI does not ask again.
 fn interrupt_at_the_su_prompt(vms: &Vms) -> Result<(), Failed> {
     let command = "ping --become su vm1";
     let out = vms.parity(command).password("\u{3}").run()?;
@@ -505,8 +505,11 @@ fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
 fn one_check_of_the_binary(vms: &Vms) -> Result<(), Failed> {
     let _stat = vms.change(
         "vm1",
-        r#"printf '#!/bin/sh\npgrep -u tester -x parity-collect >/dev/null && echo again >>/tmp/checks || echo first >>/tmp/checks\nexec /usr/bin/stat "$@"\n' \
-            >/usr/local/bin/stat && chmod 755 /usr/local/bin/stat"#,
+        r#"cat >/usr/local/bin/stat <<'EOF' && chmod 755 /usr/local/bin/stat
+#!/bin/sh
+if pgrep -u tester -x parity-collect >/dev/null; then echo again; else echo first; fi >>/tmp/checks
+exec /usr/bin/stat "$@"
+EOF"#,
         "rm -f /usr/local/bin/stat /tmp/checks",
     )?;
     vms.parity("ping vm1").password("testerpw").run()?.exit(0)?;
