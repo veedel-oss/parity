@@ -267,18 +267,26 @@ impl StderrForward {
             let mut r = BufReader::new(r);
             // Whether a longer line goes on.
             let mut goes_on = false;
+            let mut line = Vec::new();
             loop {
-                let mut line = Vec::new();
-                let n = (&mut r).take(MAX_LINE as u64).read_until(b'\n', &mut line);
-                if !matches!(n, Ok(1..)) {
+                let room = MAX_LINE - line.len();
+                let read = (&mut r).take(room as u64).read_until(b'\n', &mut line);
+                if read.is_err() || line.is_empty() {
                     break;
                 }
-                let only_its_end = goes_on && line == b"\n";
-                goes_on = !line.ends_with(b"\n");
+                // A character that the limit cuts comes whole in the next part.
+                let cut = match line.utf8_chunks().last() {
+                    Some(end) if line.len() == MAX_LINE => end.invalid().len(),
+                    _ => 0,
+                };
+                let next = line.split_off(line.len() - cut);
+                let part = std::mem::replace(&mut line, next);
+                let only_its_end = goes_on && part == b"\n";
+                goes_on = !part.ends_with(b"\n");
                 if only_its_end {
                     continue;
                 }
-                let line = String::from_utf8_lossy(&line).trim_end().to_string();
+                let line = String::from_utf8_lossy(&part).trim_end().to_string();
                 let mut lines = shared.lock().expect("no thread panics with the lock");
                 if lines.ended {
                     break;
@@ -1367,19 +1375,36 @@ mod tests {
 
     #[test]
     fn long_stderr_lines_come_in_parts() {
-        let x = |n| "x".repeat(n);
-        let parts = |text: &str| -> Vec<usize> {
-            let r = std::io::Cursor::new(text.to_string());
-            let mut f = StderrForward::start("t", r, std::io::sink());
-            f.finish().iter().map(String::len).collect()
+        let parts = |text: &[u8]| -> Vec<String> {
+            let r = std::io::Cursor::new(text.to_vec());
+            StderrForward::start("t", r, std::io::sink()).finish()
         };
+        let x = |n| "x".repeat(n);
         assert_eq!(MAX_LINE, 4096);
-        assert_eq!(parts(&x(10_000)), [4096, 4096, 1808]);
-        assert_eq!(parts(&format!("{}\nab\n", x(4097))), [4096, 1, 2]);
-        // No empty line after a line that fills its last part.
-        assert_eq!(parts(&format!("{}\nab\n", x(4096))), [4096, 2]);
-        assert_eq!(parts(&format!("{}\n\nab", x(4095))), [4095, 0, 2]);
-        assert_eq!(parts("\n\n"), [0, 0]);
+        for (text, want) in [
+            (x(10_000), vec![x(4096), x(4096), x(1808)]),
+            (x(4097) + "\nab\n", vec![x(4096), x(1), "ab".into()]),
+            // No empty line after a line that fills its last part.
+            (x(4096) + "\nab\n", vec![x(4096), "ab".into()]),
+            (
+                x(4095) + "\n\nab",
+                vec![x(4095), String::new(), "ab".into()],
+            ),
+            ("\n\n".into(), vec![String::new(), String::new()]),
+            // A character is not cut.
+            (x(4095) + "äb\n", vec![x(4095), "äb".into()]),
+            (x(4093) + "😀", vec![x(4093), "😀".into()]),
+            (x(4094) + "äb", vec![x(4094) + "ä", "b".into()]),
+            (
+                x(4095) + "ä" + &x(4096),
+                vec![x(4095), "ä".to_string() + &x(4094), x(2)],
+            ),
+        ] {
+            assert_eq!(parts(text.as_bytes()), want);
+        }
+        // The output ends in a character.
+        let cut = [x(4095).as_bytes(), b"\xc3"].concat();
+        assert_eq!(parts(&cut), [x(4095), "\u{fffd}".into()]);
     }
 
     // A process that outlives ssh holds stderr open, and writes a line after the end.
