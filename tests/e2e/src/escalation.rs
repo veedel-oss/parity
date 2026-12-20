@@ -373,7 +373,8 @@ EOF"#,
 /// one login and one prompt for each target.
 fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
     let _sshd = max_sessions(vms, 2)?;
-    let compare = format!("compare targets {OUTSIDE} vm2 vm1");
+    // Not the scenario, with its sensitive file.
+    let compare = format!("compare targets {OUTSIDE} --exclude /scenario vm2 vm1");
     for (command, result, targets) in [
         ("ping vm1", "vm1: collect mode running", 1),
         (compare.as_str(), "Result", 2),
