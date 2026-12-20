@@ -32,7 +32,7 @@ Files on pseudo file systems are never read, since reading them can block (`/pro
 
 ## Walk
 
-The walk is depth first, with the names of each directory in byte order and one open descriptor per level. For this the soft limit of open files is raised to the hard limit, for collect mode only. A name that readdir(3) returns twice, as it was removed and created again meanwhile, counts once: the CLI refuses a walk that repeats a path ([protocol.md](protocol.md#session)).
+The walk is depth first, with the names of each directory in byte order and one open descriptor per level. For this the soft limit of open files is raised to the hard limit, for collect mode only. A name that readdir(3) returns twice, as it was removed and created again meanwhile, counts once: the CLI refuses a walk that repeats a path ([protocol.md](protocol.md#session)). A name that is empty or contains a `/`, which only a broken file system returns, is an error for its directory: it could lead through a symlink.
 
 A walk starts at one directory, `/` for the comparison. It is opened like any other path, so a symlink in it is never followed. If it is missing, the walk is empty. If it cannot be opened, for example because a component is a symlink or a file, the walk reports an error for it.
 

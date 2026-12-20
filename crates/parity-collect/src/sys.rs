@@ -190,12 +190,27 @@ impl Dir {
             // SAFETY: d_name is a NUL-terminated string inside the dirent.
             let name = unsafe { CStr::from_ptr(ent.d_name.as_ptr()) };
             if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                if let Err(e) = one_component(name) {
+                    return Ok(Err(e));
+                }
                 names.push(name.to_owned());
                 check(names.len())?;
             }
         }
         Ok(Ok(in_order(names)))
     }
+}
+
+// O_NOFOLLOW protects only the last component of a path: with a name such as `link/etc`, a broken file system could lead collect mode through a
+// symlink. Newer kernels refuse such names themselves (CVE-2019-10220).
+fn one_component(name: &CStr) -> io::Result<()> {
+    if name.is_empty() || name.to_bytes().contains(&b'/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file system returned a name that is empty or contains a /",
+        ));
+    }
+    Ok(())
 }
 
 // Sorted bytewise, each name once: readdir(3) can return a name twice that was removed and created again meanwhile. The CLI insists on this
@@ -347,6 +362,16 @@ mod tests {
             -1
         });
         assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::EACCES));
+    }
+
+    #[test]
+    fn names_that_lead_elsewhere_are_errors() {
+        for name in [c"", c"/", c"/etc", c"link/etc", c"../../etc", c"a/"] {
+            assert!(one_component(name).is_err(), "{name:?}");
+        }
+        for name in [c"a", c"..a", c"a\\b", c" ", c"\xff\n"] {
+            assert!(one_component(name).is_ok(), "{name:?}");
+        }
     }
 
     #[test]
