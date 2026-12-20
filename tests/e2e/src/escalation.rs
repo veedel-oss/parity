@@ -90,6 +90,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         two_sessions_on_a_slow_target,
     ),
     (
+        "one_check_of_the_binary",
+        Access::Alone,
+        one_check_of_the_binary,
+    ),
+    (
         "holder_refuses_write_acl",
         Access::Alone,
         holder_refuses_write_acl,
@@ -432,7 +437,7 @@ fn no_further_session(vms: &Vms) -> Result<(), Failed> {
             .run()?
             .exit(2)?
             .own_lines(str![[r#"
-parity: ssh to vm1 failed (exit status 255); see ssh's message above
+parity: ssh to vm1 failed during privilege escalation (exit status 255); see ssh's message above
 
 "#]])?;
         let new = logins(vms, "tester")? - before;
@@ -448,58 +453,68 @@ parity: ssh to vm1 failed (exit status 255); see ssh's message above
     Ok(())
 }
 
-/// A `stat` that slows down the sshd of the session which checks the binary, once: it gets the CPU only when nothing else wants it,
-/// and loops want it for 3 seconds. What undoes it.
+/// A `sudo` that first slows down the sshd of its session: sshd gets the CPU only when nothing else wants it, and loops want it for 3 seconds.
+/// What undoes it.
 const SLOW_SSHD: (&str, &str) = (
-    r#"cat >/usr/local/bin/stat <<'EOF' && chmod 755 /usr/local/bin/stat
+    r#"cat >/usr/local/bin/sudo <<'EOF' && chmod 755 /usr/local/bin/sudo
 #!/bin/sh
-if pgrep -u tester -x parity-collect >/dev/null && mkdir /tmp/slow-sshd 2>/dev/null; then
-    sshd=$PPID
-    until case $(ps -o comm= -p "$sshd") in sshd*) true ;; *) false ;; esac || [ "${sshd:-1}" -le 1 ]; do
-        sshd=$(ps -o ppid= -p "$sshd" | tr -d ' ')
-    done
-    chrt -i -p 0 "$sshd"
-    for _ in $(seq "$(nproc)"); do
-        timeout 3 sh -c 'while :; do :; done' </dev/null >/dev/null 2>&1 &
-    done
-fi
-exec /usr/bin/stat "$@"
+sshd=$PPID
+until case $(ps -o comm= -p "$sshd") in sshd*) true ;; *) false ;; esac || [ "${sshd:-1}" -le 1 ]; do
+    sshd=$(ps -o ppid= -p "$sshd" | tr -d ' ')
+done
+chrt -i -p 0 "$sshd"
+for _ in $(seq "$(nproc)"); do
+    setsid timeout 3 sh -c 'while :; do :; done' </dev/null >/dev/null 2>&1 &
+done
+exec /usr/bin/sudo "$@"
 EOF"#,
-    "rm -rf /usr/local/bin/stat /tmp/slow-sshd; pkill -u tester -x timeout; true",
+    "rm -f /usr/local/bin/sudo; pkill -u tester -x timeout; true",
 );
 
 /// sshd frees the slot of a session a moment after the session has ended. So a slow target that allows two sessions for each connection refuses
-/// the session of sudo, which follows the check at once, in most runs. The CLI opens it once more: the run works, also with the packages, with
-/// one login on vm1 and one prompt for each target.
+/// the session for the packages, which follows the one of sudo at once, in most runs. The CLI opens it once more: every run works, with one
+/// login on vm1. Without a refusal the test shows nothing, so it waits for one.
 fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
     let _sshd = sshd_option(vms, "MaxSessions 2")?;
+    // A prompt would take longer than the loops.
+    let _sudo = sudoers_rule(vms, "tester ALL = NOPASSWD: ALL")?;
+    let _slow = vms.change("vm1", SLOW_SSHD.0, SLOW_SSHD.1)?;
     // vm1 last: its session for the packages then follows the one of sudo without the login of vm2 between them. Not the scenario, with its
     // sensitive file.
-    let compare = format!("compare targets {OUTSIDE} --exclude /scenario vm2 vm1");
-    // The packages of the scenario can differ.
-    for (command, codes, result, targets) in [
-        ("ping vm1", 0..=0, "^vm1: collect mode running", 1),
-        (
-            compare.as_str(),
-            0..=1,
-            "^Result: (identical|differences found)$",
-            2,
-        ),
-    ] {
-        let _slow = vms.change("vm1", SLOW_SSHD.0, SLOW_SSHD.1)?;
+    let command = format!("compare targets {OUTSIDE} --exclude /scenario vm2 vm1");
+    for _ in 0..5 {
         let before = logins(vms, "tester")?;
-        let out = vms.parity(command).password("testerpw").run()?;
-        out.line_matching(result)?;
-        if !codes.contains(&out.code) {
-            return Err(format!("exit {} with {command:?}, want {codes:?}", out.code).into());
+        let out = vms.parity(&command).password("testerpw").run()?;
+        out.line_matching("^Result: (identical|differences found)$")?;
+        // The packages of the scenario can differ.
+        if !(0..=1).contains(&out.code) {
+            return Err(format!("exit {}, want 0 or 1", out.code).into());
         }
         let new = logins(vms, "tester")? - before;
         if new != 1 {
-            return Err(format!("{new} logins on vm1 with {command:?}, want 1").into());
+            return Err(format!("{new} logins on vm1, want 1").into());
         }
-        prompts(command, &out, targets)?;
+        if out.text.contains("Session open refused by peer") {
+            return Ok(());
+        }
     }
-    Ok(())
+    Err("sshd on vm1 refused no session in 5 runs".into())
+}
+
+/// The CLI checks the binary before the holder starts, and not again before sudo. Only this check runs `stat`.
+fn one_check_of_the_binary(vms: &Vms) -> Result<(), Failed> {
+    let _stat = vms.change(
+        "vm1",
+        r#"printf '#!/bin/sh\npgrep -u tester -x parity-collect >/dev/null && echo again >>/tmp/checks || echo first >>/tmp/checks\nexec /usr/bin/stat "$@"\n' \
+            >/usr/local/bin/stat && chmod 755 /usr/local/bin/stat"#,
+        "rm -f /usr/local/bin/stat /tmp/checks",
+    )?;
+    vms.parity("ping vm1").password("testerpw").run()?.exit(0)?;
+    same(
+        "the checks",
+        &vms.root("vm1", "sort -u /tmp/checks")?,
+        "first\n",
+    )
 }
 
 /// With --become none no holder runs, and the CLI checks the binary all the same.

@@ -90,15 +90,15 @@ CLI  ◀═══════════ protocol ════════▶  
 ```
 
 1. The protocol session runs `parity-collect hold <nonce>` as the SSH user. It prints one line with its PID and the protocol version, and keeps its pipes open.
-2. A short session over the same connection checks the binary once more, in at most 60 seconds. Then the escalation session runs `sudo` or `su` with `parity-collect attach <pid> <nonce>` on a terminal, so the prompt reaches the user.
+2. The escalation session, over the same connection, runs `sudo` or `su` with `parity-collect attach <pid> <nonce>` on a terminal, so the prompt reaches the user.
 3. Collect mode, now root, checks that the holder is the user's own `parity-collect hold` with the same nonce, takes over its pipes and detaches. sudo or su return, and the escalation session ends.
 4. The CLI speaks the protocol over the protocol session.
 
 The checks of steps 1 and 3 are in [collect-mode.md](collect-mode.md#attaching).
 
-The check of the binary, the escalation session and the session that lists the packages ([Packages](#packages)) are further sessions over the connection. If the connection cannot carry one, for example because the target allows one session for each connection (`MaxSessions 1` in sshd_config(5)), that is an error, never a second login: its prompts would mix, and nothing would limit how long it waits for a password. A run needs further sessions only with sudo or su, or when `compare targets` checks the packages together with the file systems, and never more than one beside the protocol session: a target that allows two sessions for each connection is enough.
+The escalation session and the session that lists the packages ([Packages](#packages)) are further sessions over the connection. If the connection cannot carry one, for example because the target allows one session for each connection (`MaxSessions 1` in sshd_config(5)), that is an error, never a second login: its prompts would mix, and nothing would limit how long it waits for a password. A run needs further sessions only with sudo or su, or when `compare targets` checks the packages together with the file systems, and never more than one beside the protocol session: a target that allows two sessions for each connection is enough.
 
-sshd frees the slot of a session only a moment after the session has ended, so it can refuse the one that follows at once, although the target allows it. The CLI therefore runs the session of sudo or su and the one for the packages once more if sshd refused it: ssh ends with exit code 255 and says `Session open refused by peer`, and the command of the session did not run. That message of the first try stays on stderr. With `LogLevel` `QUIET` or `FATAL` ssh does not say so, and a refused session is an error at once. The check of the binary needs no second try, as no session ends before it.
+sshd frees the slot of a session only a moment after the session has ended, so it can refuse the one that follows at once, although the target allows it. The CLI therefore runs the session for the packages, which can follow the one of sudo or su, once more if sshd refused it: ssh ends with exit code 255 and says `Session open refused by peer`, and the command of the session did not run. That message of the first try stays on stderr. With `LogLevel` `QUIET` or `FATAL` ssh does not say so, and a refused session is an error at once. The session of sudo or su needs no second try, as no session ends before it.
 
 Everything the escalation session prints, the prompt of sudo or su and their own messages, goes to the terminal, or to the CLI's stderr when there is none, never to its stdout. So stdout carries only the output of the `parity` command: with `--format json > file` the file holds nothing but the JSON document, and the prompt stays on the terminal, also with stderr in a file.
 
@@ -108,7 +108,7 @@ The hold line carries the protocol version, so a collector the CLI cannot use is
 
 The CLI runs `/usr/bin/parity-collect`, or the absolute path given with `--parity-collect-path`. Root runs this path, so only the user chooses it: it never comes from the target, neither from a `PATH` there nor from the holder, which someone could have replaced. All sessions use the same path, so sudo's `secure_path` and su's environment do not matter, and a missing binary always shows up in the unprivileged session.
 
-Before the binary runs, the CLI checks it in the target's shell, and refuses a path that is a symlink or goes through one ([collect-mode.md](collect-mode.md#the-binary-run-as-root)).
+Before the CLI starts the binary, it checks it once in the target's shell, and refuses a path that is a symlink or goes through one ([collect-mode.md](collect-mode.md#the-binary-run-as-root)).
 
 ### End of a session
 
@@ -132,7 +132,6 @@ Each failure gets its own message:
 | `parity-collect` not found on the target | exit code 126 or 127; the message names the package `parity-collect` and `--parity-collect-path` |
 | not root with `--become none` | collect mode refuses |
 | a binary run as root that others could change | exit code 3; the CLI's check on the target, the holder, collect mode or `attach` names the path and why ([collect-mode.md](collect-mode.md#the-binary-run-as-root)) |
-| a check of the binary before sudo or su that does not end within 60 seconds | the CLI, which then ends the connection, and with it that session and the holder |
 | sudo or su on a target that allows no terminal (`PermitTTY no` in sshd_config(5)) | exit code 4. Without a terminal, the password would show while it is typed, so nothing asks for it: su does not start, and sudo runs with `-n`, which works only if it needs no password ([escalate.sh](../crates/parity-analyze/src/escalate.sh)) |
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |

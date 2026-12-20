@@ -1,12 +1,10 @@
 # shellcheck shell=sh
 # The CLI's own check of parity-collect on a target, in the target's shell before the binary runs: docs/collect-mode.md, The binary
-# run as root. The CLI runs it as sh -c "$script" parity run PATH [ARG...], which checks PATH and runs it with the ARGs, or as
-# sh -c "$script" parity check PATH. PATH is absolute. Exits with 127 or 126 if PATH is not found or not executable, as a shell does,
-# and 3 if it refuses.
+# run as root. The CLI runs it as sh -c "$script" parity PATH [ARG...]. It checks PATH, which is absolute, and runs it with the ARGs.
+# Exits with 127 or 126 if PATH is not found or not executable, as a shell does, and 3 if it refuses.
 
-action=$1
-binary=$2
-shift 2
+binary=$1
+shift
 
 [ -e "${binary}" ] || exit 127
 if [ -d "${binary}" ] || [ ! -x "${binary}" ]; then
@@ -46,7 +44,4 @@ while :; do
     path=${path:-/}
 done
 
-case ${action} in
-    run) exec "${binary}" "$@" ;;
-    *) exit 0 ;;
-esac
+exec "${binary}" "$@"

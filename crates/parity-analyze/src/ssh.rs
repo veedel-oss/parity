@@ -127,25 +127,12 @@ const CHECK_BINARY: &str = include_str!("check_binary.sh");
 
 // Checks parity-collect at PATH on the target, then runs it there with ARGS.
 pub(crate) fn run_command(path: &str, args: &[&str]) -> String {
-    let mut c = format!(
-        "sh -c {} parity run {}",
-        sh_quote(CHECK_BINARY),
-        sh_quote(path)
-    );
+    let mut c = format!("sh -c {} parity {}", sh_quote(CHECK_BINARY), sh_quote(path));
     for a in args {
         c.push(' ');
         c.push_str(&sh_quote(a));
     }
     c
-}
-
-// Only checks the binary at PATH, before the escalation session runs it as root.
-pub(crate) fn check_command(path: &str) -> String {
-    format!(
-        "sh -c {} parity check {}",
-        sh_quote(CHECK_BINARY),
-        sh_quote(path)
-    )
 }
 
 // Builds the ssh command line. Options always come before `--`, the target
@@ -447,17 +434,6 @@ fn ends_within(limit: Duration, mut ended: impl FnMut() -> bool) -> bool {
     }
 }
 
-// How long the check of the binary before sudo or su may take: far more than its few short commands over the open connection need.
-const CHECK_LIMIT: Duration = Duration::from_mins(1);
-
-fn check_hangs(hostname: &str) -> Error {
-    Error(format!(
-        "the check of parity-collect on {hostname} did not end within {} seconds: the connection is dead, or the check hangs there, for example \
-         on a network mount whose server is gone. If it hangs, it stays on {hostname} until the kernel lets it go.",
-        CHECK_LIMIT.as_secs()
-    ))
-}
-
 // How long ssh may take to end after SIGTERM.
 const TERM_LIMIT: Duration = Duration::from_secs(2);
 
@@ -697,13 +673,9 @@ impl Connection {
         let child = spawn(hostname, args, Stdio::piped())?;
         let mut c = Self::from_child(target, opts, child, control);
         let pid = c.read_hold_line().inspect_err(|_| c.kill())?;
-        Self::check_binary(target, hostname, opts, &ctl).inspect_err(|_| c.kill())?;
 
         let cmd = escalation_command(opts.become_, &opts.parity_collect_path, pid, &nonce);
-        let (status, _) = once_more_if_refused(
-            || Self::escalate(hostname, further_args(&opts.ssh, &ctl, "-tt", target, &cmd)),
-            |(_, refused)| *refused,
-        )?;
+        let status = Self::escalate(hostname, further_args(&opts.ssh, &ctl, "-tt", target, &cmd))?;
         if !status.success() {
             c.kill();
             return Err(escalation_failure(opts.become_, hostname, status.code()));
@@ -711,11 +683,10 @@ impl Connection {
         Ok(c)
     }
 
-    // One escalation session: how its ssh ended, and whether sshd refused the session. The prompt of sudo or su comes on stdout, as they ask
-    // only on a terminal.
+    // Runs the escalation session. The prompt of sudo or su comes on stdout, as they ask only on a terminal.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    fn escalate(hostname: &str, args: Vec<OsString>) -> Result<(ExitStatus, bool)> {
+    fn escalate(hostname: &str, args: Vec<OsString>) -> Result<ExitStatus> {
         let cannot_run = |e| Error(format!("cannot run ssh: {e}"));
         let mut child = Command::new("ssh")
             .args(args)
@@ -731,49 +702,7 @@ impl Connection {
         );
         let status = child.wait().map_err(cannot_run)?;
         stderr.finish();
-        Ok((status, session_refused(Some(status), &stderr)))
-    }
-
-    // Runs check_command over the master connection of CTL, right before the binary runs as root.
-    // Not unit tested: talks to a real ssh process, e2e tests; a check that hangs takes a minute and is checked by hand.
-    #[cfg_attr(test, mutants::skip)]
-    fn check_binary(target: &str, hostname: &str, opts: &ConnArgs, ctl: &OsStr) -> Result<()> {
-        let mut child = Command::new("ssh")
-            .args(further_args(
-                &opts.ssh,
-                ctl,
-                "-T",
-                target,
-                &check_command(&opts.parity_collect_path),
-            ))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
-        let mut stderr = StderrForward::start(
-            hostname,
-            child.stderr.take().expect("piped"),
-            std::io::stderr(),
-        );
-        let ssh = Ssh::new(child);
-        // No prompt can come here: the session runs over the open connection or not at all.
-        if !ends_within(CHECK_LIMIT, || ssh.has_ended()) {
-            ssh.kill();
-            stderr.finish();
-            return Err(check_hangs(hostname));
-        }
-        let status = ssh.status();
-        let lines = stderr.finish();
-        if status.is_some_and(|s| s.success()) {
-            return Ok(());
-        }
-        Err(classify_exit(
-            hostname,
-            &opts.parity_collect_path,
-            status,
-            &lines,
-        ))
+        Ok(status)
     }
 
     // Reads lines until the holder's line. Other lines (for example from
@@ -1374,15 +1303,11 @@ mod tests {
         assert!(check.starts_with("'# shellcheck shell=sh"), "{check}");
         assert_eq!(
             run_command("/usr/bin/parity-collect", &[]),
-            format!("sh -c {check} parity run /usr/bin/parity-collect")
+            format!("sh -c {check} parity /usr/bin/parity-collect")
         );
         assert_eq!(
             run_command("/opt/my parity", &["hold", "abc"]),
-            format!("sh -c {check} parity run '/opt/my parity' hold abc")
-        );
-        assert_eq!(
-            check_command("/usr/bin/parity-collect"),
-            format!("sh -c {check} parity check /usr/bin/parity-collect")
+            format!("sh -c {check} parity '/opt/my parity' hold abc")
         );
     }
 
@@ -1434,7 +1359,7 @@ mod tests {
             Some(255 << 8),
             &format!("{said}{}", "debug1: more\r\n".repeat(30))
         ));
-        // Ctrl-C at the prompt of su ends ssh with 255 too: its command ran.
+        // A command that a signal ended gives 255 too: it ran.
         assert!(!refused(Some(255 << 8), ""));
         assert!(!refused(Some(255 << 8), "Connection closed\r\n"));
         assert!(!refused(Some(1 << 8), said));
@@ -1442,16 +1367,6 @@ mod tests {
         // Killed by a signal.
         assert!(!refused(Some(15), said));
         assert!(!refused(None, said));
-    }
-
-    #[test]
-    fn check_that_does_not_end() {
-        assert_eq!(CHECK_LIMIT, Duration::from_mins(1));
-        assert_eq!(
-            check_hangs("web2").0,
-            "the check of parity-collect on web2 did not end within 60 seconds: the connection is dead, or the check hangs there, for example on a \
-             network mount whose server is gone. If it hangs, it stays on web2 until the kernel lets it go."
-        );
     }
 
     #[test]

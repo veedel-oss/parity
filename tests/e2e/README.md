@@ -26,11 +26,11 @@ The static binaries are built, and `make copyright` generates the copyright file
 - `ping` with sudo, with su and as root, `compare targets` with sudo and as root
 - the whole package list of `packages`, against `dpkg-query`
 - packages without root and without `parity-collect`, with a lost dpkg database, without `dpkg-query`, with the tools of dpkg on another distribution, with a startup file that prints text, and with an SSH key that has a forced command
-- one login for each target, for the file systems and the packages together, also with `ControlMaster` and `ControlPersist` of the user, and no second one if the target allows one session for each connection: an error with sudo, with su and for the packages, while the files alone still compare as root; one login and one prompt also on a slow target that allows two sessions
+- one login for each target, for the file systems and the packages together, also with `ControlMaster` and `ControlPersist` of the user, and no second one if the target allows one session for each connection: an error with sudo, with su and for the packages, while the files alone still compare as root; one login also on a slow target that allows two sessions and refuses the one for the packages at first
 - the JSON of `packages`: the whole output is one object with `version`, the target without its user name and the packages
 - with stdout in a file, sudo's prompt on the terminal and nothing but the JSON in the file
 - with stderr in a file, sudo's prompt still on the terminal and not in the file
-- escalation and connection errors, and the checks of the installed `parity-collect`, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))
+- escalation and connection errors, and the checks of the installed `parity-collect`, the CLI's only once, with the exact messages and output of `ping` ([src/escalation.rs](src/escalation.rs))
 - colours on a terminal, none with `NO_COLOR`, a dumb `TERM` or `--color never`, and into a pipe with `--color always`
 - a target compared with itself is identical, and `/proc/kmsg`, bound to another path, is never read
 - two fresh installs compare as identical, and changes made to one show up
