@@ -271,11 +271,6 @@ The scripts are rendered at run time from the clap definition with `clap_complet
 
 There are no man pages: `parity <command> --help` is the reference.
 
-## Open points
-
-- Further architectures (see [decisions.md](decisions.md#where-it-runs)), and how the right binary for a target is chosen once there is more than one.
-- Package state collection beyond Debian.
-
 ## Other documents
 
 - [decisions.md](decisions.md): the decisions behind Parity, each with its reason

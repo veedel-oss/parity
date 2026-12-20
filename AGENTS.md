@@ -41,7 +41,7 @@ Two binaries: `parity`, with the CLI commands `compare targets`, `packages`, `pi
 - No company-specific data, host names, IPs or configuration anywhere in the repository, including tests and git history.
 - All code is written from scratch for this repository.
 - Keep comments minimal: only what the code does not show, such as a reason that is not obvious. No long explanations or examples, and no repeating what is described elsewhere: link to it instead (a file, or a section of a document in `docs/`).
-- Docs describe the current state, one topic per paragraph or bullet: no dates of decisions and no approaches that were replaced. The git log and `CHANGELOG.md` keep the history.
+- Docs describe the current state, one topic per paragraph or bullet: no dates of decisions, no approaches that were replaced and no open points, which belong in a GitHub issue. The git log and `CHANGELOG.md` keep the history.
 - Never implement hashing, cryptography, random number generation or other security-relevant algorithms yourself: use well-known, maintained libraries (content hashes from `xxhash-rust`, random tokens from `rand`). This outweighs keeping the dependency list short. The pattern matcher is the one exception (`docs/decisions.md`, Protocol and dependencies).
 - Tests never depend on the system that runs them. Unit tests are pure: pass in what they need (paths, UIDs, metadata, file system types) or mock it. Integration tests in `crates/*/tests` only touch fixtures they create; collect mode takes what it reads on its own (built-in sensitive list, start of the scan for hard links) from `session::Config`. What only a real system can show (kernel behaviour, access times, `/proc`) belongs in the e2e tests in `tests/e2e`.
 - Tests catch every mutant of `make mutants` (cargo-mutants, `docs/maintaining.md`). A function that only the e2e tests can exercise gets `#[cfg_attr(test, mutants::skip)]`, with the reason in a comment above it.
@@ -52,4 +52,4 @@ Two binaries: `parity`, with the CLI commands `compare targets`, `packages`, `pi
 
 ## Status
 
-The first release supports Debian-based targets on x86_64 only. The architecture, the protocol, privilege escalation and the command line are decided and described in `docs/architecture.md` and the documents it lists; open points are listed there.
+The first release supports Debian-based targets on x86_64 only. The architecture, the protocol, privilege escalation and the command line are decided and described in `docs/architecture.md` and the documents it lists.
