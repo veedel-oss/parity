@@ -124,7 +124,7 @@ The CLI ends ssh with SIGTERM, and with SIGKILL only if it is still there 2 seco
 
 A target is whatever `ssh` accepts as a destination, passed on unchanged: `host`, `user@host`, an alias from `~/.ssh/config`, or `ssh://[user@]host[:port]` for a port (IPv6 as `ssh://[fe80::1]:2222`). Parity has no address syntax of its own, which avoids the IPv6 ambiguity of `host:port`. A target starting with `-` is rejected, and the CLI always puts `--` before the target, so it is never read as an ssh option.
 
-The first error of a target ends the run: the CLI then ends ssh to the other one, as no report can come any more, and shows only that error.
+While both targets work, the first error of either one ends the run: the CLI ends ssh to the other target, as no report can come any more, and reports only that error. That a target has no dpkg packages is known only when both lists are there, as the message names both targets if neither has any.
 
 Each failure gets its own message:
 

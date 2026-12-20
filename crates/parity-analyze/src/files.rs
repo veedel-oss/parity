@@ -1612,16 +1612,20 @@ mod tests {
         })
     }
 
-    // The other target does not answer the step in which this one fails, until it is stopped.
     #[test]
     fn compare_stops_when_a_target_failed() {
         for steps in 0..3 {
             for failing in 0..2 {
-                let mut conns = ["a", "b"].map(|t| target_with_steps(t, steps));
-                conns[1 - failing].slow = true;
-                let [a, b] = &mut conns;
-                let e = compare([a, b], &opts()).unwrap_err();
-                assert_eq!(e.0, "the fake has no answer left", "{steps} {failing}");
+                // The other target does not answer the step in which this one fails, until it is stopped, or is far ahead in it.
+                for ahead in 0..2 {
+                    let mut conns = ["a", "b"].map(|t| target_with_steps(t, steps));
+                    conns[1 - failing] = target_with_steps("c", steps + ahead);
+                    conns[1 - failing].slow = true;
+                    let [a, b] = &mut conns;
+                    let e = compare([a, b], &opts()).unwrap_err();
+                    let case = format!("{steps} {failing} {ahead}");
+                    assert_eq!(e.0, "the fake has no answer left", "{case}");
+                }
             }
         }
     }
