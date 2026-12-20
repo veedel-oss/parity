@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, ValueEnum};
 use parity_proto::{
-    Hello, Holder, MAX_FRAME, PROTOCOL, Protocol, Request, Response, parse_hold_line, read_frame,
+    Hello, MAX_FRAME, PROTOCOL, Protocol, Request, Response, parse_hold_line, read_frame,
     write_frame,
 };
 use rand::distr::Alphanumeric;
@@ -52,8 +52,8 @@ pub(crate) struct ConnArgs {
     /// How to become root on the targets
     #[arg(long = "become", value_enum, default_value = "sudo")]
     pub become_: Become,
-    /// Path of parity-collect on the targets, or a command name looked up in the SSH user's PATH
-    #[arg(long, value_name = "PATH", default_value = "parity-collect")]
+    /// Absolute path of parity-collect on the targets, without symlinks
+    #[arg(long, value_name = "PATH", default_value = "/usr/bin/parity-collect")]
     pub parity_collect_path: String,
     #[command(flatten)]
     pub ssh: SshArgs,
@@ -101,9 +101,10 @@ pub(crate) fn hostname(target: &str) -> String {
     format!("{scheme}{host}")
 }
 
+// Root runs this path, so it comes from the user alone: nothing on the target may choose it, neither the PATH there nor the holder.
 fn validate_parity_collect_path(p: &str) -> Result<()> {
-    if p.is_empty() || p.starts_with('-') || p.chars().any(char::is_control) {
-        bail!("invalid --parity-collect-path {p:?}");
+    if !p.starts_with('/') || p.chars().any(char::is_control) {
+        bail!("invalid --parity-collect-path {p:?}: it must be an absolute path");
     }
     Ok(())
 }
@@ -136,12 +137,12 @@ pub(crate) fn run_command(path: &str, args: &[&str]) -> String {
     c
 }
 
-// Only checks the binary at EXE, the one the holder reports, before the escalation session runs it as root.
-pub(crate) fn check_command(exe: &str) -> String {
+// Only checks the binary at PATH, before the escalation session runs it as root.
+pub(crate) fn check_command(path: &str) -> String {
     format!(
         "sh -c {} parity check {}",
         sh_quote(CHECK_BINARY),
-        sh_quote(exe)
+        sh_quote(path)
     )
 }
 
@@ -444,7 +445,7 @@ fn ends_within(limit: Duration, mut ended: impl FnMut() -> bool) -> bool {
     }
 }
 
-// How long the check of the holder's binary may take: far more than its few short commands over the open connection need.
+// How long the check of the binary before sudo or su may take: far more than its few short commands over the open connection need.
 const CHECK_LIMIT: Duration = Duration::from_mins(1);
 
 fn check_hangs(hostname: &str) -> Error {
@@ -563,9 +564,9 @@ pub(crate) struct Connection {
     options: SshArgs,
 }
 
-// A line of the protocol session before the holder's: the holder, or None for a line that is not the holder's, which is shown and skipped (for
+// A line of the protocol session before the holder's: the holder's PID, or None for a line that is not the holder's, which is shown and skipped (for
 // example from shell startup files).
-pub(crate) fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
+pub(crate) fn hold_line(hostname: &str, line: &str) -> Result<Option<u32>> {
     let unrecognised = || {
         Error(format!(
             "unrecognised answer from parity-collect on {hostname}: {}",
@@ -577,7 +578,7 @@ pub(crate) fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
     };
     let hold = hold.map_err(|_| unrecognised())?;
     check_protocol(hostname, PROTOCOL, hold.protocol, &hold.version)?;
-    hold.holder.map(Some).ok_or_else(unrecognised)
+    hold.pid.map(Some).ok_or_else(unrecognised)
 }
 
 // Becomes root on the target with sudo or su.
@@ -587,8 +588,8 @@ const ESCALATE: &str = include_str!("escalate.sh");
 const NO_TERMINAL: i32 = 4;
 
 // The command run in the escalation session.
-pub(crate) fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String {
-    let attach = format!("{} attach {pid} {nonce}", sh_quote(exe));
+pub(crate) fn escalation_command(b: Become, path: &str, pid: u32, nonce: &str) -> String {
+    let attach = format!("{} attach {pid} {nonce}", sh_quote(path));
     // sudo takes the words of the command, su one string for root's shell.
     let args = match b {
         Become::Sudo => attach,
@@ -693,11 +694,10 @@ impl Connection {
         let args = master_args(&opts.ssh, &ctl, target, &remote);
         let child = spawn(hostname, args, Stdio::piped())?;
         let mut c = Self::from_child(target, opts, child, control);
-        let holder = c.read_hold_line().inspect_err(|_| c.kill())?;
-        Self::check_holder_binary(target, hostname, opts, &ctl, &holder.exe)
-            .inspect_err(|_| c.kill())?;
+        let pid = c.read_hold_line().inspect_err(|_| c.kill())?;
+        Self::check_binary(target, hostname, opts, &ctl).inspect_err(|_| c.kill())?;
 
-        let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
+        let cmd = escalation_command(opts.become_, &opts.parity_collect_path, pid, &nonce);
         let (status, _) = once_more_if_refused(
             || Self::escalate(hostname, further_args(&opts.ssh, &ctl, "-tt", target, &cmd)),
             |(_, refused)| *refused,
@@ -732,24 +732,17 @@ impl Connection {
         Ok((status, session_refused(Some(status), &stderr)))
     }
 
-    // Runs check_command on the binary the holder reported, over the master connection of CTL, before it runs as root. A holder that
-    // someone has replaced could report a binary its own check would refuse.
+    // Runs check_command over the master connection of CTL, right before the binary runs as root.
     // Not unit tested: talks to a real ssh process, e2e tests; a check that hangs takes a minute and is checked by hand.
     #[cfg_attr(test, mutants::skip)]
-    fn check_holder_binary(
-        target: &str,
-        hostname: &str,
-        opts: &ConnArgs,
-        ctl: &OsStr,
-        exe: &str,
-    ) -> Result<()> {
+    fn check_binary(target: &str, hostname: &str, opts: &ConnArgs, ctl: &OsStr) -> Result<()> {
         let mut child = Command::new("ssh")
             .args(further_args(
                 &opts.ssh,
                 ctl,
                 "-T",
                 target,
-                &check_command(exe),
+                &check_command(&opts.parity_collect_path),
             ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -785,7 +778,7 @@ impl Connection {
     // shell startup files) are shown and skipped.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    fn read_hold_line(&mut self) -> Result<Holder> {
+    fn read_hold_line(&mut self) -> Result<u32> {
         for _ in 0..200 {
             let mut line = Vec::new();
             let n = (&mut self.stdout)
@@ -796,8 +789,8 @@ impl Connection {
                 return Err(self.ended_early());
             }
             let line = String::from_utf8_lossy(&line);
-            if let Some(h) = hold_line(&self.hostname, &line)? {
-                return Ok(h);
+            if let Some(pid) = hold_line(&self.hostname, &line)? {
+                return Ok(pid);
             }
             let _ = writeln!(std::io::stderr(), "[{}] {}", self.hostname, line.trim_end());
         }
@@ -1178,21 +1171,14 @@ mod tests {
             let p = PROTOCOL;
             format!("PARITY-HOLD {} {} 0.1.0 {rest}\n", p.major, p.minor)
         };
-        let holder = hold_line("h", &ours("7 2f78")).unwrap();
-        assert_eq!(
-            holder,
-            Some(Holder {
-                pid: 7,
-                exe: "/x".into()
-            })
-        );
+        assert_eq!(hold_line("h", &ours("7")).unwrap(), Some(7));
         assert_eq!(hold_line("h", "Welcome\n").unwrap(), None);
         assert!(hold_line("h", &ours("7 7368")).is_err());
         assert_eq!(
-            hold_line("h", &ours("7")).unwrap_err().to_string(),
+            hold_line("h", &ours("x")).unwrap_err().to_string(),
             format!(
                 "unrecognised answer from parity-collect on h: {}",
-                ours("7").trim_end()
+                ours("x").trim_end()
             )
         );
         assert_eq!(
@@ -1348,10 +1334,16 @@ mod tests {
 
     #[test]
     fn parity_collect_paths() {
-        for p in ["parity", "/usr/bin/parity", "/opt/my parity"] {
+        for p in ["/usr/bin/parity-collect", "/opt/my parity"] {
             assert!(validate_parity_collect_path(p).is_ok(), "{p:?}");
         }
-        for p in ["", "-x", "/bin/a\nb"] {
+        for p in [
+            "",
+            "-x",
+            "parity-collect",
+            "bin/parity-collect",
+            "/bin/a\nb",
+        ] {
             assert!(validate_parity_collect_path(p).is_err(), "{p:?}");
         }
     }
@@ -1373,8 +1365,8 @@ mod tests {
         let check = sh_quote(CHECK_BINARY);
         assert!(check.starts_with("'# shellcheck shell=sh"), "{check}");
         assert_eq!(
-            run_command("parity-collect", &[]),
-            format!("sh -c {check} parity run parity-collect")
+            run_command("/usr/bin/parity-collect", &[]),
+            format!("sh -c {check} parity run /usr/bin/parity-collect")
         );
         assert_eq!(
             run_command("/opt/my parity", &["hold", "abc"]),

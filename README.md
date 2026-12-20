@@ -54,12 +54,12 @@ Install `parity` on your workstation and `parity-collect` on every target you wa
 
   ```bash
   sudo install -o root -g root -m 0755 parity-<version>-x86_64-unknown-linux-musl /usr/local/bin/parity
-  sudo install -o root -g root -m 0755 parity-collect-<version>-x86_64-unknown-linux-musl /usr/local/bin/parity-collect
+  sudo install -o root -g root -m 0755 parity-collect-<version>-x86_64-unknown-linux-musl /usr/bin/parity-collect
   ```
 
   Keep the release's `LICENSES` with the binary: it holds the license notices of Parity and of everything linked into the binary, which the package installs as `/usr/share/doc/<package>/copyright`.
 
-Use the latest release of each, and the same version of `parity-collect` on the targets you compare, so that its own files compare as identical. `parity` checks the collector on each target before it asks for that target's password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root if its binary or a directory above it does not belong to root, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them ([details](docs/collect-mode.md#the-binary-run-as-root)). `parity` checks the same in the target's shell before it starts the collector, and refuses any ACL there. So install it as above, owned by root with mode 0755, in a directory such as `/usr/bin` or `/usr/local/bin`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
+Use the latest release of each, and the same version of `parity-collect` on the targets you compare, so that its own files compare as identical. `parity` checks the collector on each target before it asks for that target's password, and if it cannot use it, it says what to install or upgrade. `parity-collect` refuses to run as root if its binary or a directory above it does not belong to root, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them ([details](docs/collect-mode.md#the-binary-run-as-root)). `parity` checks the same in the target's shell before it starts the collector, and refuses any ACL there. So install it as above, owned by root with mode 0755, in `/usr/bin`. Any other place, such as `/usr/local/bin`, needs `--parity-collect-path`. [Verifying a release](SECURITY.md#verifying-a-release) shows how to check a download.
 
 ## Usage
 
@@ -100,7 +100,7 @@ parity compare targets --become su host-a host-b
 | `--format json` | JSON for scripts instead of the report, an object that starts with `version` |
 | `--color WHEN` | Colours: `auto` (default) colours the report and error messages on a terminal, unless `NO_COLOR` is set; `always` also into a pipe, for example for `less -R`; `never` |
 | `--become METHOD` | How to become root on the targets: `sudo` (default), `su`, or `none` if you log in as root |
-| `--parity-collect-path PATH` | Path of `parity-collect` on the targets. Default: `parity-collect` from the SSH user's `PATH` |
+| `--parity-collect-path PATH` | Absolute path of `parity-collect` on the targets, without symlinks. Default: `/usr/bin/parity-collect` |
 | `--ssh-config FILE`, `--ssh-option OPTION` | Passed on to ssh as `-F` and `-o` |
 
 `--exclude` and `--sensitive` take gitignore patterns, read as a `.gitignore` in the root directory of the target would be, each starting with `/`: `/**/.cache` is `.cache` at any depth, and the last pattern that matches decides, so `--exclude '!/var/log'` compares the logs the default excludes leave out. A `!` never lifts a built-in sensitive path. [Patterns](docs/collect-mode.md#patterns-and-sensitive-paths) lists the syntax and the patterns Parity refuses.

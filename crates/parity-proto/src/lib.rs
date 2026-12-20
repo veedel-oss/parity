@@ -9,7 +9,7 @@ mod message;
 pub mod pattern;
 
 pub use frame::{read_frame, write_frame};
-pub use hold::{HoldLine, Holder, Unrecognised, format_hold_line, parse_hold_line};
+pub use hold::{HoldLine, Unrecognised, format_hold_line, parse_hold_line};
 pub use message::*;
 
 use std::fmt::Write as _;

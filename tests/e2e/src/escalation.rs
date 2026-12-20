@@ -72,10 +72,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         binary_owned_by_another_user,
     ),
     ("acl_above_binary", Access::Alone, acl_above_binary),
+    ("path_is_a_symlink", Access::Alone, path_is_a_symlink),
     (
-        "holder_reports_a_symlink",
+        "another_binary_in_the_path",
         Access::Alone,
-        holder_reports_a_symlink,
+        another_binary_in_the_path,
     ),
     (
         "become_none_checks_the_binary",
@@ -323,7 +324,7 @@ parity: parity-collect on vm1 closed its output, but did not end
 fn version_mismatch_before_password(vms: &Vms) -> Result<(), Failed> {
     let _old = vms.change(
         "vm1",
-        r#"printf '#!/bin/sh\necho "PARITY-HOLD 0 9 0.9.0 $$ 2f"\n' >/usr/local/bin/parity-collect-old &&
+        r#"printf '#!/bin/sh\necho "PARITY-HOLD 0 9 0.9.0 $$"\n' >/usr/local/bin/parity-collect-old &&
             chmod 755 /usr/local/bin/parity-collect-old"#,
         "rm -f /usr/local/bin/parity-collect-old",
     )?;
@@ -387,31 +388,36 @@ parity: parity-collect on vm1 is not safe to run as root; see the messages above
     Ok(())
 }
 
-/// A holder that someone has replaced can report a symlink, and point it elsewhere after the check: refused before the password prompt. The
-/// stand-in stays until the CLI ends its session.
-fn holder_reports_a_symlink(vms: &Vms) -> Result<(), Failed> {
-    let hex = "/usr/local/bin/parity-collect-link"
-        .bytes()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .concat();
-    let _false = vms.change(
+/// Root runs the path of the user, and a symlink could lead elsewhere after the check: refused before the password prompt.
+fn path_is_a_symlink(vms: &Vms) -> Result<(), Failed> {
+    let _link = vms.change(
         "vm1",
-        &format!(
-            r#"ln -s /usr/bin/parity-collect /usr/local/bin/parity-collect-link &&
-                printf '#!/bin/sh\necho "PARITY-HOLD 1 0 1.0.0 $$ {hex}"\nexec cat\n' >/usr/local/bin/parity-collect-false &&
-                chmod 755 /usr/local/bin/parity-collect-false"#
-        ),
-        "rm -f /usr/local/bin/parity-collect-link /usr/local/bin/parity-collect-false",
+        "ln -s /usr/bin/parity-collect /usr/local/bin/parity-collect-link",
+        "rm -f /usr/local/bin/parity-collect-link",
     )?;
-    let command = "ping --parity-collect-path /usr/local/bin/parity-collect-false vm1";
+    let command = "ping --parity-collect-path /usr/local/bin/parity-collect-link vm1";
     let out = vms.parity(command).password("testerpw").run()?;
     prompts(command, &out, 0)?;
     out.exit(2)?.own_lines(str![[r#"
-[vm1] parity: refusing to run /usr/bin/parity-collect as root: the holder reported /usr/local/bin/parity-collect-link, which is not its real path
+[vm1] parity: refusing to run /usr/local/bin/parity-collect-link as root: its real path is /usr/bin/parity-collect, use that
 parity: parity-collect on vm1 is not safe to run as root; see the messages above
 
 "#]])?;
+    Ok(())
+}
+
+/// The PATH of the target does not choose the binary.
+fn another_binary_in_the_path(vms: &Vms) -> Result<(), Failed> {
+    let _other = vms.change(
+        "vm1",
+        r#"printf '#!/bin/sh\necho "the wrong one"\n' >/usr/local/bin/parity-collect && chmod 755 /usr/local/bin/parity-collect"#,
+        "rm -f /usr/local/bin/parity-collect",
+    )?;
+    vms.parity("ping vm1")
+        .password("testerpw")
+        .run()?
+        .exit(0)?
+        .line_matching("^vm1: collect mode running")?;
     Ok(())
 }
 

@@ -67,7 +67,7 @@ The password never passes through Parity. There is no password option, and the p
 
 A key with a forced command can limit a root login to collect mode. With `--become none` the CLI runs `parity-collect` without arguments over `ssh -T`, so `restrict,command="/usr/bin/parity-collect"` before the key in root's `authorized_keys` (sshd(8)) can take its place: it runs collect mode whatever command the client sends, so `--parity-collect-path` has no effect. `restrict` is needed, as without it the key could still forward ports and sockets as root; it also forbids a terminal and `~/.ssh/rc`, which this session does not use. Such a key needs `--become none`: with sudo or su the CLI waits for the holder's line, which collect mode never sends, and hangs. The CLI's check of the binary does not run with such a key, collect mode's own does ([collect-mode.md](collect-mode.md#the-binary-run-as-root)). Nor does the query for the packages, which ends with an error, so a comparison needs `--check filesystem`.
 
-With sudo, a sudoers rule can limit what an SSH user may do as root to collect mode. With sudo or su the CLI runs two commands with a new nonce each time, `parity-collect hold <nonce>` as the SSH user, then `sudo -- <path> attach <pid> <nonce>` or `su -c '<path> attach <pid> <nonce>' root`, so a fixed forced command cannot stand in for them. `<path>` is the absolute path the holder reports (see Version and path), the binary's path with symlinks resolved, `/usr/bin/parity-collect` from the package. A rule with that path, such as `<user> ALL = /usr/bin/parity-collect attach *`, allows the user nothing else as root, unless another rule allows more, such as Debian's for the group `sudo`. The `*` matches any arguments, also across spaces (sudoers(5)); collect mode accepts only a PID and a nonce after `attach` and checks the holder ([collect-mode.md](collect-mode.md#attaching)).
+With sudo, a sudoers rule can limit what an SSH user may do as root to collect mode. With sudo or su the CLI runs two commands with a new nonce each time, `parity-collect hold <nonce>` as the SSH user, then `sudo -- <path> attach <pid> <nonce>` or `su -c '<path> attach <pid> <nonce>' root`, so a fixed forced command cannot stand in for them. `<path>` is the one the CLI uses for every session (see Version and path), by default `/usr/bin/parity-collect`, where the package installs it. A rule with that path, such as `<user> ALL = /usr/bin/parity-collect attach *`, allows the user nothing else as root, unless another rule allows more, such as Debian's for the group `sudo`. The `*` matches any arguments, also across spaces (sudoers(5)); collect mode accepts only a PID and a nonce after `attach` and checks the holder ([collect-mode.md](collect-mode.md#attaching)).
 
 Either way such a login can read as root what collect mode sends: the content of every regular file up to 64 MiB that is neither sensitive nor on a pseudo file system, such as `/etc/sudoers` or `/root/.bash_history`. For it the built-in sensitive list is the only boundary, while for a user who can become root it only keeps secrets out of reports ([decisions.md](decisions.md#reading-the-target)).
 
@@ -89,8 +89,8 @@ terminal ◀──── password prompt ─────  takes over the holder'
 CLI  ◀═══════════ protocol ════════▶  collect mode
 ```
 
-1. The protocol session runs `parity-collect hold <nonce>` as the SSH user. It prints one line with its PID, the protocol version and the path of its binary, and keeps its pipes open.
-2. A short session over the same connection checks the binary at the path the holder reported, in at most 60 seconds. Then the escalation session runs `sudo` or `su` with `parity-collect attach <pid> <nonce>` on a terminal, so the prompt reaches the user.
+1. The protocol session runs `parity-collect hold <nonce>` as the SSH user. It prints one line with its PID and the protocol version, and keeps its pipes open.
+2. A short session over the same connection checks the binary once more, in at most 60 seconds. Then the escalation session runs `sudo` or `su` with `parity-collect attach <pid> <nonce>` on a terminal, so the prompt reaches the user.
 3. Collect mode, now root, checks that the holder is the user's own `parity-collect hold` with the same nonce, takes over its pipes and detaches. sudo or su return, and the escalation session ends.
 4. The CLI speaks the protocol over the protocol session.
 
@@ -106,15 +106,15 @@ Everything the escalation session prints, the prompt of sudo or su and their own
 
 The hold line carries the protocol version, so a collector the CLI cannot use is reported before anyone is asked for that target's password. The first message of every session carries it too, in an encoding that never changes (see Protocol). The message says what to do: install or upgrade the package `parity-collect` on the target, or upgrade `parity` if the collector speaks a newer major of the protocol.
 
-The CLI runs `parity-collect` from the SSH user's `PATH`, or the path given with `--parity-collect-path`. The escalated command uses the absolute path the holder reports, so sudo's `secure_path` and su's environment do not matter, and the same binary runs in both sessions. A missing binary therefore always shows up in the unprivileged session.
+The CLI runs `/usr/bin/parity-collect`, or the absolute path given with `--parity-collect-path`. Root runs this path, so only the user chooses it: it never comes from the target, neither from a `PATH` there nor from the holder, which someone could have replaced. All sessions use the same path, so sudo's `secure_path` and su's environment do not matter, and a missing binary always shows up in the unprivileged session.
 
-Each session runs the binary through the CLI's own check in the target's shell, which runs its real path ([collect-mode.md](collect-mode.md#the-binary-run-as-root)).
+Before the binary runs, the CLI checks it in the target's shell, and refuses a path that is a symlink or goes through one ([collect-mode.md](collect-mode.md#the-binary-run-as-root)).
 
 ### End of a session
 
 When the session ends or the CLI is interrupted, ssh closes the pipes. Collect mode sees the end of its input or a failed write and exits, also in the middle of a walk, and the holder sees the hangup and exits. No process stays behind, and Parity writes nothing on the target; ssh, sudo and su leave their usual records, such as login records, sudo's timestamp and their logs ([decisions.md](decisions.md#reading-the-target)).
 
-Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. The same holds for a `dpkg-query` and for a check of the holder's binary that hang. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
+Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. The same holds for a `dpkg-query` and for a check of the binary that hang. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
 
 If ssh does not end within 10 seconds after collect mode's `Bye`, the CLI ends it, says so on stderr and goes on with the report, since it has every answer.
 
@@ -132,7 +132,7 @@ Each failure gets its own message:
 | `parity-collect` not found on the target | exit code 126 or 127; the message names the package `parity-collect` and `--parity-collect-path` |
 | not root with `--become none` | collect mode refuses |
 | a binary run as root that others could change | exit code 3; the CLI's check on the target, the holder, collect mode or `attach` names the path and why ([collect-mode.md](collect-mode.md#the-binary-run-as-root)) |
-| a check of the holder's binary that does not end within 60 seconds | the CLI, which then ends the connection, and with it that session and the holder |
+| a check of the binary before sudo or su that does not end within 60 seconds | the CLI, which then ends the connection, and with it that session and the holder |
 | sudo or su on a target that allows no terminal (`PermitTTY no` in sshd_config(5)) | exit code 4. Without a terminal, the password would show while it is typed, so nothing asks for it: su does not start, and sudo runs with `-n`, which works only if it needs no password ([escalate.sh](../crates/parity-analyze/src/escalate.sh)) |
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |

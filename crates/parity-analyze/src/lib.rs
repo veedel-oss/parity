@@ -840,6 +840,7 @@ mod tests {
         assert_eq!(o.ssh.ssh_options, ["A=b"]);
         assert!(!file_options(&a).unwrap().unwrap().content);
         let a = compare_args(&["--become", "none", "a", "b"]);
+        assert_eq!(a.conn.parity_collect_path, "/usr/bin/parity-collect");
         assert_eq!(a.conn.become_, Become::None);
         assert!(file_options(&a).unwrap().unwrap().content);
     }

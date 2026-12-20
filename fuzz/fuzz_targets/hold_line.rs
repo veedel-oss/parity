@@ -10,8 +10,8 @@ fuzz_target!(|line: &str| {
     let Some(Ok(hold)) = parse_hold_line(line) else {
         return;
     };
-    if let Some(h) = &hold.holder {
-        let again = format_hold_line(hold.protocol, &hold.version, h.pid, h.exe.as_bytes());
+    if let Some(pid) = hold.pid {
+        let again = format_hold_line(hold.protocol, &hold.version, pid);
         assert_eq!(parse_hold_line(&again), Some(Ok(hold)));
     }
 });

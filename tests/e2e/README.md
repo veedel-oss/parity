@@ -21,7 +21,7 @@ The static binaries are built, and `make copyright` generates the copyright file
 ## What they cover
 
 - the workspace tests, run as root on each VM
-- the package `parity-collect`: it installs, and its binary is found in the SSH user's `PATH` and passes the checks of the binary run as root
+- the package `parity-collect`: it installs, and its binary is found without `--parity-collect-path` and passes the checks of the binary run as root
 - `parity-collect` run by hand with an argument it does not know, with the exact message and exit code
 - `ping` with sudo, with su and as root, `compare targets` with sudo and as root
 - the whole package list of `packages`, against `dpkg-query`

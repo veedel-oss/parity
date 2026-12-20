@@ -41,8 +41,7 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
         let _ = writeln!(std::io::stderr(), "parity-collect hold: {e}");
         return 3;
     }
-    let exe = std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str());
-    if crate::write_stdout(&hold_line(std::process::id(), exe)).is_err() {
+    if crate::write_stdout(&hold_line(std::process::id())).is_err() {
         return 1;
     }
     wait_for_hangup();
@@ -50,8 +49,8 @@ pub(crate) fn main(args: &[OsString]) -> u8 {
 }
 
 // The line the CLI reads first: docs/collect-mode.md, Attaching.
-fn hold_line(pid: u32, exe: &[u8]) -> String {
-    format_hold_line(PROTOCOL, env!("CARGO_PKG_VERSION"), pid, exe)
+fn hold_line(pid: u32) -> String {
+    format_hold_line(PROTOCOL, env!("CARGO_PKG_VERSION"), pid)
 }
 
 // Owner, mode and access ACL of one path on the way from the binary up to `/`.
@@ -233,9 +232,9 @@ mod tests {
     #[test]
     fn line() {
         assert_eq!(
-            hold_line(42, b"/usr/bin/x"),
+            hold_line(42),
             format!(
-                "PARITY-HOLD {} {} {} 42 2f7573722f62696e2f78\n",
+                "PARITY-HOLD {} {} {} 42\n",
                 PROTOCOL.major,
                 PROTOCOL.minor,
                 env!("CARGO_PKG_VERSION")

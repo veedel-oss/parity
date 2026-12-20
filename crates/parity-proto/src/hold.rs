@@ -1,6 +1,6 @@
 //! The holder's first line, which the collector writes and the CLI reads: `docs/collect-mode.md`, Attaching.
 
-use crate::{Protocol, hex};
+use crate::Protocol;
 
 const HOLD_PREFIX: &str = "PARITY-HOLD";
 
@@ -10,23 +10,14 @@ pub struct HoldLine {
     pub protocol: Protocol,
     pub version: String,
     // None if the fields after the version do not parse.
-    pub holder: Option<Holder>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Holder {
-    pub pid: u32,
-    // Absolute path of the holder's binary, which the escalated command runs.
-    pub exe: String,
+    pub pid: Option<u32>,
 }
 
 // `version` is the collector's, not this crate's.
-pub fn format_hold_line(protocol: Protocol, version: &str, pid: u32, exe: &[u8]) -> String {
+pub fn format_hold_line(protocol: Protocol, version: &str, pid: u32) -> String {
     format!(
-        "{HOLD_PREFIX} {} {} {version} {pid} {}\n",
-        protocol.major,
-        protocol.minor,
-        hex(exe),
+        "{HOLD_PREFIX} {} {} {version} {pid}\n",
+        protocol.major, protocol.minor,
     )
 }
 
@@ -50,26 +41,11 @@ fn fields(line: &str) -> Option<HoldLine> {
         minor: it.next()?.parse().ok()?,
     };
     let version = it.next()?.to_string();
-    let holder = (|| {
-        let pid = it.next()?.parse().ok()?;
-        let hex = it.next()?;
-        if it.next().is_some() || hex.len() % 2 != 0 {
-            return None;
-        }
-        let bytes: Option<Vec<u8>> = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-            .collect();
-        let exe = String::from_utf8(bytes?).ok()?;
-        if !exe.starts_with('/') || exe.chars().any(char::is_control) {
-            return None;
-        }
-        Some(Holder { pid, exe })
-    })();
+    let pid = it.next().and_then(|pid| pid.parse().ok());
     Some(HoldLine {
         protocol,
         version,
-        holder,
+        pid: pid.filter(|_| it.next().is_none()),
     })
 }
 
@@ -77,16 +53,13 @@ fn fields(line: &str) -> Option<HoldLine> {
 mod tests {
     use super::*;
 
+    const P: Protocol = Protocol { major: 1, minor: 2 };
+
     #[test]
     fn format() {
-        let p = Protocol { major: 1, minor: 2 };
         assert_eq!(
-            format_hold_line(p, "0.1.0", 42, b"/usr/bin/x"),
-            "PARITY-HOLD 1 2 0.1.0 42 2f7573722f62696e2f78\n"
-        );
-        assert_eq!(
-            format_hold_line(p, "v", 0, &[0x00, 0x0a, 0x1b, 0x7f, 0x80, 0xff, b'/']),
-            "PARITY-HOLD 1 2 v 0 000a1b7f80ff2f\n"
+            format_hold_line(P, "0.1.0", 42),
+            "PARITY-HOLD 1 2 0.1.0 42\n"
         );
     }
 
@@ -96,65 +69,44 @@ mod tests {
             major: u32::MAX,
             minor: 7,
         };
-        // Every hex digit as the low half of a byte, and 2 to f as the high half: 0 and 1 are control characters, which format() covers.
-        let ascii: String = (0x20..=0x7e_u8).map(char::from).collect();
-        let exe = format!("/{ascii}é€𝄞ж");
-        let line = format_hold_line(protocol, "1.2.3-rc.1+x", u32::MAX, exe.as_bytes());
+        let line = format_hold_line(protocol, "1.2.3-rc.1+x", u32::MAX);
         assert_eq!(
             parse_hold_line(&line),
             Some(Ok(HoldLine {
                 protocol,
                 version: "1.2.3-rc.1+x".into(),
-                holder: Some(Holder { pid: u32::MAX, exe }),
+                pid: Some(u32::MAX),
             }))
         );
-        // Written as they are, refused when read.
-        for exe in [&b"sh"[..], b"/x\x1b", b"/\xff"] {
-            let line = format_hold_line(protocol, "v", 1, exe);
-            assert_eq!(
-                parse_hold_line(&line).unwrap().unwrap().holder,
-                None,
-                "{line}"
-            );
-        }
     }
 
     #[test]
     fn hold_lines() {
-        let l = "PARITY-HOLD 1 2 0.1.0 1234 2f7573722f62696e2f706172697479\n";
-        assert_eq!(
-            parse_hold_line(l),
-            Some(Ok(HoldLine {
-                protocol: Protocol { major: 1, minor: 2 },
-                version: "0.1.0".into(),
-                holder: Some(Holder {
-                    pid: 1234,
-                    exe: "/usr/bin/parity".into()
-                }),
-            }))
-        );
-        for l in [
-            "PARITY-HOLD 1 2 0.1.0",
-            "PARITY-HOLD 1 2 0.1.0 x 2f",
-            "PARITY-HOLD 1 2 0.1.0 1 2",
-            "PARITY-HOLD 1 2 0.1.0 1 zz",
-            "PARITY-HOLD 1 2 0.1.0 1 ff",
-            "PARITY-HOLD 1 2 0.1.0 1 2f x",
-            // sh, and /x with ESC
-            "PARITY-HOLD 1 2 0.1.0 1 7368",
-            "PARITY-HOLD 1 2 0.1.0 1 2f781b",
+        for (l, pid) in [
+            ("PARITY-HOLD 1 2 0.1.0 1234\n", Some(1234)),
+            ("PARITY-HOLD 1 2 0.1.0", None),
+            ("PARITY-HOLD 1 2 0.1.0 x", None),
+            ("PARITY-HOLD 1 2 0.1.0 -1", None),
+            // A path of the target, which the CLI never takes.
+            ("PARITY-HOLD 1 2 0.1.0 1 2f7573722f62696e2f78", None),
         ] {
-            let h = parse_hold_line(l).unwrap().unwrap();
-            assert_eq!(h.protocol, Protocol { major: 1, minor: 2 }, "{l}");
-            assert_eq!(h.holder, None, "{l}");
+            assert_eq!(
+                parse_hold_line(l),
+                Some(Ok(HoldLine {
+                    protocol: P,
+                    version: "0.1.0".into(),
+                    pid,
+                })),
+                "{l}"
+            );
         }
         assert_eq!(parse_hold_line("hello"), None);
         for l in [
             "PARITY-HOLD",
             "PARITY-HOLD 1 2",
-            "PARITY-HOLD x 2 0.1.0 1 2f",
-            "PARITY-HOLD 1 x 0.1.0 1 2f",
-            "PARITY-HOLDER 1 2 0.1.0 1 2f",
+            "PARITY-HOLD x 2 0.1.0 1",
+            "PARITY-HOLD 1 x 0.1.0 1",
+            "PARITY-HOLDER 1 2 0.1.0 1",
         ] {
             assert_eq!(parse_hold_line(l), Some(Err(Unrecognised)), "{l}");
         }
