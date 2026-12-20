@@ -76,17 +76,11 @@ pub(crate) fn validate_target(t: &str) -> Result<()> {
     if t.is_empty() {
         bail!("empty target");
     }
-    let name = hostname(t);
-    let note = if name == t {
-        ""
-    } else {
-        " (user name not shown)"
-    };
     if t.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        bail!("invalid target {name:?}{note}: contains whitespace or control characters");
+        bail!("invalid target {t:?}: contains whitespace or control characters");
     }
     if t.starts_with('-') {
-        bail!("invalid target '{name}'{note}: a target must not start with '-'");
+        bail!("invalid target '{t}': a target must not start with '-'");
     }
     Ok(())
 }
@@ -1049,7 +1043,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_target_messages_hide_the_user() {
+    fn invalid_targets_are_shown_as_typed() {
         for (t, want) in [
             (
                 "-oProxyCommand=x",
@@ -1057,19 +1051,19 @@ mod tests {
             ),
             (
                 "-alice@host",
-                "invalid target 'host' (user name not shown): a target must not start with '-'",
+                "invalid target '-alice@host': a target must not start with '-'",
             ),
             (
                 "alice@host x",
-                r#"invalid target "host x" (user name not shown): contains whitespace or control characters"#,
+                r#"invalid target "alice@host x": contains whitespace or control characters"#,
             ),
             (
                 "my user@host",
-                r#"invalid target "host" (user name not shown): contains whitespace or control characters"#,
+                r#"invalid target "my user@host": contains whitespace or control characters"#,
             ),
             (
                 "ssh://alice@host\x1b[2J",
-                r#"invalid target "ssh://host\u{1b}[2J" (user name not shown): contains whitespace or control characters"#,
+                r#"invalid target "ssh://alice@host\u{1b}[2J": contains whitespace or control characters"#,
             ),
             (
                 "-x\x1b[2J",

@@ -16,7 +16,7 @@ Parity compares two Linux machines (targets) and reports differences in files, c
 - Parity never changes the targets it inspects. One exception: the query command of the package manager can change the access times of its database (`docs/decisions.md`, Reading the target).
 - The packages come from the query command of the package manager, run as the SSH user, never from its files. Collect mode runs no programs.
 - Collect mode never sends the content or hash of a sensitive path, whatever the user opts in to (`docs/decisions.md`, Reading the target).
-- Output never shows the SSH user name of a target: not in reports, messages or errors, apart from clap's own errors about a rejected command line (`docs/decisions.md`, Output, name and distribution).
+- Reports, as text and as JSON, and Parity's own messages name a target without the SSH user name that was typed with it. It can show in an error about a rejected command line or target, and in the messages of ssh, sudo and su, which stay as they are (`docs/decisions.md`, Output, name and distribution).
 
 ## Workspace layout
 
