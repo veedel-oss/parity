@@ -32,7 +32,7 @@ impl Decision {
 }
 
 // Ordered rules: the last rule that matches a path wins, as in a `.gitignore`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RuleSet {
     rules: Vec<Rule>,
 }

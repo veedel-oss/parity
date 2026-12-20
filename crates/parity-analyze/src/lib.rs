@@ -25,14 +25,14 @@ mod watched;
 use client::on_both;
 use color::{Colors, Style, When};
 use error::{Error, Result};
-use files::{FileOptions, FileReport};
+use files::{DiffPaths, FileOptions, FileReport};
 use max_time::{too_long, within};
 use packages::{Package, PackageDiff};
 use query::PackageQuery;
 use report::{Outcome, Report};
 use ssh::{Become, ConnArgs, Connection, Ssh, SshArgs, hostname, validate_target};
 
-use default::DEFAULT_FS_EXCLUDES;
+use default::{DEFAULT_DIFF_PATHS, DEFAULT_FS_EXCLUDES};
 
 const EXIT_CODES_HELP: &str =
     "Exit codes of 'parity compare targets': 0 identical, 1 differences found, 2 error.";
@@ -159,7 +159,10 @@ struct CompareArgs {
     /// Files larger than this get no content diff, at most 64M (suffixes K, M, G)
     #[arg(long, value_name = "SIZE", default_value = "1M", value_parser = parse_size)]
     max_diff_size: u64,
-    /// Do not fetch file contents for diffs
+    /// Further path whose changed files get a content diff, besides /etc, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated
+    #[arg(long = "diff-path", value_name = "PATTERN")]
+    diff_paths: Vec<String>,
+    /// No content diffs
     #[arg(long)]
     no_diff: bool,
     /// Also report differing modification times
@@ -351,6 +354,12 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
         .chain(a.excludes.iter().map(String::as_str))
         .map(files::check_pattern)
         .collect::<Result<_>>()?;
+    let diff_paths = DEFAULT_DIFF_PATHS
+        .iter()
+        .copied()
+        .chain(a.diff_paths.iter().map(String::as_str))
+        .map(files::check_pattern)
+        .collect::<Result<_>>()?;
     let extra = a
         .sensitive
         .iter()
@@ -364,7 +373,7 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
             metadata: a.reveal_sensitive_metadata,
         },
         compare_mtime: a.with_mtime,
-        content: !a.no_diff,
+        diff_paths: DiffPaths::new(if a.no_diff { vec![] } else { diff_paths })?,
         max_content_size: a.max_diff_size,
     }))
 }
@@ -643,6 +652,21 @@ mod tests {
         expected.push(b"!/proc".to_vec());
         assert_eq!(o.excludes, expected);
 
+        let o = options(&["--diff-path", "/srv", "--diff-path", "!/etc"]).unwrap();
+        assert_eq!(
+            o.diff_paths.patterns,
+            [b"/etc".to_vec(), b"/srv".to_vec(), b"!/etc".to_vec()]
+        );
+        let o = options(&["--diff-path", "/srv", "--no-diff"]).unwrap();
+        assert_eq!(o.diff_paths.patterns, Vec::<Vec<u8>>::new());
+        let a = compare_args(&["--diff-path", "srv", "--no-diff", "a", "b"]);
+        assert!(
+            file_options(&a)
+                .unwrap_err()
+                .0
+                .contains("invalid pattern 'srv'")
+        );
+
         let o = options(&["--sensitive", "/b", "--sensitive", "!/a"]).unwrap();
         assert_eq!(o.sensitive.extra, [b"/b".to_vec(), b"!/a".to_vec()]);
 
@@ -779,8 +803,8 @@ mod tests {
         }
         // --become, --ssh-config and --ssh-option on three commands,
         // --parity-collect-path, --max-time, --format and --color on two and
-        // 8 options of compare targets only, for each of the three shells.
-        assert_eq!(checked, 3 * (3 * 3 + 4 * 2 + 8));
+        // 9 options of compare targets only, for each of the three shells.
+        assert_eq!(checked, 3 * (3 * 3 + 4 * 2 + 9));
     }
 
     #[test]
@@ -845,11 +869,17 @@ mod tests {
         assert_eq!(o.parity_collect_path, "/opt/parity-collect");
         assert_eq!(o.ssh.ssh_config, Some("/c".into()));
         assert_eq!(o.ssh.ssh_options, ["A=b"]);
-        assert!(!file_options(&a).unwrap().unwrap().content);
+        assert_eq!(
+            file_options(&a).unwrap().unwrap().diff_paths.patterns,
+            Vec::<Vec<u8>>::new()
+        );
         let a = compare_args(&["--become", "none", "a", "b"]);
         assert_eq!(a.conn.parity_collect_path, "/usr/bin/parity-collect");
         assert_eq!(a.conn.become_, Become::None);
-        assert!(file_options(&a).unwrap().unwrap().content);
+        assert_eq!(
+            file_options(&a).unwrap().unwrap().diff_paths.patterns,
+            [b"/etc".to_vec()]
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Defaults of the comparison: the excluded paths of `--check filesystem`.
+//! Defaults of the comparison: the excluded paths of `--check filesystem` and the paths with content diffs.
 
 // Excluded by default when comparing the whole file system: virtual and
 // runtime file systems, temporary files, caches and logs.
@@ -52,11 +52,17 @@ pub(crate) const DEFAULT_FS_EXCLUDES: &[&str] = &[
     "/var/lib/apt/lists",
 ];
 
+// The files below these get a content diff: configuration, where a diff helps most (docs/architecture.md, Comparison).
+pub(crate) const DEFAULT_DIFF_PATHS: &[&str] = &["/etc"];
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn default_excludes_are_valid_patterns() {
-        for p in super::DEFAULT_FS_EXCLUDES {
+        for p in super::DEFAULT_FS_EXCLUDES
+            .iter()
+            .chain(super::DEFAULT_DIFF_PATHS)
+        {
             crate::files::check_pattern(p).unwrap();
         }
     }

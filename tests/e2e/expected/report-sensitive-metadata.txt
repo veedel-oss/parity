@@ -9,6 +9,7 @@ Packages: 5 differences
   parity-scenario-rc    all   1.0      1.0 (deinstall, config-files)
 
 Files below /: 35 differences
+Hint: many of these differences can be files of the packages that differ: make the packages equal first.
 (- only on vm1, + only on vm2, ~ changed)
 
 ~ / (directory, 35 differences below)
@@ -207,5 +208,6 @@ Skipped on purpose (1):
   /scenario/main/secret.key: sensitive path, content not compared
 
 Excluded: /dev, /proc, /sys, /run, /var/run, /var/lock, /boot, /initrd.img, /initrd.img.old, /vmlinuz, /vmlinuz.old, /swap, /swap.img, /tmp, /var/tmp, /var/log, /var/cache, /var/lib/*/tmp, /var/spool, /var/lib/systemd, /media, /mnt, /etc/ld.so.cache, /etc/prelink.cache, /lost+found, /var/lib/apt/lists, /bin, /etc, /home, /lib*, /opt, /root, /sbin, /srv, /usr, /var, /scenario/hash, /scenario/mtime, /scenario/patterns
+Diff paths: /etc, /scenario
 
 Result: differences found

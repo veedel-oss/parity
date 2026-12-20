@@ -22,6 +22,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("mtime", Access::ReadsScenario, mtime),
     ("max_hash_size", Access::ReadsScenario, max_hash_size),
     ("patterns", Access::ReadsScenario, patterns),
+    ("diff_paths", Access::ReadsScenario, diff_paths),
     (
         "builtin_sensitive_paths",
         Access::ReadsScenario,
@@ -49,10 +50,12 @@ const MAIN: &str = "--exclude /scenario/hash --exclude /scenario/mtime \
     --exclude /scenario/patterns --sensitive /scenario/main/secret.key --max-diff-size 1024";
 
 /// `compare targets` with ARGS, as root without escalation, so without a terminal,
-/// and everything outside of /scenario excluded.
+/// everything outside of /scenario excluded and diffs in /scenario.
 fn report(vms: &Vms, args: &str) -> Result<Outcome, Failed> {
-    vms.parity(&format!("compare targets --become none {OUTSIDE} {args}"))
-        .piped()
+    vms.parity(&format!(
+        "compare targets --become none {OUTSIDE} --diff-path /scenario {args}"
+    ))
+    .piped()
 }
 
 fn text(vms: &Vms) -> Result<(), Failed> {
@@ -127,6 +130,21 @@ fn patterns(vms: &Vms) -> Result<(), Failed> {
     )?
     .exit(1)?
     .is(file!["../expected/report-patterns.txt": Text])?;
+    Ok(())
+}
+
+/// Only the files that the diff paths cover get a diff: by default those below
+/// /etc, which the reports exclude.
+fn diff_paths(vms: &Vms) -> Result<(), Failed> {
+    vms.parity(&format!(
+        "compare targets --become none --check filesystem {OUTSIDE} \
+            --exclude /scenario/hash --exclude /scenario/main --exclude /scenario/mtime \
+            --diff-path /scenario/patterns/keep --diff-path /scenario/patterns/*.tmp \
+            --diff-path !/scenario/patterns/a.tmp root@vm1 root@vm2"
+    ))
+    .piped()?
+    .exit(1)?
+    .is(file!["../expected/report-diff-paths.txt": Text])?;
     Ok(())
 }
 

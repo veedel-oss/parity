@@ -197,7 +197,7 @@ It does not resist deliberately crafted collisions: someone who can write a file
 
 ### Content diffs
 
-Only regular files get a content diff: those whose sizes or hashes differ, that are not sensitive and not larger than `--max-diff-size` or `--max-hash-size` on either side, and at most 64 MiB, the limit of `ReadFile`. The CLI fetches their contents from both targets in parallel. It sends up to 32 KiB of requests before it reads the answers, so a file does not cost a round trip, and compares each pair of files as soon as both arrived, so only a few are in memory. Text, that is valid UTF-8 without NUL bytes, gets a unified diff; anything else is reported as binary.
+Only regular files get a content diff: those whose sizes or hashes differ, that the patterns of `DEFAULT_DIFF_PATHS` in [default.rs](../crates/parity-analyze/src/default.rs) (`/etc`, where the configuration is) or of `--diff-path` cover, that are not sensitive and not larger than `--max-diff-size` or `--max-hash-size` on either side, and at most 64 MiB, the limit of `ReadFile`. The CLI fetches their contents from both targets in parallel. It sends up to 32 KiB of requests before it reads the answers, so a file does not cost a round trip, and compares each pair of files as soon as both arrived, so only a few are in memory. Text, that is valid UTF-8 without NUL bytes, gets a unified diff; anything else is reported as binary. Outside the diff paths, a file that differs in content shows only the change of its size or hash, without a reason for the missing diff: the report lists the diff paths once, after the excludes, and JSON has them in `diff_paths`.
 
 ### Files that change during the run
 
@@ -220,6 +220,8 @@ An error for a single path, for example while hashing, is listed and makes the e
 A reader that closes the pipe early, such as `head`, ends the output quietly: no message, and the command's normal exit code. Any other error while writing the output, such as a full disk, is an error with exit code 2.
 
 Reports and Parity's own messages name a target without the user name that was typed with it (see [decisions.md](decisions.md#output-name-and-distribution)).
+
+When the packages differ too, the report for people says first that many file differences can be the files of these packages: making the packages equal first, for example by installing the missing ones, leaves the differences that matter. JSON has no such hint, as a script sees the package differences itself.
 
 The report for people explains its markers first, as in `diff`: `-` only on the first target, `+` only on the second, `~` changed. Then each entry follows in the order of the walk, with a blank line between entries: the marker, the full path and its type, and the changes indented below, without columns, so a long path or type never moves other lines. `--format json` is for scripts, with the entries in the same order, in the section `filesystem` (with `filesystem_root`).
 
@@ -258,6 +260,7 @@ The commands and options are fixed for the first release: renaming or removing o
 | `--with-mtime`, not `--compare-mtime` | the option does not repeat the command |
 | `--reveal-sensitive-metadata` | says in its name that it discloses something, since a size can give away the length of a secret; it never includes the hash |
 | `--color WHEN` | named and valued as in `ls`, `grep` and `git`: `auto`, `always`, `never`; the value is required, so `--color always` works as `--format json` does, where GNU tools need `--color=always` |
+| `--diff-path`, not `--diff` | next to `--no-diff`, a `--diff` that takes a pattern would read as its opposite |
 | `--max-time TIME` | named as in `curl`; the suffix `s`, `m` or `h` is required, since a number alone could mean seconds or minutes |
 
 ### Completions

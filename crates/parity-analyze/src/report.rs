@@ -70,7 +70,8 @@ impl Report {
             text_packages(&mut o, colors, p, a, b);
         }
         if let Some(f) = &self.filesystem {
-            text_files(&mut o, colors, f, a, b);
+            let packages = self.packages.as_ref().map_or(0, PackageDiff::count);
+            text_files(&mut o, colors, f, packages, [a, b]);
         }
         let (style, result) = match self.result {
             Outcome::Identical => (Style::BoldGreen, "identical"),
@@ -141,7 +142,7 @@ fn differences(n: usize) -> String {
 }
 
 fn text_packages(out: &mut String, colors: Colors, p: &PackageDiff, a: &str, b: &str) {
-    let count = p.only_a.len() + p.only_b.len() + p.changed.len();
+    let count = p.count();
     let heading = format!("Packages: {}", differences(count));
     let _ = writeln!(out, "\n{}", colors.paint(Style::Bold, &heading));
     if count == 0 {
@@ -195,10 +196,22 @@ fn diff_style(line: &str, in_hunk: bool) -> Style {
     }
 }
 
-fn text_files(out: &mut String, colors: Colors, f: &FileReport, a: &str, b: &str) {
+const HINT: &str = "Hint: many of these differences can be files of the packages that differ: make the packages equal first.";
+
+// `packages`: the number of packages that differ, whose files can make many of the differences here.
+fn text_files(
+    out: &mut String,
+    colors: Colors,
+    f: &FileReport,
+    packages: usize,
+    [a, b]: [&str; 2],
+) {
     let count = f.count();
     let heading = format!("Files below {}: {}", f.filesystem_root, differences(count));
     let _ = writeln!(out, "\n{}", colors.paint(Style::Bold, &heading));
+    if packages > 0 && count > 0 {
+        let _ = writeln!(out, "{HINT}");
+    }
     if !f.differences.is_empty() {
         let _ = writeln!(
             out,
@@ -286,6 +299,14 @@ fn text_files(out: &mut String, colors: Colors, f: &FileReport, a: &str, b: &str
             f.excludes.join(", ")
         );
     }
+    if !f.diff_paths.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} {}",
+            colors.paint(Style::Bold, "Diff paths:"),
+            f.diff_paths.join(", ")
+        );
+    }
     if !f.errors.is_empty() {
         let heading = format!("Errors ({}):", f.errors.len());
         let _ = writeln!(out, "\n{}", colors.paint(Style::BoldRed, &heading));
@@ -341,6 +362,7 @@ mod tests {
         FileReport {
             filesystem_root: "/".into(),
             excludes: vec![],
+            diff_paths: vec![],
             differences,
             skipped: vec![Skipped {
                 path: "/etc/shadow".into(),
@@ -450,11 +472,9 @@ mod tests {
 
     #[test]
     fn json_is_valid() {
-        let r = Report::new(
-            t(),
-            Some(PackageDiff::default()),
-            Some(files(vec![diff("/etc/a")], vec![])),
-        );
+        let mut f = files(vec![diff("/etc/a")], vec![]);
+        f.diff_paths = vec!["/etc".into()];
+        let r = Report::new(t(), Some(PackageDiff::default()), Some(f));
         assert!(
             r.json()
                 .starts_with("{\n  \"version\": 1,\n  \"targets\": ["),
@@ -465,6 +485,9 @@ mod tests {
         assert_eq!(v["result"], "different");
         let f = &v["filesystem"];
         assert_eq!(f["filesystem_root"], "/");
+        let at = |key: &str| r.json().find(&format!("\"{key}\":")).unwrap();
+        assert!(at("excludes") < at("diff_paths") && at("diff_paths") < at("differences"));
+        assert_eq!(f["diff_paths"], serde_json::json!(["/etc"]));
         assert_eq!(f["differences"][0]["path"], "/etc/a");
         assert_eq!(f["differences"][0]["content"]["status"], "diff");
         for internal in ["raw_path", "fetch"] {
@@ -818,6 +841,35 @@ Result: differences found
     }
 
     #[test]
+    fn hint_only_when_packages_and_files_differ() {
+        let ok = "install ok installed";
+        let packages = |b: &[Package]| crate::packages::compare(&[pkg("vim", "9.0", ok)], b);
+        for (p, differences, shown) in [
+            (Some(packages(&[])), vec![diff("/etc/a")], true),
+            (
+                Some(packages(&[pkg("vim", "9.1", ok)])),
+                vec![diff("/etc/a")],
+                true,
+            ),
+            (
+                Some(packages(&[pkg("vim", "9.0", ok)])),
+                vec![diff("/etc/a")],
+                false,
+            ),
+            (Some(packages(&[])), vec![], false),
+            (None, vec![diff("/etc/a")], false),
+        ] {
+            let r = Report::new(t(), p, Some(files(differences, vec![])));
+            assert_eq!(
+                r.text(Colors(false)).contains(HINT),
+                shown,
+                "{}",
+                r.text(Colors(false))
+            );
+        }
+    }
+
+    #[test]
     fn text_in_colour() {
         let ok = "install ok installed";
         let p = crate::packages::compare(
@@ -846,6 +898,7 @@ Result: differences found
             vec![err],
         );
         f.excludes = vec!["/tmp".into()];
+        f.diff_paths = vec!["/etc".into(), "/srv".into()];
         let r = Report::new(t(), Some(p), Some(f));
         let s = r.text(Colors(true));
         assert_eq!(uncoloured(&s), r.text(Colors(false)));
@@ -860,6 +913,7 @@ Result: differences found
   \x1b[31mvim\x1b[0m      \x1b[31mamd64\x1b[0m  \x1b[31m9.0\x1b[0m         \x1b[31m-\x1b[0m
 
 \x1b[1mFiles below /: 3 differences\x1b[0m
+Hint: many of these differences can be files of the packages that differ: make the packages equal first.
 (\x1b[31m- only on host-a\x1b[0m, \x1b[32m+ only on host-b\x1b[0m, \x1b[33m~ changed\x1b[0m)
 
 \x1b[33m~ /etc/a (file)\x1b[0m
@@ -880,6 +934,7 @@ Result: differences found
   /etc/shadow: sensitive
 
 \x1b[1mExcluded:\x1b[0m /tmp
+\x1b[1mDiff paths:\x1b[0m /etc, /srv
 
 \x1b[1;31mErrors (1):\x1b[0m
   [host-a] /etc/x: I/O error

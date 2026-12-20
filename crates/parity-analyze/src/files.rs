@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::sync::mpsc::{Receiver, sync_channel};
 
-use parity_proto::pattern::Rule;
+use parity_proto::pattern::{Rule, RuleSet};
 use parity_proto::{
     Entry, ErrorKind, FileKind, FileState, HashFilesRequest, HashResult, MAX_REQUEST_FRAME,
     ReadFileRequest, Request, SensitivePolicy, WalkRequest, hex,
@@ -24,9 +24,27 @@ pub(crate) struct FileOptions {
     pub max_hash_size: u64,
     pub sensitive: SensitivePolicy,
     pub compare_mtime: bool,
-    // Fetch contents of differing text files and show a diff.
-    pub content: bool,
+    pub diff_paths: DiffPaths,
     pub max_content_size: u64,
+}
+
+// The paths whose differing files get a content diff: none with `--no-diff`.
+#[derive(Debug, Clone)]
+pub(crate) struct DiffPaths {
+    pub patterns: Vec<Vec<u8>>,
+    rules: RuleSet,
+}
+
+impl DiffPaths {
+    pub(crate) fn new(patterns: Vec<Vec<u8>>) -> Result<DiffPaths> {
+        let rules = RuleSet::parse(&patterns)
+            .map_err(|(i, e)| Error(format!("invalid pattern '{}': {e}", show(&patterns[i]))))?;
+        Ok(DiffPaths { patterns, rules })
+    }
+
+    fn covers(&self, path: &[u8]) -> bool {
+        self.rules.covers(path, false)
+    }
 }
 
 impl FileOptions {
@@ -40,6 +58,7 @@ impl FileOptions {
 pub(crate) struct FileReport {
     pub filesystem_root: String,
     pub excludes: Vec<String>,
+    pub diff_paths: Vec<String>,
     pub differences: Vec<FileDiff>,
     // Files whose content could not be compared on purpose.
     pub skipped: Vec<Skipped>,
@@ -167,7 +186,7 @@ impl FileDiff {
     // Notes that the contents differ, of files of these sizes. Above either limit they are not read: a file that is too large for a hash
     // is too large for a diff.
     fn content_differs(&mut self, sizes: [u64; 2], opts: &FileOptions) {
-        if !opts.content {
+        if !opts.diff_paths.covers(&self.raw_path) {
             return;
         }
         if sizes.iter().all(|&s| s <= opts.max_diffed_size()) {
@@ -327,6 +346,7 @@ pub(crate) fn merge(
     let mut report = FileReport {
         filesystem_root: show(ROOT),
         excludes: opts.excludes.iter().map(|r| show(r)).collect(),
+        diff_paths: opts.diff_paths.patterns.iter().map(|r| show(r)).collect(),
         differences: Vec::new(),
         skipped: Vec::new(),
         changed_during_run: Vec::new(),
@@ -776,7 +796,7 @@ mod tests {
             max_hash_size: 1 << 20,
             sensitive: SensitivePolicy::default(),
             compare_mtime: false,
-            content: true,
+            diff_paths: DiffPaths::new(vec![b"/**".to_vec()]).unwrap(),
             max_content_size: 1 << 20,
         }
     }
@@ -999,9 +1019,14 @@ mod tests {
 
     #[test]
     fn large_contents_are_not_fetched() {
-        let large = |max_content_size, max_hash_size, content| FileOptions {
+        let large = |max_content_size, max_hash_size, diffs: bool| FileOptions {
             max_hash_size,
-            content,
+            diff_paths: DiffPaths::new(if diffs {
+                vec![b"/etc".to_vec()]
+            } else {
+                vec![]
+            })
+            .unwrap(),
             max_content_size,
             ..opts()
         };
@@ -1019,6 +1044,64 @@ mod tests {
             let d = run(a, b, &o).report.differences.remove(0);
             assert_eq!((d.fetch, d.content), (fetch, content), "{sizes:?}");
         }
+    }
+
+    #[test]
+    fn only_the_diff_paths_get_diffs() {
+        let paths = |p: &[&str]| FileOptions {
+            diff_paths: DiffPaths::new(p.iter().map(|p| p.as_bytes().to_vec()).collect()).unwrap(),
+            ..opts()
+        };
+        for (patterns, path, fetch) in [
+            (&["/etc"][..], "/etc/a", true),
+            (&["/etc"], "/etc/x/y", true),
+            (&["/etc"], "/etcx", false),
+            (&["/etc"], "/srv/a", false),
+            (&["/etc", "/srv/*.conf"], "/srv/a.conf", true),
+            (&["/etc", "!/etc"], "/etc/a", false),
+            // Below a covered directory nothing is lifted, as with --exclude.
+            (&["/etc", "!/etc/a"], "/etc/a", true),
+            (&["/etc/*", "!/etc/a"], "/etc/a", false),
+            (&["/etc/*", "!/etc/a"], "/etc/b", true),
+            (&[], "/etc/a", false),
+        ] {
+            let [a, b] = [1, 2].map(|s| vec![sized(path, s)]);
+            let d = run(a, b, &paths(patterns)).report.differences.remove(0);
+            assert_eq!((d.fetch, d.content), (fetch, None), "{patterns:?} {path}");
+        }
+        // Too large outside the paths: no diff, and no reason either.
+        let o = FileOptions {
+            max_content_size: 1,
+            ..paths(&["/etc"])
+        };
+        let [a, b] = [5, 6].map(|s| vec![sized("/srv/a", s)]);
+        assert_eq!(run(a, b, &o).report.differences[0].content, None);
+        // Files of the same size that their hashes tell apart.
+        let mut m = run(vec![f("/srv/a")], vec![f("/srv/a")], &paths(&["/etc"]));
+        let targets = ["a", "b"].map(String::from);
+        let results = [Ok(([1; 16], state())), Ok(([2; 16], state()))];
+        compare_hashes(
+            &m.pairs[0],
+            results,
+            &paths(&["/etc"]),
+            &targets,
+            &mut m.report,
+        );
+        assert_eq!(fields(&m), ["content"]);
+        assert_eq!(fetched(&m.report), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_report_lists_the_diff_paths() {
+        let o = FileOptions {
+            diff_paths: DiffPaths::new(vec![b"/etc".to_vec(), b"!/etc/x".to_vec()]).unwrap(),
+            ..opts()
+        };
+        assert_eq!(
+            run(vec![], vec![], &o).report.diff_paths,
+            ["/etc", "!/etc/x"]
+        );
+        assert!(DiffPaths::new(vec![b"etc".to_vec()]).is_err());
     }
 
     // The report of one pair without other differences.
@@ -1560,7 +1643,7 @@ mod tests {
                 extra: vec![pattern; 256],
                 metadata: false,
             },
-            content: false,
+            diff_paths: DiffPaths::new(vec![]).unwrap(),
             ..opts()
         };
         let [mut a, mut b] = ["a", "b"].map(|t| target_with_files(t, 300));

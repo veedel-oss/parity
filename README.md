@@ -93,6 +93,7 @@ parity compare targets --become su host-a host-b
 | `--sensitive PATTERN` | Further sensitive path, as a gitignore pattern that starts with '/', may be repeated |
 | `--reveal-sensitive-metadata` | Also report size, modification time and link target of sensitive paths. Their hash and content are never sent |
 | `--max-hash-size SIZE` | Larger files are compared by metadata only. Default: `64M` |
+| `--diff-path PATTERN` | Further path whose changed files get a content diff, besides `/etc`, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated |
 | `--max-diff-size SIZE` | Larger files get no content diff, at most `64M`. Default: `1M` |
 | `--no-diff` | No content diffs |
 | `--with-mtime` | Also report differing modification times |
@@ -103,7 +104,7 @@ parity compare targets --become su host-a host-b
 | `--parity-collect-path PATH` | Absolute path of `parity-collect` on the targets, without symlinks. Default: `/usr/bin/parity-collect` |
 | `--ssh-config FILE`, `--ssh-option OPTION` | Passed on to ssh as `-F` and `-o` |
 
-`--exclude` and `--sensitive` take gitignore patterns, read as a `.gitignore` in the root directory of the target would be, each starting with `/`: `/**/.cache` is `.cache` at any depth, and the last pattern that matches decides, so `--exclude '!/var/log'` compares the logs the default excludes leave out. A `!` never lifts a built-in sensitive path. [Patterns](docs/collect-mode.md#patterns-and-sensitive-paths) lists the syntax and the patterns Parity refuses.
+`--exclude`, `--sensitive` and `--diff-path` take gitignore patterns, read as a `.gitignore` in the root directory of the target would be, each starting with `/`: `/**/.cache` is `.cache` at any depth, and the last pattern that matches decides, so `--exclude '!/var/log'` compares the logs the default excludes leave out. Below a path that a pattern covers, a `!` lifts nothing: `--diff-path '!/etc'` turns off the diffs of `/etc`, while `--diff-path '!/etc/ssl'` changes nothing. A `!` never lifts a built-in sensitive path. [Patterns](docs/collect-mode.md#patterns-and-sensitive-paths) lists the syntax and the patterns Parity refuses.
 
 Exit codes of `parity compare targets`, as with `diff`: 0 identical, 1 differences found, 2 error (the comparison could not be completed).
 

@@ -145,6 +145,10 @@
       "/scenario/mtime",
       "/scenario/patterns"
     ],
+    "diff_paths": [
+      "/etc",
+      "/scenario"
+    ],
     "differences": [
       {
         "path": "/",

@@ -167,7 +167,11 @@ pub struct PackageDiff {
 
 impl PackageDiff {
     pub fn is_empty(&self) -> bool {
-        self.only_a.is_empty() && self.only_b.is_empty() && self.changed.is_empty()
+        self.count() == 0
+    }
+
+    pub fn count(&self) -> usize {
+        self.only_a.len() + self.only_b.len() + self.changed.len()
     }
 }
 
