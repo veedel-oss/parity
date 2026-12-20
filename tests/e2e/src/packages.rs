@@ -210,12 +210,15 @@ fn one_login(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// The sshd of vm1 runs with OPTION until the guard is dropped. Not reload: that returns before sshd listens again.
+/// The sshd of vm1 runs with OPTION until the guard is dropped. Not reload: that returns before sshd listens again. Without reset-failed, systemd
+/// refuses more than 5 starts in 10 seconds, and sshd stays off.
 pub(crate) fn sshd_option<'a>(vms: &'a Vms, option: &str) -> Result<Change<'a>, Failed> {
     vms.change(
         "vm1",
-        &format!("cp -a /etc/ssh/sshd_config /root/ && sed -i '1i {option}' /etc/ssh/sshd_config && systemctl restart ssh"),
-        "cp -a /root/sshd_config /etc/ssh/ && rm /root/sshd_config && systemctl restart ssh",
+        &format!(
+            "cp -a /etc/ssh/sshd_config /root/ && sed -i '1i {option}' /etc/ssh/sshd_config && systemctl reset-failed ssh && systemctl restart ssh"
+        ),
+        "cp -a /root/sshd_config /etc/ssh/ && rm /root/sshd_config && systemctl reset-failed ssh && systemctl restart ssh",
     )
 }
 
