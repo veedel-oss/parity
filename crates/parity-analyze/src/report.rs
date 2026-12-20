@@ -302,7 +302,7 @@ fn text_files(
     if !f.diff_paths.is_empty() {
         let _ = writeln!(
             out,
-            "{} {}",
+            "\n{} {}",
             colors.paint(Style::Bold, "Diff paths:"),
             f.diff_paths.join(", ")
         );
@@ -934,6 +934,7 @@ Hint: many of these differences can be files of the packages that differ: make t
   /etc/shadow: sensitive
 
 \x1b[1mExcluded:\x1b[0m /tmp
+
 \x1b[1mDiff paths:\x1b[0m /etc, /srv
 
 \x1b[1;31mErrors (1):\x1b[0m

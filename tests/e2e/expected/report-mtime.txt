@@ -13,6 +13,7 @@ Files below /: 1 difference
     mtime: 1577836800.000000000 -> 1623760200.500000000
 
 Excluded: /dev, /proc, /sys, /run, /var/run, /var/lock, /boot, /initrd.img, /initrd.img.old, /vmlinuz, /vmlinuz.old, /swap, /swap.img, /tmp, /var/tmp, /var/log, /var/cache, /var/lib/*/tmp, /var/spool, /var/lib/systemd, /media, /mnt, /etc/ld.so.cache, /etc/prelink.cache, /lost+found, /var/lib/apt/lists, /bin, /etc, /home, /lib*, /opt, /root, /sbin, /srv, /usr, /var, /scenario/hash, /scenario/main, /scenario/patterns
+
 Diff paths: /etc, /scenario
 
 Result: differences found

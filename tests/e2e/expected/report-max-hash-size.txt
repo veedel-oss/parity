@@ -29,6 +29,7 @@ Skipped on purpose (2):
   /scenario/hash/same-size: larger than the hash size limit, content not compared
 
 Excluded: /dev, /proc, /sys, /run, /var/run, /var/lock, /boot, /initrd.img, /initrd.img.old, /vmlinuz, /vmlinuz.old, /swap, /swap.img, /tmp, /var/tmp, /var/log, /var/cache, /var/lib/*/tmp, /var/spool, /var/lib/systemd, /media, /mnt, /etc/ld.so.cache, /etc/prelink.cache, /lost+found, /var/lib/apt/lists, /bin, /etc, /home, /lib*, /opt, /root, /sbin, /srv, /usr, /var, /scenario/main, /scenario/mtime, /scenario/patterns
+
 Diff paths: /etc, /scenario
 
 Result: differences found
