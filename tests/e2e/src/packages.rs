@@ -210,18 +210,18 @@ fn one_login(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// vm1 allows MAX sessions for each connection until the guard is dropped. Not reload: that returns before sshd listens again.
-pub(crate) fn max_sessions(vms: &Vms, max: u32) -> Result<Change<'_>, Failed> {
+/// The sshd of vm1 runs with OPTION until the guard is dropped. Not reload: that returns before sshd listens again.
+pub(crate) fn sshd_option<'a>(vms: &'a Vms, option: &str) -> Result<Change<'a>, Failed> {
     vms.change(
         "vm1",
-        &format!("cp -a /etc/ssh/sshd_config /root/ && sed -i '1i MaxSessions {max}' /etc/ssh/sshd_config && systemctl restart ssh"),
+        &format!("cp -a /etc/ssh/sshd_config /root/ && sed -i '1i {option}' /etc/ssh/sshd_config && systemctl restart ssh"),
         "cp -a /root/sshd_config /etc/ssh/ && rm /root/sshd_config && systemctl restart ssh",
     )
 }
 
 /// A target that allows one session for each connection: an error, no second login.
 fn no_further_session(vms: &Vms) -> Result<(), Failed> {
-    let _sshd = max_sessions(vms, 1)?;
+    let _sshd = sshd_option(vms, "MaxSessions 1")?;
     let before = logins(vms, "root")?;
     vms.parity(&format!(
         "compare targets --become none {OUTSIDE} root@vm1 root@vm2"

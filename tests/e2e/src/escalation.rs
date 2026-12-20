@@ -1,10 +1,12 @@
 //! `ping` with sudo, with su and as root, and the errors of escalation, the
 //! connection and the installed binary.
 
+use std::time::Duration;
+
 use libtest_mimic::Failed;
 use snapbox::str;
 
-use crate::packages::{logins, max_sessions};
+use crate::packages::{logins, sshd_option};
 use crate::parity::Outcome;
 use crate::reports::OUTSIDE;
 use crate::vms::Vms;
@@ -30,6 +32,11 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         "interrupt_at_the_su_prompt",
         Access::Reads,
         interrupt_at_the_su_prompt,
+    ),
+    (
+        "su_without_a_terminal",
+        Access::Alone,
+        su_without_a_terminal,
     ),
     ("binary_not_found", Access::Reads, binary_not_found),
     ("ssh_failure", Access::Reads, ssh_failure),
@@ -181,6 +188,19 @@ fn interrupt_at_the_su_prompt(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
+/// Without a terminal on the target, su asks on stderr. The prompt shows all the same, and then the error: attach needs the terminal.
+fn su_without_a_terminal(vms: &Vms) -> Result<(), Failed> {
+    let _sshd = sshd_option(vms, "PermitTTY no")?;
+    let out = vms
+        .parity("ping --become su vm1")
+        .password("rootpw")
+        .timeout(Duration::from_secs(60))
+        .run()?;
+    out.exit(2)?
+        .line_matching("cannot tell which user escalated")?;
+    Ok(())
+}
+
 fn binary_not_found(vms: &Vms) -> Result<(), Failed> {
     vms.parity("ping --parity-collect-path /opt/none/parity-collect vm1").run()?.exit(2)?.own_lines(str![[r#"
 parity: parity-collect not found or not executable on vm1 as '/opt/none/parity-collect'; install the parity-collect package there, or point to it with --parity-collect-path
@@ -324,7 +344,7 @@ parity: parity-collect on vm1 is not safe to run as root; see the messages above
 /// A target that allows one session for each connection: an error with sudo and su, no second login. Without escalation, the files need one
 /// session.
 fn no_further_session(vms: &Vms) -> Result<(), Failed> {
-    let _sshd = max_sessions(vms, 1)?;
+    let _sshd = sshd_option(vms, "MaxSessions 1")?;
     for (escalation, password) in [("sudo", "testerpw"), ("su", "rootpw")] {
         let before = logins(vms, "tester")?;
         vms.parity(&format!("ping --become {escalation} vm1"))
@@ -370,19 +390,29 @@ EOF"#,
 
 /// sshd frees the slot of a session a moment after the session has ended. So a slow target that allows two sessions for each connection refuses
 /// the session of sudo, which follows the check at once, in most runs. The CLI opens it once more: the run works, also with the packages, with
-/// one login and one prompt for each target.
+/// one login on vm1 and one prompt for each target.
 fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
-    let _sshd = max_sessions(vms, 2)?;
-    // Not the scenario, with its sensitive file.
+    let _sshd = sshd_option(vms, "MaxSessions 2")?;
+    // vm1 last: its session for the packages then follows the one of sudo without the login of vm2 between them. Not the scenario, with its
+    // sensitive file.
     let compare = format!("compare targets {OUTSIDE} --exclude /scenario vm2 vm1");
-    for (command, result, targets) in [
-        ("ping vm1", "vm1: collect mode running", 1),
-        (compare.as_str(), "Result", 2),
+    // The packages of the scenario can differ.
+    for (command, codes, result, targets) in [
+        ("ping vm1", 0..=0, "^vm1: collect mode running", 1),
+        (
+            compare.as_str(),
+            0..=1,
+            "^Result: (identical|differences found)$",
+            2,
+        ),
     ] {
         let _slow = vms.change("vm1", SLOW_SSHD.0, SLOW_SSHD.1)?;
         let before = logins(vms, "tester")?;
         let out = vms.parity(command).password("testerpw").run()?;
-        out.line_starting(result)?;
+        out.line_matching(result)?;
+        if !codes.contains(&out.code) {
+            return Err(format!("exit {} with {command:?}, want {codes:?}", out.code).into());
+        }
         let new = logins(vms, "tester")? - before;
         if new != 1 {
             return Err(format!("{new} logins on vm1 with {command:?}, want 1").into());

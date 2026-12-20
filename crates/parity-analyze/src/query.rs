@@ -152,10 +152,10 @@ impl PackageQuery {
         match skip_to_start(&mut self.stdout, &start_line(&self.nonce), MAX_LIST) {
             Ok(true) => Ok(Start::Runs),
             Ok(false) => {
-                let (status, stderr) = self.ssh.end(&self.hostname, &mut self.stderr);
+                let status = self.ssh.end(&self.hostname, &mut self.stderr);
                 Ok(Start::Ended {
                     code: status.and_then(|s| s.code()),
-                    refused: session_refused(status, &stderr),
+                    refused: session_refused(status, &self.stderr),
                 })
             }
             Err(e) => Err(read_error(&self.hostname, &e)),
@@ -188,7 +188,7 @@ impl PackageQuery {
 
     // The exit code of ssh, None if it did not end by itself. What it wrote to stderr is shown then.
     fn end(&mut self) -> Option<i32> {
-        self.ssh.end(&self.hostname, &mut self.stderr).0?.code()
+        self.ssh.end(&self.hostname, &mut self.stderr)?.code()
     }
 }
 

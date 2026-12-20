@@ -217,8 +217,8 @@ const REFUSED: &str = "Session open refused by peer";
 
 // Whether sshd refused a further session, so that its command did not run: ssh's own exit code with that message on its stderr. The exit code
 // alone also comes after the command, for example when a signal ended it.
-pub(crate) fn session_refused(status: Option<ExitStatus>, stderr: &[String]) -> bool {
-    status.and_then(|s| s.code()) == Some(255) && stderr.iter().any(|l| l.contains(REFUSED))
+pub(crate) fn session_refused(status: Option<ExitStatus>, stderr: &StderrForward) -> bool {
+    status.and_then(|s| s.code()) == Some(255) && stderr.refused()
 }
 
 // Runs a further session that follows another one, and once more if it was REFUSED. sshd frees the slot of a session only a moment after the
@@ -260,6 +260,8 @@ pub(crate) struct StderrForward {
 #[derive(Debug, Default)]
 struct Lines {
     last: Vec<String>,
+    // REFUSED came, also if its line is no longer kept.
+    refused: bool,
     // No line is shown any more.
     ended: bool,
 }
@@ -282,6 +284,7 @@ impl StderrForward {
                     break;
                 }
                 let _ = writeln!(out, "[{hostname}] {line}");
+                lines.refused |= line.contains(REFUSED);
                 lines.last.push(line);
                 if lines.last.len() > 20 {
                     lines.last.remove(0);
@@ -292,6 +295,43 @@ impl StderrForward {
             thread: Some(thread),
             lines,
         }
+    }
+
+    // Forwards every byte at once and keeps no lines: for a session that can ask for a password, as a prompt ends without a line break.
+    fn start_unchanged(
+        r: impl Read + Send + 'static,
+        mut out: impl Write + Send + 'static,
+    ) -> Self {
+        let lines = Arc::new(Mutex::new(Lines::default()));
+        let shared = Arc::clone(&lines);
+        let thread = std::thread::spawn(move || {
+            let mut r = BufReader::new(r);
+            // The end of what came before, as REFUSED can come in parts.
+            let mut seen = Vec::new();
+            while let Ok(part) = r.fill_buf() {
+                let n = part.len();
+                let mut lines = shared.lock().expect("no thread panics with the lock");
+                if n == 0 || lines.ended {
+                    break;
+                }
+                let _ = out.write_all(part).and_then(|()| out.flush());
+                seen.extend_from_slice(part);
+                lines.refused |= seen.windows(REFUSED.len()).any(|w| w == REFUSED.as_bytes());
+                seen.drain(..seen.len().saturating_sub(REFUSED.len()));
+                drop(lines);
+                r.consume(n);
+            }
+        });
+        StderrForward {
+            thread: Some(thread),
+            lines,
+        }
+    }
+
+    // Whether ssh said REFUSED, after `finish`.
+    fn refused(&self) -> bool {
+        let lines = self.lines.lock().expect("no thread panics with the lock");
+        lines.refused
     }
 
     // The lines kept, none from the second call on. A process that outlives ssh, such as a proxy, can hold the stream open: it does not hold
@@ -483,17 +523,13 @@ impl Ssh {
     }
 
     // Waits for its end after the last answer of HOSTNAME. One that does not end is killed, and the run goes on: then there is no status.
-    pub(crate) fn end(
-        &self,
-        hostname: &str,
-        stderr: &mut StderrForward,
-    ) -> (Option<ExitStatus>, Vec<String>) {
+    pub(crate) fn end(&self, hostname: &str, stderr: &mut StderrForward) -> Option<ExitStatus> {
         let ended = self.ends();
         let status = self.status();
         if !ended {
             self.kill();
         }
-        let lines = stderr.finish();
+        stderr.finish();
         if !ended {
             let _ = writeln!(
                 std::io::stderr(),
@@ -501,7 +537,7 @@ impl Ssh {
                 END_LIMIT.as_secs()
             );
         }
-        (status, lines)
+        status
     }
 
     fn has_ended(&self) -> bool {
@@ -686,7 +722,7 @@ impl Connection {
 
         let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
         let (status, _) = once_more_if_refused(
-            || Self::escalate(hostname, further_args(&opts.ssh, &ctl, "-tt", target, &cmd)),
+            || Self::escalate(further_args(&opts.ssh, &ctl, "-tt", target, &cmd)),
             |(status, stderr)| session_refused(Some(*status), stderr),
         )?;
         if !status.success() {
@@ -696,10 +732,11 @@ impl Connection {
         Ok(c)
     }
 
-    // One escalation session: how its ssh ended, and the last lines of ssh's own stderr. What sudo or su print comes on stdout.
+    // One escalation session: how its ssh ended, and its stderr. What sudo or su print comes on stdout, but on stderr if the target allows no
+    // terminal.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    fn escalate(hostname: &str, args: Vec<OsString>) -> Result<(ExitStatus, Vec<String>)> {
+    fn escalate(args: Vec<OsString>) -> Result<(ExitStatus, StderrForward)> {
         let cannot_run = |e| Error(format!("cannot run ssh: {e}"));
         let mut child = Command::new("ssh")
             .args(args)
@@ -708,13 +745,11 @@ impl Connection {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(cannot_run)?;
-        let mut stderr = StderrForward::start(
-            hostname,
-            child.stderr.take().expect("piped"),
-            std::io::stderr(),
-        );
+        let mut stderr =
+            StderrForward::start_unchanged(child.stderr.take().expect("piped"), std::io::stderr());
         let status = child.wait().map_err(cannot_run)?;
-        Ok((status, stderr.finish()))
+        stderr.finish();
+        Ok((status, stderr))
     }
 
     // Runs check_command on the binary the holder reported, over the master connection of CTL, before it runs as root. A holder that
@@ -1394,23 +1429,78 @@ mod tests {
     }
 
     #[test]
-    fn ssh_could_not_run_the_session() {
+    fn refused_only_with_the_message_of_ssh() {
         use std::os::unix::process::ExitStatusExt;
-        let said = [
-            "mux_client_request_session: session request failed: Session open refused by peer"
-                .to_string(),
-        ];
-        let refused =
-            |raw: i32, stderr: &[String]| session_refused(Some(ExitStatus::from_raw(raw)), stderr);
-        assert!(refused(255 << 8, &said));
+        let said =
+            "mux_client_request_session: session request failed: Session open refused by peer\r\n";
+        let refused = |raw: Option<i32>, text: &str| {
+            let r = std::io::Cursor::new(text.to_string().into_bytes());
+            let mut stderr = StderrForward::start("t", r, std::io::sink());
+            stderr.finish();
+            session_refused(raw.map(ExitStatus::from_raw), &stderr)
+        };
+        assert!(refused(Some(255 << 8), said));
+        // ssh goes on after the message, with LogLevel DEBUG for more lines than the ones kept.
+        assert!(refused(
+            Some(255 << 8),
+            &format!("{said}{}", "debug1: more\r\n".repeat(30))
+        ));
         // Ctrl-C at the prompt of su ends ssh with 255 too: its command ran.
-        assert!(!refused(255 << 8, &[]));
-        assert!(!refused(255 << 8, &["Connection closed".to_string()]));
-        assert!(!refused(1 << 8, &said));
-        assert!(!refused(0, &said));
+        assert!(!refused(Some(255 << 8), ""));
+        assert!(!refused(Some(255 << 8), "Connection closed\r\n"));
+        assert!(!refused(Some(1 << 8), said));
+        assert!(!refused(Some(0), said));
         // Killed by a signal.
-        assert!(!refused(15, &said));
-        assert!(!session_refused(None, &said));
+        assert!(!refused(Some(15), said));
+        assert!(!refused(None, said));
+    }
+
+    // Su without a terminal asks on stderr, and its prompt ends without a line break.
+    #[test]
+    fn stderr_unchanged() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let (mut shown, out) = std::io::pipe().unwrap();
+        let mut f = StderrForward::start_unchanged(r, out);
+        let mut show = |text: &str| {
+            w.write_all(text.as_bytes()).unwrap();
+            let mut got = vec![0; text.len()];
+            shown.read_exact(&mut got).unwrap();
+            assert_eq!(String::from_utf8(got).unwrap(), text);
+        };
+        show("Password: ");
+        // The message in two parts.
+        show("\r\nSession open refu");
+        show("sed by peer\r\n");
+        show(&"more ".repeat(100));
+        drop(w);
+        f.finish();
+        assert!(f.refused());
+
+        for text in [
+            "",
+            "Password: ",
+            "Session open refused by pee",
+            "Shared connection to web2 closed.\r\n",
+        ] {
+            let r = std::io::Cursor::new(text);
+            let mut f = StderrForward::start_unchanged(r, std::io::sink());
+            f.finish();
+            assert!(!f.refused(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn stderr_unchanged_shows_nothing_after_the_end() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let (mut shown, out) = std::io::pipe().unwrap();
+        w.write_all(b"before").unwrap();
+        let mut f = StderrForward::start_unchanged(r, out);
+        f.finish();
+        w.write_all(b"after").unwrap();
+        drop(w);
+        let mut text = String::new();
+        shown.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "before");
     }
 
     #[test]
