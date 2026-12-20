@@ -26,6 +26,11 @@ Files below /: 9 differences
 
 ~ /scenario/patterns/log-2020-new (file)
     content: 5c73e7e3dcbb -> ccd433e50931
+    --- vm1:/scenario/patterns/log-2020-new
+    +++ vm2:/scenario/patterns/log-2020-new
+    @@ -1 +1 @@
+    -a
+    +b
 
 ~ /scenario/patterns/log-2020-old (file)
     content: 5c73e7e3dcbb -> ccd433e50931
@@ -56,6 +61,6 @@ Files below /: 9 differences
     content: 2c01310d0e76 -> e382a980d814
 
 Excluded: /dev, /proc, /sys, /run, /var/run, /var/lock, /boot, /initrd.img, /initrd.img.old, /vmlinuz, /vmlinuz.old, /swap, /swap.img, /tmp, /var/tmp, /var/log, /var/cache, /var/lib/*/tmp, /var/spool, /var/lib/systemd, /media, /mnt, /etc/ld.so.cache, /etc/prelink.cache, /lost+found, /var/lib/apt/lists, /bin, /etc, /home, /lib*, /opt, /root, /sbin, /srv, /usr, /var, /scenario/hash, /scenario/main, /scenario/mtime
-Diff paths: /etc, /scenario/patterns/keep, /scenario/patterns/*.tmp, !/scenario/patterns/a.tmp
+Diff paths: /etc, /scenario/patterns/keep, /scenario/patterns/log-*, !/scenario/patterns/log-2020-old
 
 Result: differences found

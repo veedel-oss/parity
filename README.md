@@ -16,7 +16,7 @@ It also helps with infrastructure as code: compare a legacy or manually set up t
 
 - Compares installed package versions
 - Compares the file systems of two targets (paths, permissions, ownership, size and checksums), configuration such as `/etc` included
-- Shows a diff for every text file whose content differs
+- Shows a diff for every text file below `/etc` whose content differs, and below further paths with `--diff-path`
 - Gives a fast overview of whether two targets differ, and where
 - Read-only: Parity reports differences and never changes a target, apart from the access times of its package database
 - Runs on any Linux you can reach over SSH, old or new: fully static binaries written in Rust, no libraries or runtimes needed on the targets
@@ -70,7 +70,7 @@ parity compare targets host-a ssh://user@host-b:2222
 
 Targets are ssh destinations (`host`, `user@host` or `ssh://[user@]host[:port]`), so host aliases, users, ports and jump hosts from your `~/.ssh/config` apply.
 
-By default, `parity compare targets` compares the installed packages and the whole file system, apart from the [default excludes](crates/parity-analyze/src/default.rs), with a diff for every text file whose content differs. `--check` selects what to compare:
+By default, `parity compare targets` compares the installed packages and the whole file system, apart from the [default excludes](crates/parity-analyze/src/default.rs), with a diff for every text file below `/etc` whose content differs. `--check` selects what to compare:
 
 ```bash
 # only the installed packages
@@ -93,7 +93,7 @@ parity compare targets --become su host-a host-b
 | `--sensitive PATTERN` | Further sensitive path, as a gitignore pattern that starts with '/', may be repeated |
 | `--reveal-sensitive-metadata` | Also report size, modification time and link target of sensitive paths. Their hash and content are never sent |
 | `--max-hash-size SIZE` | Larger files are compared by metadata only. Default: `64M` |
-| `--diff-path PATTERN` | Further path whose changed files get a content diff, besides `/etc`, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated |
+| `--diff-path PATTERN` | Path whose changed files get a content diff, besides `/etc`, as a gitignore pattern that starts with '/' ('!/…' lifts one), may be repeated |
 | `--max-diff-size SIZE` | Larger files get no content diff, at most `64M`. Default: `1M` |
 | `--no-diff` | No content diffs |
 | `--with-mtime` | Also report differing modification times |

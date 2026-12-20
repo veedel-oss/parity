@@ -31,7 +31,7 @@ pub(crate) struct FileOptions {
 // The paths whose differing files get a content diff: none with `--no-diff`.
 #[derive(Debug, Clone)]
 pub(crate) struct DiffPaths {
-    pub patterns: Vec<Vec<u8>>,
+    patterns: Vec<Vec<u8>>,
     rules: RuleSet,
 }
 
@@ -40,6 +40,10 @@ impl DiffPaths {
         let rules = RuleSet::parse(&patterns)
             .map_err(|(i, e)| Error(format!("invalid pattern '{}': {e}", show(&patterns[i]))))?;
         Ok(DiffPaths { patterns, rules })
+    }
+
+    pub(crate) fn patterns(&self) -> &[Vec<u8>] {
+        &self.patterns
     }
 
     fn covers(&self, path: &[u8]) -> bool {
@@ -346,7 +350,7 @@ pub(crate) fn merge(
     let mut report = FileReport {
         filesystem_root: show(ROOT),
         excludes: opts.excludes.iter().map(|r| show(r)).collect(),
-        diff_paths: opts.diff_paths.patterns.iter().map(|r| show(r)).collect(),
+        diff_paths: opts.diff_paths.patterns().iter().map(|r| show(r)).collect(),
         differences: Vec::new(),
         skipped: Vec::new(),
         changed_during_run: Vec::new(),

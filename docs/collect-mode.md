@@ -38,7 +38,7 @@ A walk starts at one directory, `/` for the comparison. It is opened like any ot
 
 ## Patterns and sensitive paths
 
-Excludes and sensitive paths are patterns in gitignore syntax (`crates/parity-proto/src/pattern/`). The CLI checks each pattern with that code before it connects, and collect mode checks every pattern again. A list of patterns behaves like a `.gitignore` in the root directory of the target, with one rule of its own: every pattern starts with `/`, a negation with `!/`. Patterns and paths are matched as bytes, in time bounded by the length of the pattern times the length of the path.
+Excludes and sensitive paths are patterns in gitignore syntax (`crates/parity-proto/src/pattern/`). The CLI checks each pattern with that code before it connects, and collect mode checks every pattern again. The CLI decides the diff paths of `--diff-path` itself, with the same syntax. A list of patterns behaves like a `.gitignore` in the root directory of the target, with one rule of its own: every pattern starts with `/`, a negation with `!/`. Patterns and paths are matched as bytes, in time bounded by the length of the pattern times the length of the path.
 
 | Pattern | Matches |
 | --- | --- |

@@ -221,7 +221,7 @@ A reader that closes the pipe early, such as `head`, ends the output quietly: no
 
 Reports and Parity's own messages name a target without the user name that was typed with it (see [decisions.md](decisions.md#output-name-and-distribution)).
 
-When the packages differ too, the report for people says first that many file differences can be the files of these packages: making the packages equal first, for example by installing the missing ones, leaves the differences that matter. JSON has no such hint, as a script sees the package differences itself.
+When the packages differ too, the report for people says under the heading of the files that many file differences can be the files of these packages: making the packages equal first, for example by installing the missing ones, leaves the differences that matter. JSON has no such hint, as a script sees the package differences itself.
 
 The report for people explains its markers first, as in `diff`: `-` only on the first target, `+` only on the second, `~` changed. Then each entry follows in the order of the walk, with a blank line between entries: the marker, the full path and its type, and the changes indented below, without columns, so a long path or type never moves other lines. `--format json` is for scripts, with the entries in the same order, in the section `filesystem` (with `filesystem_root`).
 

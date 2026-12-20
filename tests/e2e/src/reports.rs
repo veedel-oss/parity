@@ -139,8 +139,8 @@ fn diff_paths(vms: &Vms) -> Result<(), Failed> {
     vms.parity(&format!(
         "compare targets --become none --check filesystem {OUTSIDE} \
             --exclude /scenario/hash --exclude /scenario/main --exclude /scenario/mtime \
-            --diff-path /scenario/patterns/keep --diff-path /scenario/patterns/*.tmp \
-            --diff-path !/scenario/patterns/a.tmp root@vm1 root@vm2"
+            --diff-path /scenario/patterns/keep --diff-path /scenario/patterns/log-* \
+            --diff-path !/scenario/patterns/log-2020-old root@vm1 root@vm2"
     ))
     .piped()?
     .exit(1)?

@@ -16,7 +16,7 @@ Put the base first, so `+` (only on the legacy target) marks what was added and 
 parity compare targets base-vm legacy-host
 ```
 
-By default this compares the installed packages and the whole file system, including a diff for every text file whose content differs. It leaves out the [default excludes](../crates/parity-analyze/src/default.rs). Add more excludes for paths that always differ and do not interest you:
+By default this compares the installed packages and the whole file system, including a diff for every text file below `/etc` whose content differs; `--diff-path /srv/app` adds the configuration of an application elsewhere. It leaves out the [default excludes](../crates/parity-analyze/src/default.rs). Add more excludes for paths that always differ and do not interest you:
 
 ```bash
 parity compare targets \
@@ -30,7 +30,7 @@ For scripts, `--format json` prints the same result as JSON. The exit code is 0 
 
 - **Packages**: packages only on the legacy target were installed on top of the base. A different version usually means the legacy target is not up to date, or the base is newer; update both or compare against a base from the same point release.
 - **Files only on the legacy target**: added configuration, local scripts, data. A directory that exists on one side only is shown once, with the number of entries below it.
-- **Changed files**: type, mode, owner, group, size, link target and content are compared. Text files get a unified diff. A directory with changes below it is listed as changed, with the number of differences below it. Modification times are not compared unless you add `--with-mtime`.
+- **Changed files**: type, mode, owner, group, size, link target and content are compared. Text files below `/etc` and the paths of `--diff-path` get a unified diff. A directory with changes below it is listed as changed, with the number of differences below it. Modification times are not compared unless you add `--with-mtime`.
 - **Skipped on purpose**: sensitive paths such as `/etc/shadow` or SSH host keys are compared by type, mode, owner and group only. Their content never leaves the target. Files above the hash size limit (`--max-hash-size`, default 64M) are compared by metadata only.
 - **Changed during the run**: files that changed, vanished or became another type before Parity hashed them, such as databases in use. Only files with the same size on both targets are hashed, so a file with different sizes, such as a log, is not listed here even if it changed. Run the comparison again to see which differences stay.
 - Owners and groups are compared as numeric UIDs and GIDs. System users created in a different order get different numbers and show up as differences.

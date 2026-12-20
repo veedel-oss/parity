@@ -52,7 +52,7 @@ pub(crate) const DEFAULT_FS_EXCLUDES: &[&str] = &[
     "/var/lib/apt/lists",
 ];
 
-// The files below these get a content diff: configuration, where a diff helps most (docs/architecture.md, Comparison).
+// The files below these get a content diff: configuration, where a diff helps most (docs/architecture.md, Content diffs).
 pub(crate) const DEFAULT_DIFF_PATHS: &[&str] = &["/etc"];
 
 #[cfg(test)]

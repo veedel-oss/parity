@@ -1,4 +1,4 @@
-//! Path patterns in gitignore syntax, for excludes and sensitive paths: `docs/collect-mode.md`, Patterns and sensitive paths.
+//! Path patterns in gitignore syntax, for excludes, sensitive paths and diff paths: `docs/collect-mode.md`, Patterns and sensitive paths.
 
 mod name;
 mod parse;

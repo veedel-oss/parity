@@ -159,7 +159,7 @@ struct CompareArgs {
     /// Files larger than this get no content diff, at most 64M (suffixes K, M, G)
     #[arg(long, value_name = "SIZE", default_value = "1M", value_parser = parse_size)]
     max_diff_size: u64,
-    /// Further path whose changed files get a content diff, besides /etc, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated
+    /// Path whose changed files get a content diff, besides /etc, as a gitignore pattern that starts with '/' ('!/…' lifts one), may be repeated
     #[arg(long = "diff-path", value_name = "PATTERN")]
     diff_paths: Vec<String>,
     /// No content diffs
@@ -654,11 +654,11 @@ mod tests {
 
         let o = options(&["--diff-path", "/srv", "--diff-path", "!/etc"]).unwrap();
         assert_eq!(
-            o.diff_paths.patterns,
+            o.diff_paths.patterns(),
             [b"/etc".to_vec(), b"/srv".to_vec(), b"!/etc".to_vec()]
         );
         let o = options(&["--diff-path", "/srv", "--no-diff"]).unwrap();
-        assert_eq!(o.diff_paths.patterns, Vec::<Vec<u8>>::new());
+        assert_eq!(o.diff_paths.patterns(), Vec::<Vec<u8>>::new());
         let a = compare_args(&["--diff-path", "srv", "--no-diff", "a", "b"]);
         assert!(
             file_options(&a)
@@ -870,14 +870,14 @@ mod tests {
         assert_eq!(o.ssh.ssh_config, Some("/c".into()));
         assert_eq!(o.ssh.ssh_options, ["A=b"]);
         assert_eq!(
-            file_options(&a).unwrap().unwrap().diff_paths.patterns,
+            file_options(&a).unwrap().unwrap().diff_paths.patterns(),
             Vec::<Vec<u8>>::new()
         );
         let a = compare_args(&["--become", "none", "a", "b"]);
         assert_eq!(a.conn.parity_collect_path, "/usr/bin/parity-collect");
         assert_eq!(a.conn.become_, Become::None);
         assert_eq!(
-            file_options(&a).unwrap().unwrap().diff_paths.patterns,
+            file_options(&a).unwrap().unwrap().diff_paths.patterns(),
             [b"/etc".to_vec()]
         );
     }
