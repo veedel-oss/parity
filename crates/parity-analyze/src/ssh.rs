@@ -297,37 +297,6 @@ impl StderrForward {
         }
     }
 
-    // Forwards every byte at once and keeps no lines: for a session that can ask for a password, as a prompt ends without a line break.
-    fn start_unchanged(
-        r: impl Read + Send + 'static,
-        mut out: impl Write + Send + 'static,
-    ) -> Self {
-        let lines = Arc::new(Mutex::new(Lines::default()));
-        let shared = Arc::clone(&lines);
-        let thread = std::thread::spawn(move || {
-            let mut r = BufReader::new(r);
-            // The end of what came before, as REFUSED can come in parts.
-            let mut seen = Vec::new();
-            while let Ok(part) = r.fill_buf() {
-                let n = part.len();
-                let mut lines = shared.lock().expect("no thread panics with the lock");
-                if n == 0 || lines.ended {
-                    break;
-                }
-                let _ = out.write_all(part).and_then(|()| out.flush());
-                seen.extend_from_slice(part);
-                lines.refused |= seen.windows(REFUSED.len()).any(|w| w == REFUSED.as_bytes());
-                seen.drain(..seen.len().saturating_sub(REFUSED.len()));
-                drop(lines);
-                r.consume(n);
-            }
-        });
-        StderrForward {
-            thread: Some(thread),
-            lines,
-        }
-    }
-
     // Whether ssh said REFUSED, after `finish`.
     fn refused(&self) -> bool {
         let lines = self.lines.lock().expect("no thread panics with the lock");
@@ -611,12 +580,22 @@ pub(crate) fn hold_line(hostname: &str, line: &str) -> Result<Option<Holder>> {
     hold.holder.map(Some).ok_or_else(unrecognised)
 }
 
-// The command run in the escalation session.
+// The exit code of the command for su if it has no terminal.
+const NO_TERMINAL: i32 = 4;
+
+// The command run in the escalation session. Without a terminal, su would ask all the same, and nothing would hide the password while it is
+// typed: sudo refuses that itself.
 pub(crate) fn escalation_command(b: Become, exe: &str, pid: u32, nonce: &str) -> String {
     let inner = format!("{} attach {pid} {nonce}", sh_quote(exe));
     match b {
         Become::Sudo => format!("sudo -- {inner}"),
-        Become::Su => format!("su -c {} root", sh_quote(&inner)),
+        Become::Su => format!(
+            "sh -c {} parity {}",
+            sh_quote(&format!(
+                r#"test -t 0 || exit {NO_TERMINAL}; exec su -c "$1" root"#
+            )),
+            sh_quote(&inner)
+        ),
         Become::None => inner,
     }
 }
@@ -722,7 +701,7 @@ impl Connection {
 
         let cmd = escalation_command(opts.become_, &holder.exe, holder.pid, &nonce);
         let (status, _) = once_more_if_refused(
-            || Self::escalate(further_args(&opts.ssh, &ctl, "-tt", target, &cmd)),
+            || Self::escalate(hostname, further_args(&opts.ssh, &ctl, "-tt", target, &cmd)),
             |(status, stderr)| session_refused(Some(*status), stderr),
         )?;
         if !status.success() {
@@ -732,11 +711,10 @@ impl Connection {
         Ok(c)
     }
 
-    // One escalation session: how its ssh ended, and its stderr. What sudo or su print comes on stdout, but on stderr if the target allows no
-    // terminal.
+    // One escalation session: how its ssh ended, and its stderr. The prompt of sudo or su comes on stdout, as they ask only on a terminal.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    fn escalate(args: Vec<OsString>) -> Result<(ExitStatus, StderrForward)> {
+    fn escalate(hostname: &str, args: Vec<OsString>) -> Result<(ExitStatus, StderrForward)> {
         let cannot_run = |e| Error(format!("cannot run ssh: {e}"));
         let mut child = Command::new("ssh")
             .args(args)
@@ -745,8 +723,11 @@ impl Connection {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(cannot_run)?;
-        let mut stderr =
-            StderrForward::start_unchanged(child.stderr.take().expect("piped"), std::io::stderr());
+        let mut stderr = StderrForward::start(
+            hostname,
+            child.stderr.take().expect("piped"),
+            std::io::stderr(),
+        );
         let status = child.wait().map_err(cannot_run)?;
         stderr.finish();
         Ok((status, stderr))
@@ -969,6 +950,10 @@ pub(crate) fn escalation_failure(b: Become, hostname: &str, code: Option<i32>) -
             "ssh to {hostname} failed during privilege escalation ({status}); see ssh's message above"
         )),
         Some(3) => unsafe_binary(hostname),
+        Some(NO_TERMINAL) if b == Become::Su => Error(format!(
+            "su needs a terminal to ask for the password, and {hostname} allows none for this login (PermitTTY in its sshd_config, or no-pty \
+             for the SSH key); log in as root with --become none instead"
+        )),
         _ => Error(format!(
             "privilege escalation with {} on {hostname} failed ({status}): wrong password, not allowed, or {} not available; see the message above",
             b.name(),
@@ -1179,7 +1164,9 @@ mod tests {
         );
         assert_eq!(
             escalation_command(Become::Su, "/opt/my parity", 42, &nonce),
-            format!(r"su -c ''\''/opt/my parity'\'' attach 42 {nonce}' root")
+            format!(
+                r#"sh -c 'test -t 0 || exit 4; exec su -c "$1" root' parity ''\''/opt/my parity'\'' attach 42 {nonce}'"#
+            )
         );
     }
 
@@ -1455,54 +1442,6 @@ mod tests {
         assert!(!refused(None, said));
     }
 
-    // Su without a terminal asks on stderr, and its prompt ends without a line break.
-    #[test]
-    fn stderr_unchanged() {
-        let (r, mut w) = std::io::pipe().unwrap();
-        let (mut shown, out) = std::io::pipe().unwrap();
-        let mut f = StderrForward::start_unchanged(r, out);
-        let mut show = |text: &str| {
-            w.write_all(text.as_bytes()).unwrap();
-            let mut got = vec![0; text.len()];
-            shown.read_exact(&mut got).unwrap();
-            assert_eq!(String::from_utf8(got).unwrap(), text);
-        };
-        show("Password: ");
-        // The message in two parts.
-        show("\r\nSession open refu");
-        show("sed by peer\r\n");
-        show(&"more ".repeat(100));
-        drop(w);
-        f.finish();
-        assert!(f.refused());
-
-        for text in [
-            "",
-            "Password: ",
-            "Session open refused by pee",
-            "Shared connection to web2 closed.\r\n",
-        ] {
-            let r = std::io::Cursor::new(text);
-            let mut f = StderrForward::start_unchanged(r, std::io::sink());
-            f.finish();
-            assert!(!f.refused(), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn stderr_unchanged_shows_nothing_after_the_end() {
-        let (r, mut w) = std::io::pipe().unwrap();
-        let (mut shown, out) = std::io::pipe().unwrap();
-        w.write_all(b"before").unwrap();
-        let mut f = StderrForward::start_unchanged(r, out);
-        f.finish();
-        w.write_all(b"after").unwrap();
-        drop(w);
-        let mut text = String::new();
-        shown.read_to_string(&mut text).unwrap();
-        assert_eq!(text, "before");
-    }
-
     #[test]
     fn check_that_does_not_end() {
         assert_eq!(CHECK_LIMIT, Duration::from_mins(1));
@@ -1526,6 +1465,15 @@ mod tests {
         assert_eq!(
             escalation_failure(Become::Sudo, "h", Some(3)).to_string(),
             "parity-collect on h is not safe to run as root; see the messages above"
+        );
+        assert_eq!(
+            escalation_failure(Become::Su, "h", Some(4)).to_string(),
+            "su needs a terminal to ask for the password, and h allows none for this login (PermitTTY in its sshd_config, or no-pty for the SSH \
+             key); log in as root with --become none instead"
+        );
+        assert_eq!(
+            escalation_failure(Become::Sudo, "h", Some(4)).to_string(),
+            "privilege escalation with sudo on h failed (exit status 4): wrong password, not allowed, or sudo not available; see the message above"
         );
         assert_eq!(
             escalation_failure(Become::Sudo, "h", Some(255)).to_string(),

@@ -135,18 +135,7 @@ impl<'a> Run<'a> {
     fn run_apart(mut self, script: &str, name: &str) -> Result<(Outcome, String), Failed> {
         let file = NamedTempFile::new()?;
         // The child on the terminal keeps none of the files open here, so a shell opens this one by its name.
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", script, "sh"])
-            .arg(file.path())
-            .arg(self.command.get_program())
-            .args(self.command.get_args())
-            .envs(
-                self.command
-                    .get_envs()
-                    .filter_map(|(name, value)| Some((name, value?))),
-            );
-        self.command = command;
+        self.command = in_shell(script, Some(file.path()), &self.command);
         let timeout = self.timeout;
         let terminal = self.run_until_timeout()?;
         let apart = String::from_utf8_lossy(&fs::read(file.path())?).into_owned();
@@ -161,7 +150,10 @@ impl<'a> Run<'a> {
     }
 
     pub(crate) fn run_until_timeout(self) -> Result<Result<Outcome, TimedOut>, Failed> {
-        let mut session = expectrl::Session::spawn(self.command)?;
+        // expectrl switches echo off. With it, as on a real terminal, a password that nothing hides shows up in the output. Not `set_echo`: while
+        // other tests start processes, `spawn` can return only after ssh has changed the terminal.
+        let command = in_shell(r#"stty echo; exec "$@""#, None, &self.command);
+        let mut session = expectrl::Session::spawn(command)?;
         let deadline = Instant::now() + self.timeout;
         let mut out = Vec::new();
         let mut asked = 0;
@@ -244,6 +236,22 @@ impl<'a> Run<'a> {
     }
 }
 
+/// SCRIPT in a shell, with FILE, if any, and then the words of COMMAND as its arguments.
+fn in_shell(script: &str, file: Option<&Path>, command: &Command) -> Command {
+    let mut shell = Command::new("sh");
+    shell
+        .args(["-c", script, "sh"])
+        .args(file)
+        .arg(command.get_program())
+        .args(command.get_args())
+        .envs(
+            command
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+    shell
+}
+
 fn read_to_end(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>> {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
@@ -254,9 +262,12 @@ fn read_to_end(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<
     receive
 }
 
-/// No report may show the content of a sensitive file.
+/// No report may show the content of a sensitive file, and no terminal a password of the VMs.
 fn no_secret(text: &str) -> Result<(), Failed> {
-    if text.contains(SECRET) {
+    if [SECRET, "testerpw", "rootpw"]
+        .iter()
+        .any(|s| text.contains(s))
+    {
         return Err(format!("sensitive content in the output:\n{text}").into());
     }
     Ok(())

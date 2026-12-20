@@ -34,9 +34,9 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         interrupt_at_the_su_prompt,
     ),
     (
-        "su_without_a_terminal",
+        "no_terminal_no_prompt",
         Access::Alone,
-        su_without_a_terminal,
+        no_terminal_no_prompt,
     ),
     ("binary_not_found", Access::Reads, binary_not_found),
     ("ssh_failure", Access::Reads, ssh_failure),
@@ -188,16 +188,35 @@ fn interrupt_at_the_su_prompt(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-/// Without a terminal on the target, su asks on stderr. The prompt shows all the same, and then the error: attach needs the terminal.
-fn su_without_a_terminal(vms: &Vms) -> Result<(), Failed> {
+/// Without a terminal on the target, nothing would hide a password while it is typed. So nothing asks for one: sudo refuses that itself, and the
+/// CLI does not start su.
+fn no_terminal_no_prompt(vms: &Vms) -> Result<(), Failed> {
     let _sshd = sshd_option(vms, "PermitTTY no")?;
-    let out = vms
-        .parity("ping --become su vm1")
-        .password("rootpw")
-        .timeout(Duration::from_secs(60))
-        .run()?;
-    out.exit(2)?
-        .line_matching("cannot tell which user escalated")?;
+    for (escalation, error) in [
+        (
+            "sudo",
+            "^parity: privilege escalation with sudo on vm1 failed \\(exit status 1\\)",
+        ),
+        (
+            "su",
+            "^parity: su needs a terminal to ask for the password, and vm1 allows none for this login",
+        ),
+    ] {
+        let out = vms
+            .parity(&format!("ping --become {escalation} vm1"))
+            .password("rootpw")
+            .timeout(Duration::from_secs(60))
+            .run()?;
+        let asked = prompts(&out)?;
+        if asked != 0 {
+            return Err(format!(
+                "{asked} prompts with {escalation}, want none:\n{}",
+                out.text
+            )
+            .into());
+        }
+        out.exit(2)?.line_matching(error)?;
+    }
     Ok(())
 }
 
