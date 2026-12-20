@@ -20,7 +20,7 @@ use rand::distr::Alphanumeric;
 use rand::rngs::{StdRng, SysRng};
 use rand::{RngExt, SeedableRng};
 
-use crate::client::{Client, SignsOfLife};
+use crate::client::{Client, SignsOfLife, decode, only_bye};
 use crate::error::{Error, Result, bail};
 use crate::files::show;
 use crate::max_time::within;
@@ -853,11 +853,25 @@ impl Connection {
         Ok(())
     }
 
-    // Ends the session, within END_LIMIT. Every answer is there, so a session that does not end as it should gets a line on stderr and is no
-    // error.
+    // Asks collect mode to end the session. Returns why, if it ended without a `Bye`.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn close(mut self) {
+    fn end(&mut self) -> Result<Option<Error>> {
+        if let Some(stdin) = self.stdin.as_mut() {
+            // If this fails, the session has ended, and the read shows it, after an answer too many.
+            let _ = write_frame(stdin, &Request::End.encode());
+        }
+        match read_frame(&mut self.stdout, MAX_FRAME) {
+            Ok(Some(f)) => only_bye(&self.hostname, &f).map(|()| None),
+            Ok(None) => Ok(Some(self.ended_early())),
+            Err(e) => bail!("cannot read from {}: {e}", self.hostname),
+        }
+    }
+
+    // Ends the session, within END_LIMIT. Every answer is there, so one that ends without a `Bye`, or not in time, gets only a line on stderr.
+    // Not unit tested: talks to a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    pub(crate) fn close(mut self) -> Result<()> {
         let (ssh, hostname) = (self.ssh.clone(), self.hostname.clone());
         let mut late = false;
         let stop = || {
@@ -865,23 +879,27 @@ impl Connection {
             ssh.kill();
         };
         let ended = within(END_LIMIT, Error(no_end(&hostname)), stop, move || {
-            let bye = self.end();
+            let end = self.end();
             drop(self.stdin.take());
-            if bye.is_ok() {
+            if matches!(end, Ok(None)) {
                 self.ssh.ends();
             } else {
                 self.ssh.kill();
             }
             self.stderr.finish();
-            bye
+            // Not as an error of `within`, which a late one would replace.
+            Ok(end)
         });
         let line = match ended {
+            Ok(Err(e)) => return Err(e),
             // Also after Ok: ssh ended as it was killed.
             _ if late => no_end(&hostname),
-            Err(e) => format!("{e}; every answer was there before"),
-            Ok(()) => return,
+            Ok(Ok(None)) => return Ok(()),
+            Ok(Ok(Some(e))) => format!("{e}; every answer was there before"),
+            Err(e) => e.0,
         };
         let _ = writeln!(std::io::stderr(), "{line}");
+        Ok(())
     }
 }
 
@@ -898,8 +916,7 @@ impl Client for Connection {
 
     fn recv_any(&mut self) -> Result<Response> {
         let frame = self.read()?;
-        Response::decode(&frame)
-            .map_err(|e| Error(format!("invalid answer from {}: {e}", self.hostname)))
+        decode(&self.hostname, &frame)
     }
 
     fn signs_of_life(&mut self) -> &mut SignsOfLife {

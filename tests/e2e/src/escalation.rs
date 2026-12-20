@@ -53,6 +53,7 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         session_stays_open_at_the_end,
     ),
     ("no_bye", Access::Alone, no_bye),
+    ("answer_too_many", Access::Alone, answer_too_many),
     ("silent_at_once", Access::Alone, silent_at_once),
     (
         "output_ends_without_the_session",
@@ -341,6 +342,24 @@ fn no_bye(vms: &Vms) -> Result<(), Failed> {
         .line("vm1 did not end the session within 10 seconds, so parity ended ssh")?
         .line("parity-collect on vm2 ended with exit status 0; see the messages above; every answer was there before")?
         .line_matching("^Files below /: identical$")?;
+    Ok(())
+}
+
+/// Contents carry no path. After one answer too many, they can belong to other files, so there is no report.
+fn answer_too_many(vms: &Vms) -> Result<(), Failed> {
+    // A `ChunkEnd`.
+    let one_more = stops_before(2, r#"sys.stdout.buffer.write(b"\0\0\0\1\4")"#);
+    let _vm1 = vms.change("vm1", &one_more, NO_STAND_IN)?;
+    let _vm2 = vms.change("vm2", &one_more, NO_STAND_IN)?;
+    let out = vms
+        .parity(&format!(
+            "compare targets --become none --check filesystem --parity-collect-path /usr/local/bin/stand-in {OUTSIDE} --exclude /scenario root@vm1 root@vm2"
+        ))
+        .run()?;
+    out.exit(2)?.own_lines(str![[r#"
+parity: unexpected answer from vm1 to the end request: ChunkEnd
+
+"#]])?;
     Ok(())
 }
 

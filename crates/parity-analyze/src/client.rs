@@ -8,7 +8,7 @@ use parity_proto::{
     Response, WalkRequest,
 };
 
-use crate::error::{Result, bail};
+use crate::error::{Error, Result, bail};
 use crate::files;
 use crate::ssh::random_nonce;
 
@@ -92,6 +92,22 @@ fn follows(last: &[u8], path: &[u8], start: &[u8]) -> bool {
         && files::path_cmp(last, path).is_lt()
 }
 
+// Whether FRAME, the answer to the end request, is a `Bye`. Any other is one too many: contents carry no path, so the ones before can belong to
+// other files than the CLI took them for.
+pub(crate) fn only_bye(hostname: &str, frame: &[u8]) -> Result<()> {
+    match decode(hostname, frame)? {
+        Response::Bye => Ok(()),
+        other => bail!(
+            "unexpected answer from {hostname} to the end request: {}",
+            kind(&other)
+        ),
+    }
+}
+
+pub(crate) fn decode(hostname: &str, frame: &[u8]) -> Result<Response> {
+    Response::decode(frame).map_err(|e| Error(format!("invalid answer from {hostname}: {e}")))
+}
+
 // A session with collect mode: its connection passes one message at a time, the requests are built on that.
 pub(crate) trait Client {
     fn hostname(&self) -> &str;
@@ -118,19 +134,6 @@ pub(crate) trait Client {
             Response::Pong { nonce: n } if n == nonce => Ok(()),
             other => bail!(
                 "unexpected answer from {} to ping: {}",
-                self.hostname(),
-                kind(&other)
-            ),
-        }
-    }
-
-    // Asks collect mode to end the session.
-    fn end(&mut self) -> Result<()> {
-        self.send(&Request::End)?;
-        match self.recv_any()? {
-            Response::Bye => Ok(()),
-            other => bail!(
-                "unexpected answer from {} to the end request: {}",
                 self.hostname(),
                 kind(&other)
             ),
@@ -645,18 +648,23 @@ mod tests {
 
     #[test]
     fn end_wants_only_a_bye() {
-        let end = |answers: Vec<Response>| {
-            let mut c = FakeConnection::new("a", move |r| match r {
-                Request::End => answers.clone(),
-                other => panic!("unexpected request {other:?}"),
-            });
-            c.end().map_err(|e| e.0)
-        };
-        assert_eq!(end(vec![Response::Bye]), Ok(()));
-        // Else a target could answer forever.
+        let end = |frame: &[u8]| only_bye("a", frame).map_err(|e| e.0);
+        assert_eq!(end(&Response::Bye.encode()), Ok(()));
+        for (answer, kind) in [
+            // Else a target could answer forever.
+            (Response::Alive, "Alive"),
+            (Response::ChunkEnd, "ChunkEnd"),
+        ] {
+            assert_eq!(
+                end(&answer.encode()),
+                Err(format!(
+                    "unexpected answer from a to the end request: {kind}"
+                ))
+            );
+        }
         assert_eq!(
-            end(vec![Response::Alive, Response::Bye]),
-            Err("unexpected answer from a to the end request: Alive".into())
+            end(&[]),
+            Err("invalid answer from a: message is incomplete".into())
         );
     }
 

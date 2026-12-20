@@ -294,7 +294,7 @@ fn run(cli: Cli) -> Result<u8> {
             let c = Connection::open(&target, &conn)?.answers_ping()?;
             let line = ping_line(&c.hostname, &c.remote) + "\n";
             write_out(&mut std::io::stdout().lock(), "the result", line.as_bytes())?;
-            c.close();
+            c.close()?;
             Ok(0)
         }
         Cmd::Packages {
@@ -415,7 +415,7 @@ fn collect(a: &CompareArgs, file_opts: FileOptions) -> Result<(Option<PackageDif
         },
     )?;
     // With a limit of its own, so that --max-time cannot cost a report that is complete.
-    connections.into_iter().for_each(Connection::close);
+    connections.into_iter().try_for_each(Connection::close)?;
     Ok(result)
 }
 

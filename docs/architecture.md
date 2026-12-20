@@ -116,7 +116,7 @@ When the session ends or the CLI is interrupted, ssh closes the pipes. Collect m
 
 Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. The same holds for a `dpkg-query` and for a check of the binary that hang. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
 
-The end may take 10 seconds, from the CLI's `End` over collect mode's `Bye` to the end of ssh. After that the CLI ends ssh, says so on stderr and goes on with the report, since it has every answer. For the same reason a wrong or missing `Bye` is a line on stderr and no error. `--max-time` does not count this time.
+The end may take 10 seconds, from the CLI's `End` over collect mode's `Bye` to the end of ssh. After that the CLI ends ssh, says so on stderr and goes on with the report, since it has every answer. For the same reason a session that ends without a `Bye` is a line on stderr and no error. Another answer instead of the `Bye` is an error: the contents of files carry no path, so after one answer too many they can belong to other files. `--max-time` does not count this time.
 
 The CLI ends ssh with SIGTERM, and with SIGKILL only if it is still there 2 seconds later. After SIGKILL, a proxy of ssh (`ProxyCommand`, `ProxyJump`) can go on and keep the connection open, and with it collect mode on the target.
 
