@@ -390,10 +390,11 @@ parity: parity-collect on vm1 is not safe to run as root; see the messages above
 /// A holder that someone has replaced can report a symlink, and point it elsewhere after the check: refused before the password prompt. The
 /// stand-in stays until the CLI ends its session.
 fn holder_reports_a_symlink(vms: &Vms) -> Result<(), Failed> {
-    let hex: String = "/usr/local/bin/parity-collect-link"
+    let hex = "/usr/local/bin/parity-collect-link"
         .bytes()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     let _false = vms.change(
         "vm1",
         &format!(
