@@ -106,7 +106,7 @@ Everything the escalation session prints, the prompt of sudo or su and their own
 
 The hold line carries the protocol version, so a collector the CLI cannot use is reported before anyone is asked for that target's password. The first message of every session carries it too, in an encoding that never changes (see Protocol). The message says what to do: install or upgrade the package `parity-collect` on the target, or upgrade `parity` if the collector speaks a newer major of the protocol.
 
-The CLI runs `/usr/bin/parity-collect`, or the absolute path given with `--parity-collect-path`. Root runs this path, so only the user chooses it: it never comes from the target, neither from a `PATH` there nor from the holder, which someone could have replaced. All sessions use the same path, so sudo's `secure_path` and su's environment do not matter, and a missing binary always shows up in the unprivileged session.
+The CLI runs `/usr/bin/parity-collect`, or the absolute path given with `--parity-collect-path`. Root runs this path, so only the user chooses it: it never comes from the target, neither from a `PATH` there nor from the holder, which someone could have replaced. All sessions use the same path, so neither sudo's `secure_path` nor the `PATH` that su keeps chooses the binary, and a missing binary always shows up in the unprivileged session.
 
 Before the CLI starts the binary, it checks it once in the target's shell, and refuses a path that is a symlink or goes through one ([collect-mode.md](collect-mode.md#the-binary-run-as-root)).
 
