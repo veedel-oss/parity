@@ -23,6 +23,7 @@ use rand::{RngExt, SeedableRng};
 use crate::client::{Client, SignsOfLife};
 use crate::error::{Error, Result, bail};
 use crate::files::show;
+use crate::max_time::within;
 use crate::packages::Package;
 use crate::query::PackageQuery;
 use crate::watched::{Limit, Watched};
@@ -417,8 +418,25 @@ fn drain(output: impl Read, hostname: &str) -> Option<Error> {
     }
 }
 
-// How long ssh may take to end after the session: far more than it needs to close the connection.
+// How long the end of a session may take, with the one of ssh: far more than it needs to close the connection.
 const END_LIMIT: Duration = Duration::from_secs(10);
+
+fn no_end(hostname: &str) -> String {
+    format!(
+        "{hostname} did not end the session within {} seconds, so parity ended ssh",
+        END_LIMIT.as_secs()
+    )
+}
+
+// How long a target may take for what it does at once: the hello after sudo or su, and the answer to a ping.
+const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+
+fn no_answer(hostname: &str) -> Error {
+    Error(format!(
+        "no answer from {hostname} within {} seconds: the connection is dead, or parity-collect hangs there or was killed",
+        ANSWER_LIMIT.as_secs()
+    ))
+}
 
 // Asks `ended` again and again until it has ended, or LIMIT is over.
 fn ends_within(limit: Duration, mut ended: impl FnMut() -> bool) -> bool {
@@ -479,11 +497,7 @@ impl Ssh {
         }
         stderr.finish();
         if !ended {
-            let _ = writeln!(
-                std::io::stderr(),
-                "{hostname} did not end the session within {} seconds, so parity ended ssh",
-                END_LIMIT.as_secs()
-            );
+            let _ = writeln!(std::io::stderr(), "{}", no_end(hostname));
         }
         status
     }
@@ -606,11 +620,44 @@ impl Connection {
         validate_target(target)?;
         validate_parity_collect_path(&opts.parity_collect_path)?;
         let hostname = hostname(target);
-        let mut c = match opts.become_ {
-            Become::None => Self::open_direct(target, &hostname, opts),
-            Become::Sudo | Become::Su => Self::open_escalated(target, &hostname, opts),
-        }?;
-        c.handshake()?;
+        match opts.become_ {
+            // Without a limit: ssh can wait for a password before the hello.
+            Become::None => {
+                let mut c = Self::open_direct(target, &hostname, opts)?;
+                c.handshake()?;
+                Ok(c)
+            }
+            Become::Sudo | Become::Su => {
+                Self::open_escalated(target, &hostname, opts)?.at_once(Self::handshake)
+            }
+        }
+    }
+
+    // Asks for an answer that needs no work.
+    // Not unit tested: talks to a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    pub(crate) fn answers_ping(self) -> Result<Connection> {
+        self.at_once(Self::ping)
+    }
+
+    // Runs ASK, which a working target does at once, within ANSWER_LIMIT.
+    // Not unit tested: talks to a real ssh process, e2e tests.
+    #[cfg_attr(test, mutants::skip)]
+    fn at_once(mut self, ask: fn(&mut Self) -> Result<()>) -> Result<Connection> {
+        let (ssh, hostname) = (self.ssh.clone(), self.hostname.clone());
+        let mut late = false;
+        let stop = || {
+            late = true;
+            ssh.kill();
+        };
+        let c = within(ANSWER_LIMIT, no_answer(&hostname), stop, move || {
+            ask(&mut self)?;
+            Ok(self)
+        })?;
+        // An answer at the last moment: ssh is killed already.
+        if late {
+            return Err(no_answer(&hostname));
+        }
         Ok(c)
     }
 
@@ -806,14 +853,35 @@ impl Connection {
         Ok(())
     }
 
-    // Ends the session cleanly. ssh that does not end is killed.
+    // Ends the session, within END_LIMIT. Every answer is there, so a session that does not end as it should gets a line on stderr and is no
+    // error.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn close(mut self) -> Result<()> {
-        self.end()?;
-        drop(self.stdin.take());
-        self.ssh.end(&self.hostname, &mut self.stderr);
-        Ok(())
+    pub(crate) fn close(mut self) {
+        let (ssh, hostname) = (self.ssh.clone(), self.hostname.clone());
+        let mut late = false;
+        let stop = || {
+            late = true;
+            ssh.kill();
+        };
+        let ended = within(END_LIMIT, Error(no_end(&hostname)), stop, move || {
+            let bye = self.end();
+            drop(self.stdin.take());
+            if bye.is_ok() {
+                self.ssh.ends();
+            } else {
+                self.ssh.kill();
+            }
+            self.stderr.finish();
+            bye
+        });
+        let line = match ended {
+            // Also after Ok: ssh ended as it was killed.
+            _ if late => no_end(&hostname),
+            Err(e) => format!("{e}; every answer was there before"),
+            Ok(()) => return,
+        };
+        let _ = writeln!(std::io::stderr(), "{line}");
     }
 }
 
@@ -1205,6 +1273,18 @@ mod tests {
         assert!(!ends_within(Duration::from_millis(20), || false));
         // It asks once, also without any time.
         assert!(ends_within(Duration::ZERO, || true));
+    }
+
+    #[test]
+    fn texts_of_the_limits() {
+        assert_eq!(
+            no_end("web2"),
+            "web2 did not end the session within 10 seconds, so parity ended ssh"
+        );
+        assert_eq!(
+            no_answer("web2").0,
+            "no answer from web2 within 30 seconds: the connection is dead, or parity-collect hangs there or was killed"
+        );
     }
 
     #[test]

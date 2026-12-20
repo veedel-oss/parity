@@ -1,6 +1,7 @@
 //! `ping` with sudo, with su and as root, and the errors of escalation, the
 //! connection and the installed binary.
 
+use std::thread;
 use std::time::Duration;
 
 use libtest_mimic::Failed;
@@ -51,6 +52,8 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
         Access::Alone,
         session_stays_open_at_the_end,
     ),
+    ("no_bye", Access::Alone, no_bye),
+    ("silent_at_once", Access::Alone, silent_at_once),
     (
         "output_ends_without_the_session",
         Access::Alone,
@@ -299,6 +302,80 @@ fn session_stays_open_at_the_end(vms: &Vms) -> Result<(), Failed> {
     .line("vm1 did not end the session within 10 seconds, so parity ended ssh")?
     .own_lines(str![[r#"
 vm1: collect mode running, parity-collect VERSION (protocol 1.0)
+
+"#]])?;
+    Ok(())
+}
+
+/// Parity-collect without the answer that starts with the byte TAG (`Response` in crates/parity-proto): there it runs the Python code THEN.
+fn stops_before(tag: u8, then: &str) -> String {
+    format!(
+        r#"cat >/usr/local/bin/stand-in <<'EOF' && chmod 755 /usr/local/bin/stand-in
+#!/usr/bin/python3
+import subprocess, sys, time
+real = subprocess.Popen(["/usr/bin/parity-collect"], stdout=subprocess.PIPE).stdout
+while True:
+    size = real.read(4)
+    answer = real.read(int.from_bytes(size, "big"))
+    if answer[:1] == b"\x{tag:02x}":
+        {then}
+    sys.stdout.buffer.write(size + answer)
+    sys.stdout.buffer.flush()
+EOF"#
+    )
+}
+
+const NO_STAND_IN: &str = "rm -f /usr/local/bin/stand-in; pkill -x stand-in; true";
+
+/// All answers are there, so the report comes: 10 seconds after the CLI asked vm1 for the end, and although vm2 ends without a `Bye`.
+fn no_bye(vms: &Vms) -> Result<(), Failed> {
+    let _silent = vms.change("vm1", &stops_before(2, "time.sleep(90)"), NO_STAND_IN)?;
+    let _ends = vms.change("vm2", &stops_before(2, "sys.exit()"), NO_STAND_IN)?;
+    let out = vms
+        .parity(&format!(
+            "compare targets --become none --check filesystem --parity-collect-path /usr/local/bin/stand-in {OUTSIDE} --exclude /scenario root@vm1 root@vm2"
+        ))
+        .timeout(Duration::from_secs(60))
+        .run()?;
+    out.exit(0)?
+        .line("vm1 did not end the session within 10 seconds, so parity ended ssh")?
+        .line("parity-collect on vm2 ended with exit status 0; see the messages above; every answer was there before")?
+        .line_matching("^Files below /: identical$")?;
+    Ok(())
+}
+
+/// What a working target does at once has 30 seconds: the answer to a ping, and the hello after sudo.
+fn silent_at_once(vms: &Vms) -> Result<(), Failed> {
+    let _stops = vms.change("vm1", &stops_before(1, "time.sleep(90)"), NO_STAND_IN)?;
+    let _silent = vms.change(
+        "vm2",
+        r#"cat >/usr/local/bin/stand-in <<'EOF' && chmod 755 /usr/local/bin/stand-in
+#!/bin/sh
+[ "$1" = hold ] || exit 0
+echo "PARITY-HOLD 1 0 1.0.0 $$"
+exec sleep 90
+EOF"#,
+        "rm -f /usr/local/bin/stand-in",
+    )?;
+    let run = |args: &str| {
+        vms.parity(&format!(
+            "ping --parity-collect-path /usr/local/bin/stand-in {args}"
+        ))
+        .password("testerpw")
+        .timeout(Duration::from_secs(60))
+        .run()
+        .map_err(|e| format!("{args}: {}", e.message().unwrap_or_default()))
+    };
+    let (no_hello, no_pong) = thread::scope(|s| {
+        let vm1 = s.spawn(|| run("--become none root@vm1"));
+        (run("vm2"), vm1.join().expect("thread panicked"))
+    });
+    no_hello?.exit(2)?.own_lines(str![[r#"
+parity: no answer from vm2 within 30 seconds: the connection is dead, or parity-collect hangs there or was killed
+
+"#]])?;
+    no_pong?.exit(2)?.own_lines(str![[r#"
+parity: no answer from vm1 within 30 seconds: the connection is dead, or parity-collect hangs there or was killed
 
 "#]])?;
     Ok(())

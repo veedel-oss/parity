@@ -1,9 +1,9 @@
-//! The limit that `--max-time` sets on a run.
+//! Limits on the time that work may take, such as the one of `--max-time` on a run.
 
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use crate::error::{Result, bail};
+use crate::error::{Error, Result};
 
 pub(crate) const DEFAULT: &str = "20m";
 // docs/decisions.md, Reading the target.
@@ -12,10 +12,11 @@ pub(crate) const LOWEST: Duration = Duration::from_mins(10);
 // How long stopped work may take to clean up.
 const CLEAN_UP: Duration = Duration::from_secs(1);
 
-// Returns what `work` returns, or an error when that takes longer than LIMIT. Then `stop` has to free `work` from what it waits for. `work`
+// Returns what `work` returns, or the error LATE when that takes longer than LIMIT. Then `stop` has to free `work` from what it waits for. `work`
 // runs in a thread of its own, as a write to a target that does not read waits too, and nothing in the same thread can give it up.
 pub(crate) fn within<T: Send + 'static>(
     limit: Duration,
+    late: Error,
     stop: impl FnOnce(),
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -29,13 +30,18 @@ pub(crate) fn within<T: Send + 'static>(
             if let Ok(Ok(result)) = rx.recv_timeout(CLEAN_UP) {
                 return Ok(result);
             }
-            bail!(
-                "the run took longer than --max-time allows ({}); a slow or very large target needs a higher limit",
-                show(limit)
-            )
+            Err(late)
         }
         Err(RecvTimeoutError::Disconnected) => panic!("thread panicked"),
     }
+}
+
+// The error of a run that takes longer than `--max-time`.
+pub(crate) fn too_long(limit: Duration) -> Error {
+    Error(format!(
+        "the run took longer than --max-time allows ({}); a slow or very large target needs a higher limit",
+        show(limit)
+    ))
 }
 
 // As `--max-time` takes it.
@@ -54,15 +60,20 @@ mod tests {
     use std::sync::mpsc::channel;
 
     use super::*;
-    use crate::error::Error;
 
     const LONG: Duration = Duration::from_secs(60);
+
+    fn late() -> Error {
+        Error("too late".into())
+    }
 
     #[test]
     fn passes_on_what_the_work_returns() {
         let stop = || panic!("stopped");
-        assert_eq!(within(LONG, stop, || Ok(7)).unwrap(), 7);
-        let e = within(LONG, stop, || Err::<(), _>(Error("no route".into())));
+        assert_eq!(within(LONG, late(), stop, || Ok(7)).unwrap(), 7);
+        let e = within(LONG, late(), stop, || {
+            Err::<(), _>(Error("no route".into()))
+        });
         assert_eq!(e.unwrap_err().0, "no route");
     }
 
@@ -78,17 +89,14 @@ mod tests {
             done.store(true, Ordering::SeqCst);
             result
         };
-        let got = within(Duration::from_millis(1), || drop(tx), work);
+        let got = within(Duration::from_millis(1), late(), || drop(tx), work);
         (got, cleaned_up.load(Ordering::SeqCst))
     }
 
     #[test]
     fn stops_the_work_after_the_limit() {
         let (got, cleaned_up) = stopped_after_a_limit(Err(Error("ssh ended".into())));
-        assert_eq!(
-            got.unwrap_err().0,
-            "the run took longer than --max-time allows (0s); a slow or very large target needs a higher limit"
-        );
+        assert_eq!(got.unwrap_err().0, "too late");
         assert!(cleaned_up);
     }
 
@@ -105,7 +113,7 @@ mod tests {
             let _ = rx.recv_timeout(Duration::from_secs(10));
             Ok(())
         };
-        assert!(within(Duration::from_millis(1), || {}, work).is_err());
+        assert!(within(Duration::from_millis(1), late(), || {}, work).is_err());
     }
 
     #[test]
@@ -113,11 +121,20 @@ mod tests {
         for (seconds, want) in [(1200, "20m"), (14_400, "4h"), (5400, "90m"), (601, "601s")] {
             assert_eq!(show(Duration::from_secs(seconds)), want);
         }
+        assert_eq!(
+            too_long(LONG).0,
+            "the run took longer than --max-time allows (1m); a slow or very large target needs a higher limit"
+        );
     }
 
     #[test]
     #[should_panic(expected = "thread panicked")]
     fn passes_a_panic_on() {
-        let _ = within(LONG, || {}, || -> Result<()> { panic!("in the work") });
+        let _ = within(
+            LONG,
+            late(),
+            || {},
+            || -> Result<()> { panic!("in the work") },
+        );
     }
 }

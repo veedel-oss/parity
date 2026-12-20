@@ -116,7 +116,7 @@ When the session ends or the CLI is interrupted, ssh closes the pipes. Collect m
 
 Two cases take longer. A collector that hangs in the kernel, for example on a network mount whose server is gone, stays until the kernel lets it go; then it sees that the session has ended and exits. The same holds for a `dpkg-query` and for a check of the binary that hang. If the network between the two machines is gone, collect mode and the holder end when the target's sshd gives up the connection.
 
-If ssh does not end within 10 seconds after collect mode's `Bye`, the CLI ends it, says so on stderr and goes on with the report, since it has every answer.
+The end may take 10 seconds, from the CLI's `End` over collect mode's `Bye` to the end of ssh. After that the CLI ends ssh, says so on stderr and goes on with the report, since it has every answer. For the same reason a wrong or missing `Bye` is a line on stderr and no error. `--max-time` does not count this time.
 
 The CLI ends ssh with SIGTERM, and with SIGKILL only if it is still there 2 seconds later. After SIGKILL, a proxy of ssh (`ProxyCommand`, `ProxyJump`) can go on and keep the connection open, and with it collect mode on the target.
 
@@ -136,6 +136,7 @@ Each failure gets its own message:
 | escalation refused or wrong password | the escalation session ends with an error; sudo's or su's own message is already on the terminal |
 | a protocol the CLI cannot use | the hold line or the first message; both versions are named |
 | output that is not the protocol | for example from shell startup files |
+| no hello within 30 seconds after sudo or su, or no answer to a ping within 30 seconds | the CLI, which then ends ssh |
 | a target that sends nothing for 10 minutes after its hello | the CLI, which writes a line to stderr after each silent minute ([collect-mode.md](collect-mode.md#signs-of-life)) |
 | an answer that repeats itself, comes out of order or is over a limit | the CLI; what it refuses is in [protocol.md](protocol.md#session) |
 | a target that closes its output, but does not end within 10 seconds | the CLI, which then ends ssh |

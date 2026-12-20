@@ -22,11 +22,11 @@ mod report;
 mod ssh;
 mod watched;
 
-use client::{Client, on_both};
+use client::on_both;
 use color::{Colors, Style, When};
 use error::{Error, Result};
 use files::{FileOptions, FileReport};
-use max_time::within;
+use max_time::{too_long, within};
 use packages::{Package, PackageDiff};
 use query::PackageQuery;
 use report::{Outcome, Report};
@@ -291,11 +291,10 @@ pub fn main(args: impl Iterator<Item = OsString>) -> u8 {
 fn run(cli: Cli) -> Result<u8> {
     match cli.cmd {
         Cmd::Ping { conn, target } => {
-            let mut c = Connection::open(&target, &conn)?;
-            c.ping()?;
+            let c = Connection::open(&target, &conn)?.answers_ping()?;
             let line = ping_line(&c.hostname, &c.remote) + "\n";
             write_out(&mut std::io::stdout().lock(), "the result", line.as_bytes())?;
-            c.close()?;
+            c.close();
             Ok(0)
         }
         Cmd::Packages {
@@ -308,7 +307,12 @@ fn run(cli: Cli) -> Result<u8> {
         } => {
             let mut q = PackageQuery::open(&target, &ssh)?;
             let (hostname, ssh) = (q.hostname.clone(), q.ssh.clone());
-            let list = within(max_time, || ssh.kill(), move || q.read())?;
+            let list = within(
+                max_time,
+                too_long(max_time),
+                || ssh.kill(),
+                move || q.read(),
+            )?;
             let Some(list) = list else {
                 return Err(Error(no_packages(&[&hostname])));
             };
@@ -378,6 +382,7 @@ fn collect_packages(a: &CompareArgs) -> Result<[PackageList; 2]> {
     let ssh = [qa.ssh.clone(), qb.ssh.clone()];
     within(
         a.max_time,
+        too_long(a.max_time),
         || ssh.iter().for_each(Ssh::kill),
         move || on_both(&mut [&mut qa, &mut qb], PackageQuery::read),
     )
@@ -392,8 +397,9 @@ fn collect(a: &CompareArgs, file_opts: FileOptions) -> Result<(Option<PackageDif
     let ssh = [ca.ssh.clone(), cb.ssh.clone()];
     let targets = [ca.hostname.clone(), cb.hostname.clone()];
     let check_packages = a.check.contains(&Check::Packages);
-    within(
+    let (result, connections) = within(
         a.max_time,
+        too_long(a.max_time),
         // Ends the sessions over their connections too.
         || ssh.iter().for_each(Ssh::kill),
         move || {
@@ -405,11 +411,12 @@ fn collect(a: &CompareArgs, file_opts: FileOptions) -> Result<(Option<PackageDif
                 })
                 .transpose()?;
             let filesystem = files::compare([&mut ca, &mut cb], &file_opts)?;
-            ca.close()?;
-            cb.close()?;
-            Ok((packages, filesystem))
+            Ok(((packages, filesystem), [ca, cb]))
         },
-    )
+    )?;
+    // With a limit of its own, so that --max-time cannot cost a report that is complete.
+    connections.into_iter().for_each(Connection::close);
+    Ok(result)
 }
 
 fn no_packages(targets: &[&str]) -> String {
