@@ -3,6 +3,7 @@
 //! watchdog of testcontainers on Ctrl-C.
 
 use std::cell::Cell;
+use std::cmp::Reverse;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -47,6 +48,8 @@ pub(crate) struct Vms {
     /// Why the VMs are no longer as the tests expect, after a change that
     /// could not be undone or a failed scenario: every test from then on fails.
     left_changed: OnceLock<String>,
+    /// How long each test that ran took, by its name: see `run_test`.
+    times: Mutex<Vec<(String, Duration)>>,
     containers: Vec<Container<GenericImage>>,
     _work: TempDir,
 }
@@ -126,6 +129,7 @@ impl Vms {
             scenario: RwLock::new(false),
             sharing: Sharing::default(),
             left_changed: OnceLock::new(),
+            times: Mutex::default(),
             version,
             ssh_config: ssh_config_path,
             containers,
@@ -181,9 +185,10 @@ impl Vms {
         check(&format!("ssh {target} {script}"), &out)
     }
 
-    /// Runs TEST with what ACCESS asks for: tests that only read run at the
-    /// same time, those of `Access::Together` too, the others alone.
-    pub(crate) fn run_test(&self, access: Access, test: Test) -> Result<(), Failed> {
+    /// Runs TEST, named NAME, with what ACCESS asks for: tests that only read run at the same time, those of `Access::Together` too, the
+    /// others alone. Its time counts its own run with the undo of its changes and the process check after it, not the wait for its turn
+    /// or for the scenario.
+    pub(crate) fn run_test(&self, name: &str, access: Access, test: Test) -> Result<(), Failed> {
         if matches!(access, Access::Alone | Access::AloneWithoutScenario) {
             let mut built = self
                 .scenario
@@ -194,12 +199,14 @@ impl Vms {
                 self.set_scenario(&mut built, false)?;
             }
             MAY_CHANGE.set(true);
+            let start = Instant::now();
             // Also after a failed test; processes left by it or by any before it.
             let errors: Vec<String> = [test(self), self.unchanged(), self.no_processes_left()]
                 .into_iter()
                 .filter_map(Result::err)
                 .map(|e| message(&e))
                 .collect();
+            self.took(name, start);
             return if errors.is_empty() {
                 Ok(())
             } else {
@@ -222,12 +229,14 @@ impl Vms {
         if access == Access::Together {
             let turn = self.sharing.enter(true);
             MAY_CHANGE.set(true);
+            let start = Instant::now();
             let tested = test(self);
             // As after a test that runs alone, once the last of the group ended: before, the others' processes still run.
             let left = turn.end(|| {
                 self.unchanged()?;
                 self.no_processes_left()
             });
+            self.took(name, start);
             let errors: Vec<String> = [tested, left]
                 .into_iter()
                 .filter_map(Result::err)
@@ -241,7 +250,28 @@ impl Vms {
         }
         let _turn = self.sharing.enter(false);
         MAY_CHANGE.set(false);
-        test(self)
+        let start = Instant::now();
+        let tested = test(self);
+        self.took(name, start);
+        tested
+    }
+
+    fn took(&self, name: &str, start: Instant) {
+        self.times
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((name.to_owned(), start.elapsed()));
+    }
+
+    /// The times of the tests that ran, the longest first.
+    pub(crate) fn times(&self) -> Vec<(String, Duration)> {
+        let mut times = self
+            .times
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        times.sort_by_key(|t| Reverse(t.1));
+        times
     }
 
     fn unchanged(&self) -> Result<(), Failed> {

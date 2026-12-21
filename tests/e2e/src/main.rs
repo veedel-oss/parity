@@ -74,9 +74,10 @@ fn main() {
         .map(|(module, name, access, test)| {
             let vms = Arc::clone(&vms);
             let os = os.clone();
-            Trial::test(format!("{module}::{name}"), move || {
+            let name = format!("{module}::{name}");
+            Trial::test(name.clone(), move || {
                 match vms.get_or_init(|| Vms::boot(&os)) {
-                    Ok(vms) => vms.run_test(access, test),
+                    Ok(vms) => vms.run_test(&name, access, test),
                     Err(e) => Err(format!("VMs did not come up: {}", message(e)).into()),
                 }
             })
@@ -84,6 +85,15 @@ fn main() {
         .collect();
 
     let conclusion = libtest_mimic::run(&args, trials);
+    if let Some(Ok(vms)) = vms.get() {
+        let times = vms.times();
+        if !times.is_empty() {
+            println!("times of the tests, the longest first:");
+            for (name, took) in times {
+                println!("{:>7.1} s  {name}", took.as_secs_f64());
+            }
+        }
+    }
     // exit() skips destructors: remove the containers first.
     drop(vms);
     conclusion.exit();
