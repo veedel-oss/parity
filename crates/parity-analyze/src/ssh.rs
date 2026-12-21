@@ -435,18 +435,16 @@ fn drain(output: impl Read, hostname: &str) -> Option<Error> {
     }
 }
 
-// How long the end of a session may take, with the one of ssh: far more than it needs to close the connection.
-const END_LIMIT: Duration = Duration::from_secs(10);
+// How long a target may take for what it does at once: the hello after sudo or su, the answer to a ping, and the end of a session with the one of
+// ssh (docs/decisions.md, Reading the target).
+const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 fn no_end(hostname: &str) -> String {
     format!(
         "{hostname} did not end the session within {} seconds, so parity ended ssh",
-        END_LIMIT.as_secs()
+        ANSWER_LIMIT.as_secs()
     )
 }
-
-// How long a target may take for what it does at once: the hello after sudo or su, and the answer to a ping.
-const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 fn no_answer(hostname: &str) -> Error {
     Error(format!(
@@ -502,7 +500,7 @@ impl Ssh {
 
     // Whether it ends by itself. A target can keep it open for as long as it likes.
     fn ends(&self) -> bool {
-        ends_within(END_LIMIT, || self.has_ended())
+        ends_within(ANSWER_LIMIT, || self.has_ended())
     }
 
     // Waits for its end after the last answer of HOSTNAME. One that does not end is killed, and the run goes on: then there is no status.
@@ -895,7 +893,7 @@ impl Connection {
         }
     }
 
-    // Ends the session, within END_LIMIT. Every answer is there, so one that ends without a `Bye`, or not in time, gets only a line on stderr.
+    // Ends the session, within ANSWER_LIMIT. Every answer is there, so one that ends without a `Bye`, or not in time, gets only a line on stderr.
     // Not unit tested: talks to a real ssh process, e2e tests.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn close(mut self) -> Result<()> {
@@ -905,7 +903,7 @@ impl Connection {
             late = true;
             ssh.kill();
         };
-        let ended = within(END_LIMIT, Error(no_end(&hostname)), stop, move || {
+        let ended = within(ANSWER_LIMIT, Error(no_end(&hostname)), stop, move || {
             let end = self.end();
             drop(self.stdin.take());
             if matches!(end, Ok(None)) {
@@ -1331,7 +1329,7 @@ mod tests {
     fn texts_of_the_limits() {
         assert_eq!(
             no_end("web2"),
-            "web2 did not end the session within 10 seconds, so parity ended ssh"
+            "web2 did not end the session within 30 seconds, so parity ended ssh"
         );
         assert_eq!(
             no_answer("web2").0,

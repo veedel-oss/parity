@@ -16,7 +16,7 @@ First release.
 - A target whose answer repeats itself, comes out of order or is over a limit of the protocol ends the run with an error that names it.
 - A line of more than 4096 bytes on the stderr of a target is shown in parts, so that it cannot fill the memory.
 - A run of `compare targets` or `packages` ends with an error after 20 minutes, the password prompts not counted. `--max-time` sets another limit, at least 10 minutes: a slow or very large target can need more, for example `--max-time 4h`.
-- A target that does not end the session, or ends it too early after its last answer, does not hold the report back: the CLI ends ssh after 10 seconds at the latest, with a line on stderr.
+- A target that does not end the session, or ends it too early after its last answer, does not hold the report back: the CLI ends ssh after 30 seconds at the latest, with a line on stderr.
 - Packages come from `dpkg-query`, which runs on the target as the SSH user; version, architecture and the full status (for example a package on hold) are compared. `parity packages` and `compare targets --check packages` need neither root nor `parity-collect` on the target. A list that is empty or incomplete is an error, and so is a target without dpkg packages; `--check filesystem` leaves the packages out.
 - Before asking for a target's password, the CLI checks that `parity-collect` on that target speaks a protocol it can use, and says what to install or upgrade otherwise.
 - The CLI starts `/usr/bin/parity-collect` on the targets, or the absolute path given with `--parity-collect-path`. It never takes the path from the target, and refuses one with a symlink in it.
