@@ -66,7 +66,6 @@ enum Collector {
 
 impl Vms {
     pub(crate) fn boot(os: &str) -> Result<Self, Failed> {
-        let root = repository();
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let cache = std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
@@ -77,7 +76,7 @@ impl Vms {
         let image = format!("{os}.qcow2");
         Image::of(os)?.download(&cache.join(&image))?;
 
-        let (bin, collector) = binaries(&root)?;
+        let (bin, collector) = binaries()?;
         let version = version_in(&run(Command::new(&bin).arg("--version"))?, "parity")?;
 
         let runner = match std::env::var("PARITY_E2E_IMAGE") {
@@ -618,64 +617,35 @@ pub(crate) fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The CLI and the collector: from the environment, or built (README.md, How
-/// they run).
-fn binaries(root: &Path) -> Result<(PathBuf, Collector), Failed> {
-    let built = |name: &str| root.join("target").join(TARGET).join("release").join(name);
+/// The CLI and the collector, which `make e2e` and CI build before the tests (README.md, How they run).
+fn binaries() -> Result<(PathBuf, Collector), Failed> {
+    const BUILD: &str = "`make e2e` builds them and sets the variables";
     let collector = match (
         prebuilt("PARITY_E2E_COLLECT_BIN"),
         prebuilt("PARITY_E2E_COLLECT_DEB"),
     ) {
-        (Some(_), Some(_)) => {
-            return Err("set PARITY_E2E_COLLECT_BIN or PARITY_E2E_COLLECT_DEB, not both".into());
-        }
-        (bin, deb) => bin.map(Collector::Binary).or(deb.map(Collector::Package)),
-    };
-    match (prebuilt("PARITY_E2E_BIN"), collector) {
-        (Some(bin), Some(collector)) => {
-            if let Collector::Binary(collect) = &collector
-                && !copyright_of(collect).is_file()
-            {
+        (Some(collect), None) => {
+            if !copyright_of(&collect).is_file() {
                 return Err(format!(
                     "{} is missing: the copyright file of the collector's package, next to its binary as `make copyright` writes it",
-                    copyright_of(collect).display()
+                    copyright_of(&collect).display()
                 )
                 .into());
             }
-            Ok((bin, collector))
+            Collector::Binary(collect)
         }
-        (None, collector @ (None | Some(Collector::Package(_)))) => {
-            let packages: &[&str] = match collector {
-                None => &["parity", "parity-collect"],
-                Some(_) => &["parity"],
-            };
-            // Each on its own, as the release builds it.
-            for package in packages {
-                run(Command::new("cargo")
-                    .args([
-                        "build",
-                        "--release",
-                        "--locked",
-                        "--target",
-                        TARGET,
-                        "-p",
-                        package,
-                    ])
-                    .current_dir(root))?;
-            }
-            if collector.is_none() {
-                // The copyright file of the collector's package, next to its binary.
-                run(Command::new("make").arg("copyright").current_dir(root))?;
-            }
-            let collector = collector.unwrap_or_else(|| Collector::Binary(built("parity-collect")));
-            Ok((built("parity"), collector))
+        (None, Some(deb)) => Collector::Package(deb),
+        (Some(_), Some(_)) => {
+            return Err("set PARITY_E2E_COLLECT_BIN or PARITY_E2E_COLLECT_DEB, not both".into());
         }
-        _ => Err(
-            "set PARITY_E2E_BIN together with PARITY_E2E_COLLECT_BIN or \
-                  PARITY_E2E_COLLECT_DEB, PARITY_E2E_COLLECT_DEB alone, or none of them"
-                .into(),
-        ),
-    }
+        (None, None) => {
+            return Err(
+                format!("set PARITY_E2E_COLLECT_BIN or PARITY_E2E_COLLECT_DEB: {BUILD}").into(),
+            );
+        }
+    };
+    let bin = prebuilt("PARITY_E2E_BIN").ok_or_else(|| format!("set PARITY_E2E_BIN: {BUILD}"))?;
+    Ok((bin, collector))
 }
 
 /// The copyright file of the package of the binary BIN: `<BIN>.copyright` (docs/maintaining.md, License notices).
