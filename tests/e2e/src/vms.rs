@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{OnceLock, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,8 @@ use testcontainers::{Container, GenericBuildableImage, GenericImage, ImageExt};
 use crate::{Access, Test};
 
 thread_local! {
-    /// Whether the test on this thread runs alone, set by `Vms::run_test`.
-    static ALONE: Cell<bool> = const { Cell::new(false) };
+    /// Whether the test on this thread may change the VMs, set by `Vms::run_test`.
+    static MAY_CHANGE: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) const TARGET: &str = "x86_64-unknown-linux-musl";
@@ -42,6 +42,8 @@ pub(crate) struct Vms {
     /// reading, one that runs alone for writing (README.md, How they are
     /// written).
     scenario: RwLock<bool>,
+    /// Which of the kinds of tests that share the VMs runs now: those that read, or those of `Access::Together`.
+    sharing: Sharing,
     /// Why the VMs are no longer as the tests expect, after a change that
     /// could not be undone or a failed scenario: every test from then on fails.
     left_changed: OnceLock<String>,
@@ -122,6 +124,7 @@ impl Vms {
             collector,
             collect_version: String::new(),
             scenario: RwLock::new(false),
+            sharing: Sharing::default(),
             left_changed: OnceLock::new(),
             version,
             ssh_config: ssh_config_path,
@@ -179,7 +182,7 @@ impl Vms {
     }
 
     /// Runs TEST with what ACCESS asks for: tests that only read run at the
-    /// same time, the others alone.
+    /// same time, those of `Access::Together` too, the others alone.
     pub(crate) fn run_test(&self, access: Access, test: Test) -> Result<(), Failed> {
         if matches!(access, Access::Alone | Access::AloneWithoutScenario) {
             let mut built = self
@@ -190,7 +193,7 @@ impl Vms {
             if access == Access::AloneWithoutScenario {
                 self.set_scenario(&mut built, false)?;
             }
-            ALONE.set(true);
+            MAY_CHANGE.set(true);
             // Also after a failed test; processes left by it or by any before it.
             let errors: Vec<String> = [test(self), self.unchanged(), self.no_processes_left()]
                 .into_iter()
@@ -216,7 +219,28 @@ impl Vms {
             built
         };
         self.unchanged()?;
-        ALONE.set(false);
+        if access == Access::Together {
+            let turn = self.sharing.enter(true);
+            MAY_CHANGE.set(true);
+            let tested = test(self);
+            // As after a test that runs alone, once the last of the group ended: before, the others' processes still run.
+            let left = turn.end(|| {
+                self.unchanged()?;
+                self.no_processes_left()
+            });
+            let errors: Vec<String> = [tested, left]
+                .into_iter()
+                .filter_map(Result::err)
+                .map(|e| message(&e))
+                .collect();
+            return if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("\n").into())
+            };
+        }
+        let _turn = self.sharing.enter(false);
+        MAY_CHANGE.set(false);
         test(self)
     }
 
@@ -228,16 +252,17 @@ impl Vms {
     }
 
     /// Runs SETUP as root on VM now, and UNDO when the guard is dropped, also
-    /// if the test fails. Only in a test that runs alone.
+    /// if the test fails. Only in a test that runs alone or together.
     pub(crate) fn change<'a>(
         &'a self,
         vm: &'a str,
         setup: &str,
         undo: &'a str,
     ) -> Result<Change<'a>, Failed> {
-        if !ALONE.get() {
+        if !MAY_CHANGE.get() {
             return Err(
-                "vms.change in a test that does not run alone: declare it Access::Alone".into(),
+                "vms.change in a test that only reads: declare it Access::Alone or Access::Together"
+                    .into(),
             );
         }
         let change = Change {
@@ -383,6 +408,56 @@ impl Vms {
             ),
         )?;
         Ok(package.trim().to_owned())
+    }
+}
+
+/// Keeps the tests that read apart from those of `Access::Together`, while those of one kind run at the same time.
+#[derive(Default)]
+struct Sharing {
+    /// Whether those of `Access::Together` run, and how many tests.
+    now: Mutex<(bool, usize)>,
+    ended: Condvar,
+}
+
+impl Sharing {
+    /// Waits until no test of the other kind runs.
+    fn enter(&self, together: bool) -> Turn<'_> {
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        while now.1 > 0 && now.0 != together {
+            now = self.ended.wait(now).unwrap_or_else(PoisonError::into_inner);
+        }
+        *now = (together, now.1 + 1);
+        Turn { sharing: self }
+    }
+}
+
+/// A test's turn, given back when dropped, also after a panic.
+struct Turn<'a> {
+    sharing: &'a Sharing,
+}
+
+impl Turn<'_> {
+    /// Gives the turn back, and runs LAST if no other test runs: no test of either kind starts meanwhile.
+    fn end(self, last: impl FnOnce() -> Result<(), Failed>) -> Result<(), Failed> {
+        let sharing = self.sharing;
+        std::mem::forget(self);
+        let mut now = sharing.now.lock().unwrap_or_else(PoisonError::into_inner);
+        now.1 -= 1;
+        let result = if now.1 == 0 { last() } else { Ok(()) };
+        sharing.ended.notify_all();
+        result
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut now = self
+            .sharing
+            .now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        now.1 -= 1;
+        self.sharing.ended.notify_all();
     }
 }
 

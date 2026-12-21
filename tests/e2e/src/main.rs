@@ -26,6 +26,9 @@ pub(crate) enum Access {
     Reads,
     /// Only reads, with the scenario.
     ReadsScenario,
+    /// Changes a VM only with files of its own and waits for a limit of the CLI: runs at the same time as the other tests of its kind,
+    /// never next to a test of another kind.
+    Together,
     /// Changes a VM, or needs no other test to run.
     Alone,
     /// As `Alone`, without the scenario.

@@ -49,16 +49,16 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("option_like_target", Access::Reads, option_like_target),
     (
         "session_stays_open_at_the_end",
-        Access::Alone,
+        Access::Together,
         session_stays_open_at_the_end,
     ),
-    ("no_bye", Access::Alone, no_bye),
+    ("no_bye", Access::Together, no_bye),
     ("answer_too_many", Access::Alone, answer_too_many),
     ("first_error", Access::Alone, first_error),
-    ("silent_at_once", Access::Alone, silent_at_once),
+    ("silent_at_once", Access::Together, silent_at_once),
     (
         "output_ends_without_the_session",
-        Access::Alone,
+        Access::Together,
         output_ends_without_the_session,
     ),
     (
@@ -309,10 +309,11 @@ vm1: collect mode running, parity-collect VERSION (protocol 1.0)
     Ok(())
 }
 
-/// Parity-collect without the answer that starts with the byte TAG (`Response` in crates/parity-proto): there it runs the Python code THEN.
-fn stops_before(tag: u8, then: &str) -> String {
+/// /usr/local/bin/NAME, parity-collect without the answer that starts with the byte TAG (`Response` in crates/parity-proto): there it
+/// runs the Python code THEN. A test that runs together with others needs a NAME of its own, of at most 15 bytes for `pkill -x`.
+fn stops_before(name: &str, tag: u8, then: &str) -> String {
     format!(
-        r#"cat >/usr/local/bin/stand-in <<'EOF' && chmod 755 /usr/local/bin/stand-in
+        r#"cat >/usr/local/bin/{name} <<'EOF' && chmod 755 /usr/local/bin/{name}
 #!/usr/bin/python3
 import subprocess, sys, time
 real = subprocess.Popen(["/usr/bin/parity-collect"], stdout=subprocess.PIPE).stdout
@@ -327,15 +328,26 @@ EOF"#
     )
 }
 
-const NO_STAND_IN: &str = "rm -f /usr/local/bin/stand-in; pkill -x stand-in; true";
+fn no_stand_in(name: &str) -> String {
+    format!("rm -f /usr/local/bin/{name}; pkill -x {name}; true")
+}
 
 /// All answers are there, so the report comes: 10 seconds after the CLI asked vm1 for the end, and although vm2 ends without a `Bye`.
 fn no_bye(vms: &Vms) -> Result<(), Failed> {
-    let _silent = vms.change("vm1", &stops_before(2, "time.sleep(90)"), NO_STAND_IN)?;
-    let _ends = vms.change("vm2", &stops_before(2, "sys.exit()"), NO_STAND_IN)?;
+    let undo = no_stand_in("stand-in-no-bye");
+    let _silent = vms.change(
+        "vm1",
+        &stops_before("stand-in-no-bye", 2, "time.sleep(90)"),
+        &undo,
+    )?;
+    let _ends = vms.change(
+        "vm2",
+        &stops_before("stand-in-no-bye", 2, "sys.exit()"),
+        &undo,
+    )?;
     let out = vms
         .parity(&format!(
-            "compare targets --become none --check filesystem --parity-collect-path /usr/local/bin/stand-in {OUTSIDE} --exclude /scenario root@vm1 root@vm2"
+            "compare targets --become none --check filesystem --parity-collect-path /usr/local/bin/stand-in-no-bye {OUTSIDE} --exclude /scenario root@vm1 root@vm2"
         ))
         .timeout(Duration::from_secs(60))
         .run()?;
@@ -349,9 +361,10 @@ fn no_bye(vms: &Vms) -> Result<(), Failed> {
 /// Contents carry no path. After one answer too many, they can belong to other files, so there is no report.
 fn answer_too_many(vms: &Vms) -> Result<(), Failed> {
     // A `ChunkEnd`.
-    let one_more = stops_before(2, r#"sys.stdout.buffer.write(b"\0\0\0\1\4")"#);
-    let _vm1 = vms.change("vm1", &one_more, NO_STAND_IN)?;
-    let _vm2 = vms.change("vm2", &one_more, NO_STAND_IN)?;
+    let undo = no_stand_in("stand-in");
+    let one_more = stops_before("stand-in", 2, r#"sys.stdout.buffer.write(b"\0\0\0\1\4")"#);
+    let _vm1 = vms.change("vm1", &one_more, &undo)?;
+    let _vm2 = vms.change("vm2", &one_more, &undo)?;
     let out = vms
         .parity(&format!(
             "compare targets --become none --check filesystem --parity-collect-path /usr/local/bin/stand-in {OUTSIDE} --exclude /scenario root@vm1 root@vm2"
@@ -366,10 +379,11 @@ parity: unexpected answer from vm1 to the end request: ChunkEnd
 
 /// The error of vm2 ends the run, although the walk of vm1 goes on.
 fn first_error(vms: &Vms) -> Result<(), Failed> {
-    let _slow = vms.change("vm1", &stops_before(5, "time.sleep(90)"), NO_STAND_IN)?;
+    let undo = no_stand_in("stand-in");
+    let _slow = vms.change("vm1", &stops_before("stand-in", 5, "time.sleep(90)"), &undo)?;
     // A `ChunkEnd` in place of the first entries.
-    let wrong = stops_before(5, r#"sys.stdout.buffer.write(b"\0\0\0\1\4")"#);
-    let _wrong = vms.change("vm2", &wrong, NO_STAND_IN)?;
+    let wrong = stops_before("stand-in", 5, r#"sys.stdout.buffer.write(b"\0\0\0\1\4")"#);
+    let _wrong = vms.change("vm2", &wrong, &undo)?;
     let out = vms
         .parity("compare targets --become none --check filesystem --parity-collect-path /usr/local/bin/stand-in root@vm1 root@vm2")
         .timeout(Duration::from_secs(60))
@@ -383,20 +397,25 @@ parity: unexpected answer from vm2: ChunkEnd
 
 /// What a working target does at once has 30 seconds: the answer to a ping, and the hello after sudo.
 fn silent_at_once(vms: &Vms) -> Result<(), Failed> {
-    let _stops = vms.change("vm1", &stops_before(1, "time.sleep(90)"), NO_STAND_IN)?;
+    let undo = no_stand_in("stand-in-silent");
+    let _stops = vms.change(
+        "vm1",
+        &stops_before("stand-in-silent", 1, "time.sleep(90)"),
+        &undo,
+    )?;
     let _silent = vms.change(
         "vm2",
-        r#"cat >/usr/local/bin/stand-in <<'EOF' && chmod 755 /usr/local/bin/stand-in
+        r#"cat >/usr/local/bin/stand-in-silent <<'EOF' && chmod 755 /usr/local/bin/stand-in-silent
 #!/bin/sh
 [ "$1" = hold ] || exit 0
 echo "PARITY-HOLD 1 0 1.0.0 $$"
 exec sleep 90
 EOF"#,
-        "rm -f /usr/local/bin/stand-in",
+        "rm -f /usr/local/bin/stand-in-silent",
     )?;
     let run = |args: &str| {
         vms.parity(&format!(
-            "ping --parity-collect-path /usr/local/bin/stand-in {args}"
+            "ping --parity-collect-path /usr/local/bin/stand-in-silent {args}"
         ))
         .password("testerpw")
         .timeout(Duration::from_secs(60))
