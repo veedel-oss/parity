@@ -531,12 +531,36 @@ pub(crate) fn content_diff(labels: [&str; 2], a: &[u8], b: &[u8]) -> Content {
     let (Some(a), Some(b)) = (text(a), text(b)) else {
         return Content::Binary;
     };
-    let diff = similar::TextDiff::from_lines(a, b)
-        .unified_diff()
-        .context_radius(3)
-        .header(labels[0], labels[1])
-        .to_string();
-    Content::Diff { diff }
+    Content::Diff {
+        diff: unified_diff(labels, a, b),
+    }
+}
+
+// With the histogram algorithm, called directly: `similar::TextDiff` compiles every algorithm of the crate, which nearly doubles the build
+// time of this crate. The hooks are those of `TextDiff`, so is the format, with 3 lines of context.
+fn unified_diff(labels: [&str; 2], a: &str, b: &str) -> String {
+    use similar::DiffableStr as _;
+    use similar::algorithms::{Capture, Compact, Replace, histogram};
+    let old = a.tokenize_lines();
+    let new = b.tokenize_lines();
+    let mut hook = Compact::new(Replace::new(Capture::new()), &old, &new);
+    let Ok(()) = histogram::diff(&mut hook, &old, 0..old.len(), &new, 0..new.len());
+    let ops = hook.into_inner().into_inner().into_ops();
+    let mut out = String::new();
+    for (i, hunk) in similar::group_diff_ops(ops, 3).iter().enumerate() {
+        if i == 0 {
+            let _ = writeln!(out, "--- {}\n+++ {}", labels[0], labels[1]);
+        }
+        let _ = writeln!(out, "{}", similar::udiff::UnifiedHunkHeader::new(hunk));
+        for change in hunk.iter().flat_map(|op| op.iter_changes(&old, &new)) {
+            let line: &str = change.value();
+            let _ = write!(out, "{}{line}", change.tag());
+            if !line.ends_with(['\r', '\n']) {
+                out.push_str("\n\\ No newline at end of file\n");
+            }
+        }
+    }
+    out
 }
 
 struct Stream {
@@ -1304,12 +1328,43 @@ mod tests {
     fn diffs() {
         let c = content_diff(["a:/f", "b:/f"], b"one\ntwo\n", b"one\nthree\n");
         let Content::Diff { diff } = c else { panic!() };
-        assert!(
-            diff.contains("--- a:/f") && diff.contains("-two") && diff.contains("+three"),
-            "{diff}"
+        assert_eq!(
+            diff,
+            "--- a:/f\n+++ b:/f\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n"
         );
         assert_eq!(content_diff(["a", "b"], b"\0\x01", b"x"), Content::Binary);
         assert_eq!(content_diff(["a", "b"], b"\xff", b"x"), Content::Binary);
+    }
+
+    #[test]
+    fn unified_diffs() {
+        let lines = |r: std::ops::RangeInclusive<u32>| {
+            r.fold(String::new(), |mut s, i| {
+                let _ = writeln!(s, "{i}");
+                s
+            })
+        };
+        // Two hunks, each with 3 lines of context, and the header once.
+        let a = lines(1..=20);
+        let b = format!("1\ntwo\n{}18b\n{}", lines(3..=18), lines(19..=20));
+        assert_eq!(
+            unified_diff(["a", "b"], &a, &b),
+            "--- a\n+++ b\n\
+             @@ -1,5 +1,5 @@\n 1\n-2\n+two\n 3\n 4\n 5\n\
+             @@ -16,5 +16,6 @@\n 16\n 17\n 18\n+18b\n 19\n 20\n"
+        );
+        // A last line without newline, and line ends kept as they are.
+        assert_eq!(
+            unified_diff(["a", "b"], "x\r\ny", "x\r\nz\n"),
+            "--- a\n+++ b\n@@ -1,2 +1,2 @@\n x\r\n-y\n\\ No newline at end of file\n+z\n"
+        );
+        // The histogram algorithm: the added block with its blank line, not the blank line before it.
+        let a = "# A\na\n\n# B\nb\n";
+        let b = "# A\na\n\n# C\nc\n\n# B\nb\n";
+        assert_eq!(
+            unified_diff(["a", "b"], a, b),
+            "--- a\n+++ b\n@@ -1,5 +1,8 @@\n # A\n a\n \n+# C\n+c\n+\n # B\n b\n"
+        );
     }
 
     #[test]
