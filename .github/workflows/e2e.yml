@@ -103,20 +103,31 @@ jobs:
           echo "$PWD/$root/bin" >> "$GITHUB_PATH"
       - name: cargo build
         run: |
-          # Each binary on its own, as the release builds it (docs/maintaining.md, Static release builds).
-          cargo build --release --locked --target x86_64-unknown-linux-musl -p parity
-          cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-collect
           mkdir -p e2e-build/tests
-          cp target/x86_64-unknown-linux-musl/release/{parity,parity-collect} e2e-build/
-          # The copyright file of the collector's package, next to its binary (tests/e2e/src/vms.rs).
-          packaging/deb/copyright.sh parity-collect e2e-build/parity-collect.copyright
-          cargo test --workspace --locked --target x86_64-unknown-linux-musl --no-run \
-              --message-format=json |
-            jq -r 'select(.profile.test == true) | .executable // empty' |
-            xargs cp -t e2e-build/tests
-          cargo test --locked --manifest-path tests/e2e/Cargo.toml --no-run --message-format=json |
-            jq -r 'select(.profile.test == true and .target.name == "e2e") | .executable' |
-            xargs -I{} cp {} e2e-build/e2e
+          # The rest runs next to the release build of parity, the longest part. Each binary on its own, as the release builds it
+          # (docs/maintaining.md, Static release builds); parity-collect in a target folder of its own, as Cargo locks the folder of a
+          # profile while it builds.
+          (
+            CARGO_TARGET_DIR=target/collect cargo build --release --locked --target x86_64-unknown-linux-musl -p parity-collect
+            cp target/collect/x86_64-unknown-linux-musl/release/parity-collect e2e-build/
+            # The copyright file of the collector's package, next to its binary (tests/e2e/src/vms.rs).
+            packaging/deb/copyright.sh parity-collect e2e-build/parity-collect.copyright
+          ) &
+          collector=$!
+          (
+            cargo test --workspace --locked --target x86_64-unknown-linux-musl --no-run \
+                --message-format=json |
+              jq -r 'select(.profile.test == true) | .executable // empty' |
+              xargs cp -t e2e-build/tests
+            cargo test --locked --manifest-path tests/e2e/Cargo.toml --no-run --message-format=json |
+              jq -r 'select(.profile.test == true and .target.name == "e2e") | .executable' |
+              xargs -I{} cp {} e2e-build/e2e
+          ) &
+          tests=$!
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p parity
+          cp target/x86_64-unknown-linux-musl/release/parity e2e-build/
+          wait "$collector"
+          wait "$tests"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-build
