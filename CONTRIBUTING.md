@@ -72,11 +72,10 @@ The e2e tests boot two virtual machines from the cloud image of an OS and test a
 ```bash
 make e2e                  # all OSes at the same time, the output of each in target/e2e/<OS>.log
 make e2e OS=debian-12     # one, or several: OS="debian-12 debian-13"
-# the same, here only the tests of the reports
-PARITY_E2E_OS=debian-12 cargo test --locked --manifest-path tests/e2e/Cargo.toml -- reports
+make e2e OS=debian-12 FILTER=reports   # only the tests whose name contains reports
 ```
 
-They need docker with access to `/dev/kvm`, plus `ssh`, `ssh-keygen`, `curl` and `sha512sum`, and `make` for the copyright file of the collector's package (`make copyright`), unless `PARITY_E2E_COLLECT_BIN` or `PARITY_E2E_COLLECT_DEB` names the collector. The images are downloaded once, checked against the SHA512 in `tests/e2e/images.txt` and cached in `~/.cache/parity-vm`. CI runs them for all four releases on every pull request. If you cannot run them locally, say so in the pull request.
+They need docker with access to `/dev/kvm`, plus `ssh`, `ssh-keygen`, `curl` and `sha512sum`. The images are downloaded once, checked against the SHA512 in `tests/e2e/images.txt` and cached in `~/.cache/parity-vm`. CI runs them for all four releases on every pull request. If you cannot run them locally, say so in the pull request.
 
 A change to the output also changes the expected reports in `tests/e2e/expected/` or the expectations in the tests. Run them with `SNAPSHOTS=overwrite` to write what parity printed into them; check the diff before you commit it.
 
