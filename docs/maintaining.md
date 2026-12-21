@@ -6,6 +6,7 @@ Toolchain, builds, releases and the settings on GitHub, for the maintainer. How 
 
 `rust-toolchain.toml` pins one Rust version, with rustfmt, clippy and the musl target, for every build: CI, the e2e tests, releases and local development. It is the only supported Rust version.
 It changes only with a commit, and Dependabot proposes updates after a 7-day wait. So the release binaries are built with the toolchain the e2e tests ran with.
+CI installs it with `.github/actions/rust-toolchain`, which caches it under a key made from `rust-toolchain.toml`; the release installs it without a cache.
 
 Only mutation testing and the fuzz targets use the current nightly. 
 

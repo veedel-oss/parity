@@ -1,0 +1,27 @@
+# The toolchain of rust-toolchain.toml, cached per version of that file. Only that toolchain: the runner image has others.
+name: rust toolchain
+description: Installs the toolchain of rust-toolchain.toml, from a cache when it has it.
+runs:
+  using: composite
+  steps:
+    - name: Name the toolchain
+      id: toolchain
+      shell: bash --noprofile --norc -euo pipefail {0}
+      run: |
+        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+        if [ -z "$channel" ]; then
+          echo "::error::rust-toolchain.toml must name a channel"
+          exit 1
+        fi
+        echo "name=$channel-$(uname -m)-unknown-linux-gnu" >> "$GITHUB_OUTPUT"
+    - name: Cache the toolchain
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.rustup/toolchains/${{ steps.toolchain.outputs.name }}
+          ~/.rustup/update-hashes/${{ steps.toolchain.outputs.name }}
+        key: rust-toolchain-${{ steps.toolchain.outputs.name }}-${{ hashFiles('rust-toolchain.toml') }}
+    - name: Install Rust
+      # Checks the cached toolchain against the channel, and installs what is missing.
+      shell: bash --noprofile --norc -euo pipefail {0}
+      run: rustup toolchain install
