@@ -269,8 +269,7 @@ fn no_further_session(vms: &Vms) -> Result<(), Failed> {
     refusals(&out, 2)?;
     out.exit(2)?
         .line("parity: ssh to vm1 failed (exit status 255); see ssh's message above")?;
-    // One of them counts.
-    let new = logins(vms, "root")? - before - 1;
+    let new = logins(vms, "root")? - before;
     if new != 1 {
         return Err(format!("{new} logins on vm1, want 1").into());
     }

@@ -39,6 +39,8 @@ pub(crate) struct Vms {
     collector: Collector,
     pub(crate) collect_version: String,
     pub(crate) ssh_config: PathBuf,
+    /// The ssh config of the harness's own commands: those as root share one connection per VM, the one `boot` opens.
+    harness_ssh: PathBuf,
     /// Whether the scenario is built. A test that only reads holds it for
     /// reading, one that runs alone for writing (README.md, How they are
     /// written).
@@ -120,7 +122,15 @@ impl Vms {
             containers.push(container);
         }
         let ssh_config_path = work.path().join("ssh_config");
-        fs::write(&ssh_config_path, ssh_config)?;
+        fs::write(&ssh_config_path, &ssh_config)?;
+        let harness_ssh = work.path().join("harness_ssh");
+        fs::write(
+            &harness_ssh,
+            format!(
+                "{ssh_config}Match user root\n  ControlPath {}/%C\n",
+                work.path().display()
+            ),
+        )?;
 
         let mut vms = Self {
             bin,
@@ -132,6 +142,7 @@ impl Vms {
             times: Mutex::default(),
             version,
             ssh_config: ssh_config_path,
+            harness_ssh,
             containers,
             _work: work,
         };
@@ -143,6 +154,20 @@ impl Vms {
             let kernel = vms.ssh(vm, "uname -r")?;
             eprintln!("{vm}: {os}, Linux {}", kernel.trim());
         }
+        // Opened here, with no output: a master that one of the harness's commands started would keep that command's pipes open.
+        for vm in NAMES {
+            let started = Command::new("ssh")
+                .arg("-F")
+                .arg(&vms.harness_ssh)
+                .args(["-M", "-N", "-f", &format!("root@{vm}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !started.success() {
+                return Err(format!("no master connection to root@{vm}").into());
+            }
+        }
         Ok(vms)
     }
 
@@ -151,7 +176,7 @@ impl Vms {
     pub(crate) fn copy(&self, vm: &str, files: &[PathBuf], dest: &str) -> Result<(), Failed> {
         run(Command::new("scp")
             .args(["-q", "-F"])
-            .arg(&self.ssh_config)
+            .arg(&self.harness_ssh)
             .args(files)
             .arg(format!("{vm}:{dest}")))?;
         Ok(())
@@ -170,7 +195,7 @@ impl Vms {
     fn ssh_with_input(&self, target: &str, script: &str, input: &str) -> Result<String, Failed> {
         let mut child = Command::new("ssh")
             .arg("-F")
-            .arg(&self.ssh_config)
+            .arg(&self.harness_ssh)
             .args([target, script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
