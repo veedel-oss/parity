@@ -288,7 +288,7 @@ parity: invalid target '-oProxyCommand=x': a target must not start with '-'
     Ok(())
 }
 
-/// The CLI waits 30 seconds for ssh. All answers are there, so the run succeeds.
+/// The CLI waits 10 seconds for ssh. All answers are there, so the run succeeds.
 fn session_stays_open_at_the_end(vms: &Vms) -> Result<(), Failed> {
     let _stays = vms.change(
         "vm1",
@@ -301,7 +301,7 @@ fn session_stays_open_at_the_end(vms: &Vms) -> Result<(), Failed> {
     )
     .run()?
     .exit(0)?
-    .line("vm1 did not end the session within 30 seconds, so parity ended ssh")?
+    .line("vm1 did not end the session within 10 seconds, so parity ended ssh")?
     .own_lines(str![[r#"
 vm1: collect mode running, parity-collect VERSION (protocol 1.0)
 
@@ -332,7 +332,7 @@ fn no_stand_in(name: &str) -> String {
     format!("rm -f /usr/local/bin/{name}; pkill -x {name}; true")
 }
 
-/// All answers are there, so the report comes: 30 seconds after the CLI asked vm1 for the end, and although vm2 ends without a `Bye`.
+/// All answers are there, so the report comes: 10 seconds after the CLI asked vm1 for the end, and although vm2 ends without a `Bye`.
 fn no_bye(vms: &Vms) -> Result<(), Failed> {
     let undo = no_stand_in("stand-in-no-bye");
     let _silent = vms.change(
@@ -349,10 +349,10 @@ fn no_bye(vms: &Vms) -> Result<(), Failed> {
         .parity(&format!(
             "compare targets --become none --check filesystem --parity-collect-path /usr/local/bin/stand-in-no-bye {OUTSIDE} --exclude /scenario root@vm1 root@vm2"
         ))
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(60))
         .run()?;
     out.exit(0)?
-        .line("vm1 did not end the session within 30 seconds, so parity ended ssh")?
+        .line("vm1 did not end the session within 10 seconds, so parity ended ssh")?
         .line("parity-collect on vm2 ended with exit status 0; see the messages above; every answer was there before")?
         .line_matching("^Files below /: identical$")?;
     Ok(())
@@ -395,7 +395,7 @@ parity: unexpected answer from vm2: ChunkEnd
     Ok(())
 }
 
-/// What a working target does at once has 30 seconds, here the answer to a ping and the hello after sudo.
+/// What a working target does at once has 10 seconds, here the answer to a ping and the hello after sudo.
 fn silent_at_once(vms: &Vms) -> Result<(), Failed> {
     let undo = no_stand_in("stand-in-silent");
     let _stops = vms.change(
@@ -427,11 +427,11 @@ EOF"#,
         (run("vm2"), vm1.join().expect("thread panicked"))
     });
     no_hello?.exit(2)?.own_lines(str![[r#"
-parity: no answer from vm2 within 30 seconds: the connection is dead, or parity-collect hangs there or was killed
+parity: no answer from vm2 within 10 seconds: the connection is dead, or parity-collect hangs there or was killed
 
 "#]])?;
     no_pong?.exit(2)?.own_lines(str![[r#"
-parity: no answer from vm1 within 30 seconds: the connection is dead, or parity-collect hangs there or was killed
+parity: no answer from vm1 within 10 seconds: the connection is dead, or parity-collect hangs there or was killed
 
 "#]])?;
     Ok(())

@@ -437,7 +437,7 @@ fn drain(output: impl Read, hostname: &str) -> Option<Error> {
 
 // How long a target may take for what it does at once: the hello after sudo or su, the answer to a ping, and the end of a session with the one of
 // ssh (docs/decisions.md, Reading the target).
-const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
 fn no_end(hostname: &str) -> String {
     format!(
@@ -1329,11 +1329,11 @@ mod tests {
     fn texts_of_the_limits() {
         assert_eq!(
             no_end("web2"),
-            "web2 did not end the session within 30 seconds, so parity ended ssh"
+            "web2 did not end the session within 10 seconds, so parity ended ssh"
         );
         assert_eq!(
             no_answer("web2").0,
-            "no answer from web2 within 30 seconds: the connection is dead, or parity-collect hangs there or was killed"
+            "no answer from web2 within 10 seconds: the connection is dead, or parity-collect hangs there or was killed"
         );
     }
 

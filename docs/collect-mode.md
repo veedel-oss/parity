@@ -132,4 +132,4 @@ While collect mode works on a request, it sends `Alive` when its last message is
 
 The CLI gives up on a target that sends nothing for 10 minutes, also in the middle of a message, and the run ends with an error. The time starts with the hello and again with everything that comes, and it counts only while the CLI waits for this target. A password prompt comes before the hello, so it can wait as long as it needs. The error of `--max-time` can come before and names no target, but the lines on stderr, one after each silent minute, name it in any case. Why both limits: [decisions.md](decisions.md#reading-the-target).
 
-The hello after sudo or su, the answer to a ping and the end of a session have 30 seconds, as collect mode does all three at once.
+The hello after sudo or su, the answer to a ping and the end of a session have 10 seconds, as collect mode does all three at once.
