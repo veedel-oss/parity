@@ -614,8 +614,7 @@ fn two_sessions_on_a_slow_target(vms: &Vms) -> Result<(), Failed> {
     let _sudo = sudoers_rule(vms, "tester ALL = NOPASSWD: ALL")?;
     let _slow = vms.change("vm1", SLOW_SSHD.0, SLOW_SSHD.1)?;
     let before = logins(vms, "tester")?;
-    // vm1 last: its session for the packages then follows the one of sudo without the login of vm2 between them. Not the scenario, with its
-    // sensitive file.
+    // vm1 last: its session for the packages then follows the one of sudo without the login of vm2 between them.
     let command = format!("compare targets {OUTSIDE} --exclude /scenario vm2 vm1");
     let out = vms.parity(&command).password("testerpw").run()?;
     out.line_matching("^Result: (identical|differences found)$")?;

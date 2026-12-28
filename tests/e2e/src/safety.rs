@@ -34,7 +34,6 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
 /// relatime updates access times older than a day, so they are set back
 /// first: then any read would show.
 fn access_times_unchanged(vms: &Vms) -> Result<(), Failed> {
-    // Its files are sensitive only by the options of the report tests.
     let files = "/etc /etc/adduser.conf /etc/debian_version /usr/share/doc";
     access_times_after(vms, "packages,filesystem", files)?;
     // Only dpkg-query changes those of its database.

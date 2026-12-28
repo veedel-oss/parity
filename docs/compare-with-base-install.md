@@ -30,12 +30,12 @@ For scripts, `--format json` prints the same result as JSON. The exit code is 0 
 
 - **Packages**: packages only on the legacy target were installed on top of the base. A different version usually means the legacy target is not up to date, or the base is newer; update both or compare against a base from the same point release.
 - **Files only on the legacy target**: added configuration, local scripts, data. A directory that exists on one side only is shown once, with the number of entries below it.
-- **Changed files**: type, mode, owner, group, size, link target and content are compared. Text files below `/etc` and the paths of `--diff-path` get a unified diff. A directory with changes below it is listed as changed, with the number of differences below it. Modification times are not compared unless you add `--with-mtime`.
-- **Skipped on purpose**: sensitive paths such as `/etc/shadow` or SSH host keys are compared by type, mode, owner and group only. Their content never leaves the target. Files above the hash size limit (`--max-hash-size`, default 64M) are compared by metadata only.
+- **Changed files**: type, mode, owner, group, size, link target and content are compared. Text files below `/etc` and the paths of `--diff-path` get a unified diff, also those with secrets, such as `/etc/shadow` or a private key: leave them out with `--exclude` before you share a report. A directory with changes below it is listed as changed, with the number of differences below it. Modification times are not compared unless you add `--with-mtime`.
+- **Skipped on purpose**: files above the hash size limit (`--max-hash-size`, default 64M) are compared by metadata only.
 - **Changed during the run**: files that changed, vanished or became another type before Parity hashed them, such as databases in use. Only files with the same size on both targets are hashed, so a file with different sizes, such as a log, is not listed here even if it changed. Run the comparison again to see which differences stay.
 - Owners and groups are compared as numeric UIDs and GIDs. System users created in a different order get different numbers and show up as differences.
 
-Expected differences between any two installations: SSH host keys (sensitive, skipped), `/etc/hostname`, `/etc/hosts`, `/etc/machine-id`, network configuration, `/var/lib/dpkg` and `/var/lib/apt` state files.
+Expected differences between any two installations: SSH host keys, `/etc/shadow`, as each password hash has a salt of its own, `/etc/hostname`, `/etc/hosts`, `/etc/machine-id`, network configuration, `/var/lib/dpkg` and `/var/lib/apt` state files.
 
 ## Tested
 

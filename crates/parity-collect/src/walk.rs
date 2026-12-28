@@ -9,7 +9,6 @@ use parity_proto::{Entry, FileKind, HashState, MAX_ENTRIES, Response, WalkReques
 
 use crate::fs::{self, KnownFs, OpenError};
 use crate::output::Output;
-use crate::sensitive::Sensitive;
 use crate::{path, sys};
 
 pub(crate) const MAX_EXCLUDES: usize = 4096;
@@ -19,12 +18,7 @@ const CLOSED_CHECK: usize = 32;
 
 // Walks for a request that `check` accepted, with the excludes it returned. Returns only write errors and the end of the
 // session; problems with the file system are reported over `out`.
-pub(crate) fn walk(
-    req: &WalkRequest,
-    excludes: RuleSet,
-    sensitive: &Sensitive,
-    out: &mut Output<'_>,
-) -> io::Result<()> {
+pub(crate) fn walk(req: &WalkRequest, excludes: RuleSet, out: &mut Output<'_>) -> io::Result<()> {
     let batch_size = match req.batch_size {
         0 => DEFAULT_BATCH,
         n => (n as usize).min(MAX_ENTRIES),
@@ -32,7 +26,6 @@ pub(crate) fn walk(
     let mut w = Walker {
         req,
         excludes,
-        sensitive,
         batch: Vec::with_capacity(batch_size),
         batch_size,
         hash_buf: vec![0; fs::HASH_BUF],
@@ -56,7 +49,6 @@ pub(crate) fn check(req: &WalkRequest) -> Result<RuleSet, String> {
 struct Walker<'a, 'b> {
     req: &'a WalkRequest,
     excludes: RuleSet,
-    sensitive: &'a Sensitive,
     batch: Vec<Entry>,
     batch_size: usize,
     // Reused for every file that is hashed.
@@ -111,10 +103,8 @@ impl Walker<'_, '_> {
             Ok(st) => st,
             Err(e) => return self.error(start, e),
         };
-        let covered = self.sensitive.matches(start, true);
-        let e = self.entry(start.to_vec(), &st, covered);
-        self.push(e)?;
-        self.descend(fd, start, covered, &mut KnownFs::of(st.st_dev))
+        self.push(entry(start.to_vec(), &st))?;
+        self.descend(fd, start, &mut KnownFs::of(st.st_dev))
     }
 
     // Nothing for a path that vanished or a missing start.
@@ -131,7 +121,6 @@ impl Walker<'_, '_> {
         name: &CStr,
         p: Vec<u8>,
         excluded: Decision,
-        parent: Option<bool>,
         known: &mut KnownFs,
     ) -> io::Result<()> {
         let st = match sys::fstatat(dir, name) {
@@ -146,14 +135,13 @@ impl Walker<'_, '_> {
         if excluded.of(is_dir) == Some(true) {
             return self.step();
         }
-        let covered = self.sensitive.matches_below(parent, &p, is_dir);
-        let mut e = self.entry(p, &st, covered);
+        let mut e = entry(p, &st);
         match e.kind {
-            FileKind::Symlink if self.reveals(e.sensitive) => {
+            FileKind::Symlink => {
                 e.link_target = sys::readlinkat(dir, name).ok();
             }
             FileKind::Regular if self.req.hash => {
-                e.hash = self.hash(dir, name, &st, e.sensitive, known)?;
+                e.hash = self.hash(dir, name, &st, known)?;
             }
             _ => {}
         }
@@ -167,31 +155,23 @@ impl Walker<'_, '_> {
             Err(e) => return self.report(&p, unless_vanished(e)),
         };
         if known.holds(st.st_dev) {
-            return self.descend(fd, &p, covered, known);
+            return self.descend(fd, &p, known);
         }
         // Another file system: known by the device of the open directory, not by that of the name, which can be another by now.
         match sys::fstat(fd.as_fd()) {
-            Ok(st) => self.descend(fd, &p, covered, &mut KnownFs::of(st.st_dev)),
+            Ok(st) => self.descend(fd, &p, &mut KnownFs::of(st.st_dev)),
             Err(e) => self.error(&p, e),
         }
     }
 
-    // `covered`: whether a sensitive pattern covers the directory `p`. `known`: the file system of `fd` or of a directory above it that
-    // is still open.
-    fn descend(
-        &mut self,
-        fd: OwnedFd,
-        p: &[u8],
-        covered: bool,
-        known: &mut KnownFs,
-    ) -> io::Result<()> {
+    // `known`: the file system of `fd` or of a directory above it that is still open.
+    fn descend(&mut self, fd: OwnedFd, p: &[u8], known: &mut KnownFs) -> io::Result<()> {
         let (dir, names) = match sys::Dir::read(fd, &mut |n| self.out.step(n, sys::NAMES_CHECK))? {
             Ok(x) => x,
             Err(e) => return self.error(p, e),
         };
         // Asked once for the directory: no rule reaches into most of them, and then no child is matched against the rules.
         let excludable = self.excludes.may_cover_at_or_below(p);
-        let sensitive = self.sensitive.decides_below(covered, p);
         for name in names {
             let child = path::join(p, name.as_bytes());
             // Excluded as a file and as a directory, the kind does not matter: skip it unstat'ed, as a mount point whose server is gone would hang.
@@ -211,39 +191,9 @@ impl Walker<'_, '_> {
                 self.error(&child, "path too long")?;
                 continue;
             }
-            self.visit(dir.as_fd(), &name, child, excluded, sensitive, known)?;
+            self.visit(dir.as_fd(), &name, child, excluded, known)?;
         }
         Ok(())
-    }
-
-    // Whether an entry shows more than its kind, owner and mode.
-    fn reveals(&self, sensitive: bool) -> bool {
-        !sensitive || self.req.sensitive.metadata
-    }
-
-    // Without link target and hash, which need the parent directory (`visit`). `covered`: whether a sensitive pattern covers `p`.
-    fn entry(&self, p: Vec<u8>, st: &libc::stat, covered: bool) -> Entry {
-        let kind = sys::file_kind(st.st_mode);
-        let sensitive = covered || self.sensitive.is_link_of_sensitive(st);
-        let reveal = self.reveals(sensitive);
-        let state = sys::file_state(st);
-        Entry {
-            kind,
-            mode: st.st_mode & 0o7777,
-            uid: st.st_uid,
-            gid: st.st_gid,
-            size: reveal.then_some(state.size),
-            mtime: reveal.then_some(state.mtime),
-            // They only show a change between the walk and the hash, and a sensitive file is never hashed.
-            ctime: (!sensitive).then_some(state.ctime),
-            ino: (!sensitive).then_some(state.ino),
-            link_target: None,
-            rdev: (reveal && matches!(kind, FileKind::CharDevice | FileKind::BlockDevice))
-                .then_some(st.st_rdev),
-            hash: HashState::None,
-            sensitive,
-            path: p,
-        }
     }
 
     // The hash of the regular file `name` in `dir`. The error comes from the checkpoints while a large file is read.
@@ -252,14 +202,8 @@ impl Walker<'_, '_> {
         dir: BorrowedFd<'_>,
         name: &CStr,
         st: &libc::stat,
-        sensitive: bool,
         known: &mut KnownFs,
     ) -> io::Result<HashState> {
-        // Never for sensitive paths, not even with the metadata opt-in: XXH3 is not built to be hard to reverse, so the hash of a
-        // short secret could give the secret away.
-        if sensitive {
-            return Ok(HashState::Withheld);
-        }
         let max = self.req.max_hash_size;
         if st.st_size.cast_unsigned() > max {
             return Ok(HashState::TooLarge);
@@ -272,6 +216,26 @@ impl Walker<'_, '_> {
         };
         let hash = fs::hash(&mut file, max, &mut self.hash_buf, self.out)?;
         Ok(hash.map_or_else(hash_error, HashState::Xxh3))
+    }
+}
+
+// Without link target and hash, which need the parent directory (`Walker::visit`).
+fn entry(p: Vec<u8>, st: &libc::stat) -> Entry {
+    let kind = sys::file_kind(st.st_mode);
+    let state = sys::file_state(st);
+    Entry {
+        path: p,
+        kind,
+        mode: st.st_mode & 0o7777,
+        uid: st.st_uid,
+        gid: st.st_gid,
+        size: state.size,
+        mtime: state.mtime,
+        ctime: state.ctime,
+        ino: state.ino,
+        link_target: None,
+        rdev: matches!(kind, FileKind::CharDevice | FileKind::BlockDevice).then_some(st.st_rdev),
+        hash: HashState::None,
     }
 }
 

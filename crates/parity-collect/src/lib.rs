@@ -18,7 +18,6 @@ mod fs;
 mod hold;
 mod output;
 mod path;
-mod sensitive;
 pub mod session;
 mod sys;
 mod walk;

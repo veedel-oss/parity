@@ -18,8 +18,8 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
 
 /// What any two installs differ in (docs/compare-with-base-install.md), the
 /// DHCP lease up to Debian 11 and the sudo lecture records of other tests.
-const EXCLUDES: &str = "--exclude /etc/machine-id --exclude /etc/ssh --exclude /var/lib/cloud \
-    --exclude /var/lib/dhcp --exclude /var/lib/sudo";
+const EXCLUDES: &str = "--exclude /etc/machine-id --exclude /etc/ssh --exclude /etc/shadow \
+    --exclude /etc/shadow- --exclude /var/lib/cloud --exclude /var/lib/dhcp --exclude /var/lib/sudo";
 
 fn compare(vms: &Vms) -> Run<'_> {
     vms.parity(&format!("compare targets {EXCLUDES} vm1 vm2"))
@@ -27,11 +27,7 @@ fn compare(vms: &Vms) -> Run<'_> {
 }
 
 fn identical(vms: &Vms) -> Result<(), Failed> {
-    compare(vms)
-        .run()?
-        .exit(0)?
-        .line("Result: identical")?
-        .line_starting("  /etc/shadow: sensitive path")?;
+    compare(vms).run()?.exit(0)?.line("Result: identical")?;
     Ok(())
 }
 

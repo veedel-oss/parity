@@ -154,19 +154,19 @@
         "path": "/",
         "presence": "both",
         "type": "directory",
-        "differences_below": 34
+        "differences_below": 33
       },
       {
         "path": "/scenario",
         "presence": "both",
         "type": "directory",
-        "differences_below": 34
+        "differences_below": 33
       },
       {
         "path": "/scenario/main",
         "presence": "both",
         "type": "directory",
-        "differences_below": 34
+        "differences_below": 33
       },
       {
         "path": "/scenario/main/app",
@@ -438,18 +438,6 @@
         "entries_below": 1
       },
       {
-        "path": "/scenario/main/secret.key",
-        "presence": "both",
-        "type": "file",
-        "changes": [
-          {
-            "field": "mode",
-            "a": "0600",
-            "b": "0640"
-          }
-        ]
-      },
-      {
         "path": "/scenario/main/special",
         "presence": "both",
         "type": "directory",
@@ -662,16 +650,7 @@
         ]
       }
     ],
-    "skipped": [
-      {
-        "path": "/scenario/main/hardlink.key",
-        "reason": "sensitive path, content not compared"
-      },
-      {
-        "path": "/scenario/main/secret.key",
-        "reason": "sensitive path, content not compared"
-      }
-    ],
+    "skipped": [],
     "changed_during_run": [],
     "errors": []
   }

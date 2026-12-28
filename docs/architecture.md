@@ -69,7 +69,7 @@ A key with a forced command can limit a root login to collect mode. With `--beco
 
 With sudo, a sudoers rule can limit what an SSH user may do as root to collect mode. With sudo or su the CLI runs two commands with a new nonce each time, `parity-collect hold <nonce>` as the SSH user, then `sudo -- <path> attach <pid> <nonce>` or `su -c '<path> attach <pid> <nonce>' root`, so a fixed forced command cannot stand in for them. `<path>` is the one the CLI uses for every session (see Version and path), by default `/usr/bin/parity-collect`, where the package installs it. A rule with that path, such as `<user> ALL = /usr/bin/parity-collect attach *`, allows the user nothing else as root, unless another rule allows more, such as Debian's for the group `sudo`. The `*` matches any arguments, also across spaces (sudoers(5)); collect mode accepts only a PID and a nonce after `attach` and checks the holder ([collect-mode.md](collect-mode.md#attaching)).
 
-Either way such a login can read as root what collect mode sends: the content of every regular file up to 64 MiB that is neither sensitive nor on a pseudo file system, such as `/etc/sudoers` or `/root/.bash_history`. For it the built-in sensitive list is the only boundary, while for a user who can become root it only keeps secrets out of reports ([decisions.md](decisions.md#reading-the-target)).
+Either way such a login can read as root what collect mode sends: the content of every regular file up to 64 MiB that is not on a pseudo file system, such as `/etc/shadow` or a private key. So it equals root for reading: a key or a rule like these keeps the login from changing the target, not from its secrets.
 
 ### Sessions over one connection
 
@@ -164,7 +164,7 @@ Packages are matched by name and architecture. A package differs if it is on one
 
 ### Files
 
-`--check filesystem` walks the whole file system from `/`. It leaves out the paths that the patterns of `DEFAULT_FS_EXCLUDES` in [default.rs](../crates/parity-analyze/src/default.rs) cover, followed by those of `--exclude`, so a `!` in `--exclude` can lift a default ([collect-mode.md](collect-mode.md#patterns-and-sensitive-paths)).
+`--check filesystem` walks the whole file system from `/`. It leaves out the paths that the patterns of `DEFAULT_FS_EXCLUDES` in [default.rs](../crates/parity-analyze/src/default.rs) cover, followed by those of `--exclude`, so a `!` in `--exclude` can lift a default ([collect-mode.md](collect-mode.md#patterns)).
 
 The comparison has three steps:
 
@@ -189,15 +189,15 @@ A directory present on one side only is reported once, with the number of entrie
 
 Only a regular file that has the same size on both targets is hashed: of any other file the walk already shows that it differs. So a file on one target only is never read, however large it is. The same size alone never counts as the same content.
 
-The CLI sends the paths in lists of up to 512 KiB, or less if long sensitive patterns leave less room in a request, so a file does not cost a round trip, and both targets hash at the same time.
+The CLI sends the paths in lists of up to 512 KiB, so a file does not cost a round trip, and both targets hash at the same time.
 
 The content hash is XXH3-128 (`xxhash-rust`), which is not a cryptographic hash. Parity compares the same path on two targets whose root it trusts anyway: whoever can change `/etc` or `/usr` can also change what collect mode reports. The chance that two different files at one path get the same 128-bit hash by accident is about 2⁻¹²⁸. XXH3 is much faster than SHA-256 and needs no further crates on the root side.
 
-It does not resist deliberately crafted collisions: someone who can write a file on one target could shape it to hash like the file on the other, and Parity would report both as identical. Parity is therefore no integrity checker. Hashes of sensitive paths are never sent (see [decisions.md](decisions.md#reading-the-target)). For a file whose hashes differ, the report shows the first 6 bytes of both.
+It does not resist deliberately crafted collisions: someone who can write a file on one target could shape it to hash like the file on the other, and Parity would report both as identical. Parity is therefore no integrity checker. For a file whose hashes differ, the report shows the first 6 bytes of both.
 
 ### Content diffs
 
-Only regular files get a content diff: those whose sizes or hashes differ, that the patterns of `DEFAULT_DIFF_PATHS` in [default.rs](../crates/parity-analyze/src/default.rs) (`/etc`, where the configuration is) or of `--diff-path` cover, that are not sensitive and not larger than `--max-diff-size` or `--max-hash-size` on either side, and at most 64 MiB, the limit of `ReadFile`. The CLI fetches their contents from both targets in parallel. It sends up to 32 KiB of requests before it reads the answers, so a file does not cost a round trip, and compares each pair of files as soon as both arrived, so only a few are in memory. Text, that is valid UTF-8 without NUL bytes, gets a unified diff; anything else is reported as binary. Outside the diff paths, a file that differs in content shows only the change of its size or hash, without a reason for the missing diff: the report lists the diff paths once, after the excludes, and JSON has them in `diff_paths`.
+Only regular files get a content diff: those whose sizes or hashes differ, that the patterns of `DEFAULT_DIFF_PATHS` in [default.rs](../crates/parity-analyze/src/default.rs) (`/etc`, where the configuration is) or of `--diff-path` cover, that are not larger than `--max-diff-size` or `--max-hash-size` on either side, and at most 64 MiB, the limit of `ReadFile`. The CLI fetches their contents from both targets in parallel. It sends up to 32 KiB of requests before it reads the answers, so a file does not cost a round trip, and compares each pair of files as soon as both arrived, so only a few are in memory. Text, that is valid UTF-8 without NUL bytes, gets a unified diff; anything else is reported as binary. Outside the diff paths, a file that differs in content shows only the change of its size or hash, without a reason for the missing diff: the report lists the diff paths once, after the excludes, and JSON has them in `diff_paths`.
 
 ### Files that change during the run
 
@@ -258,7 +258,6 @@ The commands and options are fixed for the first release: renaming or removing o
 | --- | --- |
 | `--parity-collect-path` | follows rsync's `--rsync-path`, with the name of the binary it points to |
 | `--with-mtime`, not `--compare-mtime` | the option does not repeat the command |
-| `--reveal-sensitive-metadata` | says in its name that it discloses something, since a size can give away the length of a secret; it never includes the hash |
 | `--color WHEN` | named and valued as in `ls`, `grep` and `git`: `auto`, `always`, `never`; the value is required, so `--color always` works as `--format json` does, where GNU tools need `--color=always` |
 | `--diff-path`, not `--diff` | next to `--no-diff`, a `--diff` that takes a pattern would read as its opposite |
 | `--max-time TIME` | named as in `curl`; the suffix `s`, `m` or `h` is required, since a number alone could mean seconds or minutes |

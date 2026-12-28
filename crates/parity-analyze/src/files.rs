@@ -7,8 +7,8 @@ use std::sync::mpsc::{Receiver, sync_channel};
 
 use parity_proto::pattern::{Rule, RuleSet};
 use parity_proto::{
-    Entry, ErrorKind, FileKind, FileState, HashFilesRequest, HashResult, MAX_REQUEST_FRAME,
-    ReadFileRequest, Request, SensitivePolicy, WalkRequest, hex,
+    Entry, ErrorKind, FileKind, FileState, HashFilesRequest, HashResult, ReadFileRequest,
+    WalkRequest, hex,
 };
 use serde::Serialize;
 
@@ -22,7 +22,6 @@ pub(crate) const ROOT: &[u8] = b"/";
 pub(crate) struct FileOptions {
     pub excludes: Vec<Vec<u8>>,
     pub max_hash_size: u64,
-    pub sensitive: SensitivePolicy,
     pub compare_mtime: bool,
     pub diff_paths: DiffPaths,
     pub max_content_size: u64,
@@ -119,7 +118,6 @@ pub(crate) enum Content {
     Diff { diff: String },
     Binary,
     TooLarge,
-    Sensitive,
     Unavailable { reason: String },
 }
 
@@ -416,30 +414,32 @@ fn compare_pair(x: &Entry, y: &Entry, opts: &FileOptions, report: &mut FileRepor
     }));
     changes.extend(change("uid", Some(x.uid), Some(y.uid), |v| v.to_string()));
     changes.extend(change("gid", Some(x.gid), Some(y.gid), |v| v.to_string()));
-    let size = files.then(|| change("size", x.size, y.size, |v| v.to_string()));
-    let size_differs = size.as_ref().is_some_and(Option::is_some);
-    changes.extend(size.flatten());
+    let size = files
+        .then(|| change("size", Some(x.size), Some(y.size), |v| v.to_string()))
+        .flatten();
+    let size_differs = size.is_some();
+    changes.extend(size);
     changes.extend(change("link target", link_target(x), link_target(y), show));
     if same_kind {
         changes.extend(change("device", x.rdev, y.rdev, device));
     }
     if opts.compare_mtime {
-        changes.extend(change("mtime", x.mtime, y.mtime, |(s, ns)| {
+        changes.extend(change("mtime", Some(x.mtime), Some(y.mtime), |(s, ns)| {
             format!("{s}.{ns:09}")
         }));
     }
 
     let mut states = None;
     if files {
-        match (x.state(), y.state()) {
-            (Some(a), Some(b)) if size_differs => diff.content_differs([a.size, b.size], opts),
-            (Some(a), Some(b)) if a.size <= opts.max_hash_size => states = Some([a, b]),
-            (Some(_), Some(_)) => report.skip(
+        if size_differs {
+            diff.content_differs([x.size, y.size], opts);
+        } else if x.size <= opts.max_hash_size {
+            states = Some([x.state(), y.state()]);
+        } else {
+            report.skip(
                 &x.path,
                 "larger than the hash size limit, content not compared",
-            ),
-            _ if size_differs => {}
-            _ => report.skip(&x.path, "sensitive path, content not compared"),
+            );
         }
     }
     let difference = (!diff.changes.is_empty()).then(|| {
@@ -491,8 +491,8 @@ fn compare_hashes(
                 pseudo = true;
                 continue;
             }
-            // Too large: it has grown. Sensitive: it is now a hard link to a sensitive file.
-            Ok(_) | Err((ErrorKind::TooLarge | ErrorKind::Sensitive, _)) => RunChange::Changed,
+            // Too large: it has grown.
+            Ok(_) | Err((ErrorKind::TooLarge, _)) => RunChange::Changed,
             Err((ErrorKind::NotFound, _)) => RunChange::Vanished,
             Err((ErrorKind::NotRegular, _)) => RunChange::OtherType,
             Err((_, message)) => {
@@ -601,7 +601,6 @@ pub(crate) fn compare<C: Client + Send>(
         excludes: opts.excludes.clone(),
         hash: false,
         max_hash_size: 0,
-        sensitive: opts.sensitive.clone(),
         batch_size: 0,
     };
     let targets = conns.each_ref().map(|c| c.hostname().to_string());
@@ -739,13 +738,9 @@ fn hash_pairs<C: Client + Send>(
     let request = |paths| HashFilesRequest {
         paths,
         max_size: opts.max_hash_size,
-        sensitive: opts.sensitive.clone(),
     };
-    // Every request holds the sensitive patterns too.
-    let empty = Request::HashFiles(request(vec![])).encode().len();
-    let max = HASH_BATCH.min(MAX_REQUEST_FRAME.saturating_sub(empty));
     let hash = |c: &mut C, sink: &mut dyn FnMut(HashResult)| {
-        batches(pairs, max).try_for_each(|batch| {
+        batches(pairs, HASH_BATCH).try_for_each(|batch| {
             let paths = batch.iter().map(|p| p.path.clone()).collect();
             c.hash_files(request(paths), &mut *sink)
         })
@@ -783,7 +778,6 @@ fn fetch_contents<C: Client + Send>(
         let reqs = paths.iter().map(|p| ReadFileRequest {
             path: p.clone(),
             max_size: opts.max_diffed_size(),
-            sensitive: opts.sensitive.clone(),
         });
         c.read_files(reqs, READ_AHEAD, &mut *sink)
     };
@@ -801,9 +795,6 @@ fn compare_contents(path: &[u8], a: FileResult, b: FileResult, targets: &[String
                 .map(|t| show(&[t.as_bytes(), b":", path].concat()));
             content_diff([&la, &lb], &a, &b)
         }
-        (Err((ErrorKind::Sensitive, _)), _) | (_, Err((ErrorKind::Sensitive, _))) => {
-            Content::Sensitive
-        }
         (Err((ErrorKind::TooLarge, _)), _) | (_, Err((ErrorKind::TooLarge, _))) => {
             Content::TooLarge
         }
@@ -815,14 +806,13 @@ fn compare_contents(path: &[u8], a: FileResult, b: FileResult, targets: &[String
 mod tests {
     use super::*;
     use crate::client::fake::{FakeConnection, entry};
-    use parity_proto::Response;
     use parity_proto::pattern::PatternError;
+    use parity_proto::{MAX_REQUEST_FRAME, Request, Response};
 
     fn opts() -> FileOptions {
         FileOptions {
             excludes: vec![],
             max_hash_size: 1 << 20,
-            sensitive: SensitivePolicy::default(),
             compare_mtime: false,
             diff_paths: DiffPaths::new(vec![b"/**".to_vec()]).unwrap(),
             max_content_size: 1 << 20,
@@ -844,23 +834,8 @@ mod tests {
         merge(a.into_iter(), b.into_iter(), o)
     }
 
-    // As collect mode sends a sensitive path without the metadata opt-in.
-    fn sensitive(path: &str) -> Entry {
-        Entry {
-            size: None,
-            mtime: None,
-            ctime: None,
-            ino: None,
-            sensitive: true,
-            ..f(path)
-        }
-    }
-
     fn sized(path: &str, size: u64) -> Entry {
-        Entry {
-            size: Some(size),
-            ..f(path)
-        }
+        Entry { size, ..f(path) }
     }
 
     // The differences whose contents are fetched.
@@ -903,7 +878,7 @@ mod tests {
         let t = || vec![d("/etc"), f("/etc/a"), f("/etc/b")];
         let m = run(t(), t(), &opts());
         assert!(!m.report.has_differences());
-        let state = f("/etc/a").state().unwrap();
+        let state = f("/etc/a").state();
         let pair = |path: &[u8]| Pair {
             path: path.to_vec(),
             states: [state; 2],
@@ -946,7 +921,7 @@ mod tests {
         let mut x = f("/etc/a");
         x.mode = 0o600;
         x.uid = 5;
-        x.mtime = Some((2, 0));
+        x.mtime = (2, 0);
         let m = run(
             vec![d("/etc"), x.clone()],
             vec![f("/etc"), f("/etc/a")],
@@ -955,7 +930,7 @@ mod tests {
         assert_eq!(fields(&m), ["type", "mode", "uid"]);
         let pair = Pair {
             path: b"/etc/a".to_vec(),
-            states: [x.state().unwrap(), f("/etc/a").state().unwrap()],
+            states: [x.state(), f("/etc/a").state()],
             difference: Some(1),
         };
         assert_eq!(m.pairs, [pair]);
@@ -964,7 +939,7 @@ mod tests {
         let mut o = opts();
         o.compare_mtime = true;
         let mut x = f("/etc/a");
-        x.mtime = Some((2, 0));
+        x.mtime = (2, 0);
         let m = run(vec![x], vec![f("/etc/a")], &o);
         assert_eq!(m.report.differences[0].changes[0].field, "mtime");
     }
@@ -997,7 +972,6 @@ mod tests {
             vec![
                 sized("/etc/big", (1 << 20) + 1),
                 sized("/etc/fits", 1 << 20),
-                sensitive("/etc/shadow"),
             ]
         };
         let m = run(t(), t(), &opts());
@@ -1010,39 +984,12 @@ mod tests {
             .collect();
         assert_eq!(
             skipped,
-            [
-                (
-                    "/etc/big",
-                    "larger than the hash size limit, content not compared"
-                ),
-                ("/etc/shadow", "sensitive path, content not compared"),
-            ]
+            [(
+                "/etc/big",
+                "larger than the hash size limit, content not compared"
+            ),]
         );
         assert_eq!(pair_paths(&m), ["/etc/fits"]);
-    }
-
-    // Also if it is sensitive on one target only, and with the metadata opt-in, where the sizes can differ.
-    #[test]
-    fn sensitive_files_are_never_read() {
-        let revealed = |size| Entry {
-            ctime: None,
-            ino: None,
-            sensitive: true,
-            ..sized("/etc/s", size)
-        };
-        for (a, b, expected, skipped) in [
-            (sensitive("/etc/s"), f("/etc/s"), vec![], 1),
-            (f("/etc/s"), sensitive("/etc/s"), vec![], 1),
-            (revealed(1), revealed(1), vec![], 1),
-            (revealed(1), revealed(2), vec!["size"], 0),
-            (revealed(1), sized("/etc/s", 2), vec!["size"], 0),
-        ] {
-            let m = run(vec![a], vec![b], &opts());
-            assert_eq!(fields(&m), expected);
-            assert_eq!(m.report.skipped.len(), skipped);
-            assert_eq!(m.pairs, []);
-            assert_eq!(fetched(&m.report), Vec::<&str>::new());
-        }
     }
 
     #[test]
@@ -1141,7 +1088,7 @@ mod tests {
     }
 
     fn state() -> FileState {
-        f("/etc/a").state().unwrap()
+        f("/etc/a").state()
     }
 
     fn failed(kind: ErrorKind) -> HashResult {
@@ -1201,7 +1148,6 @@ mod tests {
             (ErrorKind::NotFound, RunChange::Vanished),
             (ErrorKind::NotRegular, RunChange::OtherType),
             (ErrorKind::TooLarge, RunChange::Changed),
-            (ErrorKind::Sensitive, RunChange::Changed),
         ] {
             let r = hashed([failed(kind), Ok(([1; 16], state()))]);
             assert_eq!(changed(&r), [on("a", change)]);
@@ -1389,14 +1335,14 @@ mod tests {
         let mut x = d("/etc/a");
         x.link_target = Some(b"x".to_vec());
         let mut y = x.clone();
-        y.size = Some(2);
+        y.size = 2;
         y.link_target = Some(b"y".to_vec());
         let mut chr = e("/etc/c", FileKind::CharDevice);
         chr.rdev = Some(1);
         let mut blk = e("/etc/c", FileKind::BlockDevice);
         blk.rdev = Some(2);
         let mut t = f("/etc/t");
-        t.mtime = Some((2, 0));
+        t.mtime = (2, 0);
         let m = run(vec![x, chr, t], vec![y, blk, f("/etc/t")], &opts());
         assert_eq!(fields(&m), ["type"]);
     }
@@ -1497,7 +1443,7 @@ mod tests {
         assert!(c.contains(&("link target", "/srv", "-")), "{c:?}");
         let m = run(vec![d("/etc/l")], vec![link.clone()], &opts());
         assert!(fields(&m).contains(&"link target"));
-        // Withheld for a sensitive path.
+        // Could not be read.
         link.link_target = None;
         let m = run(vec![link], vec![d("/etc/l")], &opts());
         assert!(!fields(&m).contains(&"link target"));
@@ -1591,7 +1537,7 @@ mod tests {
                 _ => Ok(([n; 16], state())),
             };
             let text = move |p: &str| match p {
-                "/etc/s" => Err((ErrorKind::Sensitive, "sensitive".into())),
+                "/etc/s" => Err((ErrorKind::TooLarge, "large".into())),
                 _ => Ok(format!("{name}\n").into_bytes()),
             };
             target(name, entries, walk_errors, hash, text)
@@ -1616,7 +1562,7 @@ mod tests {
                 ("/etc", None),
                 ("/etc/a", Some(&diff("/etc/a"))),
                 ("/etc/gone", None),
-                ("/etc/s", Some(&Content::Sensitive)),
+                ("/etc/s", Some(&Content::TooLarge)),
                 ("/etc/size", Some(&diff("/etc/size"))),
                 ("/srv", None),
                 ("/var", None),
@@ -1693,25 +1639,10 @@ mod tests {
         }
     }
 
-    // The sensitive patterns leave 1 KiB of a request for the paths.
     #[test]
     fn requests_for_hashes_fit_in_a_frame() {
-        let pattern = [b"/".as_slice(), &[b'a'; 4087]].concat();
-        let o = FileOptions {
-            sensitive: SensitivePolicy {
-                extra: vec![pattern; 256],
-                metadata: false,
-            },
-            diff_paths: DiffPaths::new(vec![]).unwrap(),
-            ..opts()
-        };
-        let [mut a, mut b] = ["a", "b"].map(|t| target_with_files(t, 300));
-        compare([&mut a, &mut b], &o).unwrap();
-        for c in [a, b] {
-            assert_eq!(asked(&c)[0].len(), 300);
-            let sizes: Vec<_> = c.sent.iter().map(|r| r.encode().len()).collect();
-            assert!(sizes.iter().all(|&n| n <= MAX_REQUEST_FRAME), "{sizes:?}");
-        }
+        let (batch, frame) = (HASH_BATCH, MAX_REQUEST_FRAME);
+        assert!(batch + 1024 <= frame);
     }
 
     #[test]

@@ -35,7 +35,7 @@ Each target only needs `parity-collect`, a running SSH server and sudo or su. No
 
 **Connection:** the CLI uses your system's `ssh` client and your existing SSH setup (keys, agent, password, ssh config). Encryption and host verification come from SSH. If sudo or su asks for a password, you type it into your terminal; it never passes through Parity.
 
-**Access:** only users who can become root on a target can inspect it with Parity. Parity adds no access of its own. Secrets such as `/etc/shadow` or SSH host keys are left out of reports by default.
+**Access:** only users who can become root on a target can inspect it with Parity. Parity adds no access of its own. Reports can contain secrets: a file below `/etc` that differs is shown as a diff, also `/etc/shadow` or a private key. Leave such paths out with `--exclude`.
 
 **Content:** the collector hashes the files that have the same size on both targets with XXH3-128, a fast hash that is not cryptographic, and the CLI compares the hashes of the same path. A file of another size differs anyway, and a file on one target only is never read. That finds every accidental change, but it is no proof against tampering: someone who can write a file on one target could shape it to hash like the file on the other. Parity is not an integrity checker.
 
@@ -90,8 +90,6 @@ parity compare targets --become su host-a host-b
 | --- | --- |
 | `--check LIST` | What to compare, comma separated: `packages`, `filesystem`. Default: `packages,filesystem`. `filesystem` leaves out the [default excludes](crates/parity-analyze/src/default.rs) |
 | `--exclude PATTERN` | Path to leave out, with everything below it, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated |
-| `--sensitive PATTERN` | Further sensitive path, as a gitignore pattern that starts with '/', may be repeated |
-| `--reveal-sensitive-metadata` | Also report size, modification time and link target of sensitive paths. Their hash and content are never sent |
 | `--max-hash-size SIZE` | Larger files are compared by metadata only. Default: `64M` |
 | `--diff-path PATTERN` | Path whose changed files get a content diff, besides `/etc`, as a gitignore pattern that starts with '/' ('!/…' lifts one), may be repeated |
 | `--max-diff-size SIZE` | Larger files get no content diff, at most `64M`. Default: `1M` |
@@ -104,7 +102,7 @@ parity compare targets --become su host-a host-b
 | `--parity-collect-path PATH` | Absolute path of `parity-collect` on the targets, without symlinks. Default: `/usr/bin/parity-collect` |
 | `--ssh-config FILE`, `--ssh-option OPTION` | Passed on to ssh as `-F` and `-o` |
 
-`--exclude`, `--sensitive` and `--diff-path` take gitignore patterns, read as a `.gitignore` in the root directory of the target would be, each starting with `/`: `/**/.cache` is `.cache` at any depth, and the last pattern that matches decides, so `--exclude '!/var/log'` compares the logs the default excludes leave out. Below a path that a pattern covers, a `!` lifts nothing: `--diff-path '!/etc'` turns off the diffs of `/etc`, while `--diff-path '!/etc/ssl'` changes nothing. A `!` never lifts a built-in sensitive path. [Patterns](docs/collect-mode.md#patterns-and-sensitive-paths) lists the syntax and the patterns Parity refuses.
+`--exclude` and `--diff-path` take gitignore patterns, read as a `.gitignore` in the root directory of the target would be, each starting with `/`: `/**/.cache` is `.cache` at any depth, and the last pattern that matches decides, so `--exclude '!/var/log'` compares the logs the default excludes leave out. Below a path that a pattern covers, a `!` lifts nothing: `--diff-path '!/etc'` turns off the diffs of `/etc`, while `--diff-path '!/etc/ssl'` changes nothing. [Patterns](docs/collect-mode.md#patterns) lists the syntax and the patterns Parity refuses.
 
 Exit codes of `parity compare targets`, as with `diff`: 0 identical, 1 differences found, 2 error (the comparison could not be completed).
 
