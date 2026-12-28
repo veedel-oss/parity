@@ -4,7 +4,7 @@ The exact behaviour of collect mode, for reviewers. How it fits together is in [
 
 ## Requests and limits
 
-Every path from the CLI must be absolute and normalised: no empty, `.` or `..` components, no trailing slash, no NUL byte (`crates/parity-collect/src/path.rs`). Excludes and sensitive patterns are checked as [Patterns and sensitive paths](#patterns-and-sensitive-paths) describes.
+Every path from the CLI must be absolute and normalised: no empty, `.` or `..` components, no trailing slash, no NUL byte (`crates/parity-collect/src/path.rs`). Excludes are checked as [Patterns](#patterns) describes.
 
 | Limit | At most |
 | --- | --- |
@@ -12,7 +12,6 @@ Every path from the CLI must be absolute and normalised: no empty, `.` or `..` c
 | a pattern, after the spaces and tabs in front and the unescaped spaces at its end are removed | 4096 bytes |
 | a request frame | 1 MiB |
 | excludes of a walk | 4096 |
-| extra sensitive patterns | 256 |
 | entries in a batch | 1000 |
 | hashes in a batch | 500 |
 | a link target | 4096 bytes, so a batch always fits in a frame |
@@ -26,7 +25,7 @@ Paths are opened step by step from `/` with `openat` and `O_NOFOLLOW`, so a syml
 
 Files are opened with `O_NONBLOCK` and checked with `fstat` after opening, so a FIFO swapped in after the `stat` cannot block the walk.
 
-`HashFiles` and `ReadFile` make the same checks for each file: the path, the sensitive paths, the size limit, and that it is a regular file on no pseudo file system. `HashFiles` keeps the directory of the last file open, so that the files of one directory are opened without passing through the directories above it again. If opening a file there fails with a system error, for example because the file does not exist, it passes through them once more before it answers, since the directory may have been replaced.
+`HashFiles` and `ReadFile` make the same checks for each file: the path, the size limit, and that it is a regular file on no pseudo file system. `HashFiles` keeps the directory of the last file open, so that the files of one directory are opened without passing through the directories above it again. If opening a file there fails with a system error, for example because the file does not exist, it passes through them once more before it answers, since the directory may have been replaced.
 
 Files on pseudo file systems are never read, since reading them can block (`/proc/kmsg`) or have side effects: proc, sysfs, debugfs, tracefs, securityfs, cgroup, bpf, pstore, configfs, efivarfs, devpts and similar, detected with `fstatfs`: once for the file system of the start of a walk and for each one the walk enters at a directory, which stays open so that its device number names no other file system meanwhile, and for every file that is on another file system than these. The walk still lists them, with the hash state "pseudo file system".
 
@@ -36,9 +35,9 @@ The walk is depth first, with the names of each directory in byte order and one 
 
 A walk starts at one directory, `/` for the comparison. It is opened like any other path, so a symlink in it is never followed. If it is missing, the walk is empty. If it cannot be opened, for example because a component is a symlink or a file, the walk reports an error for it.
 
-## Patterns and sensitive paths
+## Patterns
 
-Excludes and sensitive paths are patterns in gitignore syntax (`crates/parity-proto/src/pattern/`). The CLI checks each pattern with that code before it connects, and collect mode checks every pattern again. The CLI decides the diff paths of `--diff-path` itself, with the same syntax. A list of patterns behaves like a `.gitignore` in the root directory of the target, with one rule of its own: every pattern starts with `/`, a negation with `!/`. Patterns and paths are matched as bytes, in time bounded by the length of the pattern times the length of the path.
+Excludes are patterns in gitignore syntax (`crates/parity-proto/src/pattern/`). The CLI checks each pattern with that code before it connects, and collect mode checks every pattern again. The CLI decides the diff paths of `--diff-path` itself, with the same syntax. A list of patterns behaves like a `.gitignore` in the root directory of the target, with one rule of its own: every pattern starts with `/`, a negation with `!/`. Patterns and paths are matched as bytes, in time bounded by the length of the pattern times the length of the path.
 
 | Pattern | Matches |
 | --- | --- |
@@ -56,7 +55,7 @@ Spaces and tabs in front of a pattern are removed, which Git does not do, and so
 
 The patterns are rules in order: the last rule that matches a path decides, a rule with `!` lifts it, any other covers it. A path is covered if it is, or if a directory above it is: below a covered directory nothing is lifted, as in Git. So `/a` and `!/a/file` leave `/a/file` covered, while `/a/*` and `!/a/b` lift `/a/b` with everything below it. No rule matches `/` itself.
 
-Some patterns that Git accepts are refused, so that a mistake shows as an error; most of them Git can never match. These are all of them, with the message the CLI shows as `invalid pattern '<pattern>': <message>`; collect mode answers `invalid exclude: <message>` or `invalid sensitive pattern: <message>`.
+Some patterns that Git accepts are refused, so that a mistake shows as an error; most of them Git can never match. These are all of them, with the message the CLI shows as `invalid pattern '<pattern>': <message>`; collect mode answers `invalid exclude: <message>`.
 
 | Pattern | Message | What Git does |
 | --- | --- | --- |
@@ -77,12 +76,6 @@ Some patterns that Git accepts are refused, so that a mistake shows as an error;
 A carriage return anywhere else in a pattern is a byte like any other.
 
 The CLI sends the default excludes ([default.rs](../crates/parity-analyze/src/default.rs)) first, then those of `--exclude` in the order given, so `--exclude '!/var/log'` lifts a default. If the start of a walk is covered, the walk is empty. A covered directory is neither listed nor opened, a covered file never read, hashed or sent. A name the excludes cover both as a file and as a directory is skipped without a `stat`, so an excluded mount point whose server is gone cannot hang the walk. For any other name the excludes decide after the `stat`, so that a pattern with a trailing `/` matches only directories. If that `stat` fails, the walk reports an error for the name, also when the excludes cover it as a file: as a directory it would be walked.
-
-A path is sensitive if the built-in list (`BUILTIN` in `crates/parity-collect/src/sensitive.rs`) or the patterns of `--sensitive` cover it. They are two sets of rules: a `!` in `--sensitive` lifts only the user's own patterns, never a built-in one, and the built-in list may hold no `!`.
-
-Collect mode never hashes or sends the content of a sensitive file, whatever the request says. The ctime and inode number only show whether a file changed before it was hashed, so a sensitive path has neither, also with the opt-in to more metadata.
-
-A hard link elsewhere to a sensitive file is sensitive too. At the first request that needs the sensitive paths, and again when a request brings other sensitive patterns, collect mode scans from `/` for the sensitive regular files and notes their device and inode, also of those with one link, so that a hard link made after the scan is found too, though not one to a file that only becomes sensitive after it. Every file is checked against them, also one with a single link: its sensitive name may have been replaced or removed since the scan. An ordinary file that gets the inode number of a noted file deleted during the session counts as sensitive too. The scan looks only at names that a pattern without `!` can reach: everything below a sensitive directory, and for a pattern with `**` as a name every directory below the names in front of it, so `/**/name` makes it read the whole file system. It has no limit and stops early only when the session is closed. A request that collect mode refuses as invalid starts no scan. It skips a directory it cannot open or read, a name it cannot stat and a path longer than 4096 bytes; a hard link to a sensitive file that lies only there is not recognised. The scan ignores the excludes, since a hard link outside an excluded directory to a sensitive file inside it must be found: an excluded mount point whose server is gone, which the walk skips without a stat, can make the scan hang.
 
 ## System calls
 
@@ -124,7 +117,7 @@ The CLI checks the binary itself, in the target's shell, before it starts it ([c
 
 ## End of a session
 
-Collect mode exits on the end of its input and on a failed write. During long work it also polls stdout for a hangup and ends the session then: after every file it read for a hash and every 16 MiB of one, before every name that the scan for hard links looks at, after every 4096 names while it reads a directory, and after every 32 names a walk looks at otherwise, as the poll costs as much as an entry whose file is not read. It also polls before every sign of life.
+Collect mode exits on the end of its input and on a failed write. During long work it also polls stdout for a hangup and ends the session then: after every file it read for a hash and every 16 MiB of one, after every 4096 names while it reads a directory, and after every 32 names a walk looks at otherwise, as the poll costs as much as an entry whose file is not read. It also polls before every sign of life.
 
 ## Signs of life
 

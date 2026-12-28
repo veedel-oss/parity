@@ -388,7 +388,7 @@ mod tests {
             b"/[^q]",
             b"!/a/file",
             b"!/a/b",
-            // Special cases of the built-in sensitive list and the default excludes.
+            // Names with special characters, and forms the default excludes use.
             b"/etc/ssh/ssh_host_*_key",
             b"/home/*/.ssh",
             b"/var/lib/*/tmp",

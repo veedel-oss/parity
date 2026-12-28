@@ -16,7 +16,7 @@ The tests take the static binaries built before: `PARITY_E2E_BIN` names the CLI,
 - A change to a VM is made with `vms.change(vm, setup, undo)`, which undoes it when the test ends, also when it fails; only in a test that runs alone or together. If it cannot be undone, the test fails, and so does every test after it.
 - After a test that runs alone, and after the last of the tests that run together, also one that failed, no `parity-collect` process, collect mode or holder, may be left on either VM, neither its own nor one of a test before it; the test fails otherwise.
 - The scenario of the expected reports ([scenario.sh](scenario.sh)) is a state a test asks for with its access: `ReadsScenario` builds it on both VMs, `AloneWithoutScenario` removes it. So the tests pass in any order and with any filter. If it cannot be built or removed, the test fails, and so does every test after it.
-- No output of parity may contain `SECRET`, what the sensitive files of the scenario hold; every run checks it.
+- No output of parity may contain a password of the VMs; every run checks it.
 
 ## What they cover
 
@@ -45,9 +45,8 @@ The tests take the static binaries built before: `PARITY_E2E_BIN` names the CLI,
     - with a conffile changed by hand
   - modification times, compared with `--with-mtime`
   - files above `--max-hash-size`, compared by metadata only
-  - `--exclude` patterns with `*`, `**`, `[...]` and `!`, `--sensitive` patterns with `*`, and a sensitive directory
+  - `--exclude` patterns with `*`, `**`, `[...]` and `!`
   - content diffs only for the files that `--diff-path` covers, with `*` and `!`
-- no report shows the content of a sensitive path, built in or added, or of a hard link to one, also with `--reveal-sensitive-metadata`
 - dpkg's journal
 - access times on ext4
 - the error of one target, which ends the run although the walk or `dpkg-query` goes on on the other

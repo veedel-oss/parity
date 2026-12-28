@@ -309,9 +309,6 @@ fn text_files(
             Some(Content::TooLarge) => {
                 let _ = writeln!(out, "    content differs, too large for a diff");
             }
-            Some(Content::Sensitive) => {
-                let _ = writeln!(out, "    content differs, sensitive path: no diff");
-            }
             Some(Content::Unavailable { reason }) => {
                 let _ = writeln!(
                     out,
@@ -415,9 +412,9 @@ mod tests {
             diff_paths: vec![],
             differences,
             skipped: vec![Skipped {
-                path: "/etc/shadow".into(),
-                raw_path: b"/etc/shadow".to_vec(),
-                reason: "sensitive".into(),
+                path: "/etc/large".into(),
+                raw_path: b"/etc/large".to_vec(),
+                reason: "too large".into(),
             }],
             changed_during_run: vec![],
             only_changed: 0,
@@ -545,7 +542,7 @@ mod tests {
         }
         assert_eq!(
             f["skipped"],
-            serde_json::json!([{"path": "/etc/shadow", "reason": "sensitive"}])
+            serde_json::json!([{"path": "/etc/large", "reason": "too large"}])
         );
         assert_eq!(f["changed_during_run"], serde_json::json!([]));
         assert!(f.get("only_changed").is_none());
@@ -749,18 +746,15 @@ Result: differences found
         });
         let mut parent = diff("/etc");
         parent.kind = "directory";
-        parent.differences_below = Some(5);
+        parent.differences_below = Some(4);
         parent.changes.clear();
         parent.content = None;
         let mut big = diff("/etc/big");
         big.changes = vec![content()];
         big.content = Some(Content::TooLarge);
-        let mut secret = diff("/etc/secret");
-        secret.changes = vec![content()];
-        secret.content = Some(Content::Sensitive);
         let err = io_error();
         let mut f = files(
-            vec![root, parent, diff("/etc/a"), big, many, only, secret],
+            vec![root, parent, diff("/etc/a"), big, many, only],
             vec![err],
         );
         f.excludes = vec!["/etc/skip".into(), "/etc/tmp".into()];
@@ -769,13 +763,13 @@ Result: differences found
             s,
             "Comparing host-a (a) with host-b (b)
 
-Files below /: 6 differences
+Files below /: 5 differences
 (- only on host-a, + only on host-b, ~ changed)
 
 + / (file)
     binary files differ
 
-~ /etc (directory, 5 differences below)
+~ /etc (directory, 4 differences below)
 
 ~ /etc/a (file)
     mode: 0644 -> 0600
@@ -794,12 +788,8 @@ Files below /: 6 differences
 
 - /etc/only (directory, 1 entry below)
 
-~ /etc/secret (file)
-    content: 1 -> 2
-    content differs, sensitive path: no diff
-
 Skipped on purpose (1):
-  /etc/shadow: sensitive
+  /etc/large: too large
 
 Excluded: /etc/skip, /etc/tmp
 
@@ -808,7 +798,7 @@ Errors (1):
 
 Summary:
          host-a (a)  host-b (b)  CHANGED
-  Files  1           1           4
+  Files  1           1           3
   Changed during the run: 0
   File errors: 1
 
@@ -999,7 +989,7 @@ Hint: many of these differences can be files of the packages that differ: make t
 \x1b[31m- /etc/old (file)\x1b[0m
 
 \x1b[1mSkipped on purpose (1):\x1b[0m
-  /etc/shadow: sensitive
+  /etc/large: too large
 
 \x1b[1mExcluded:\x1b[0m /tmp
 

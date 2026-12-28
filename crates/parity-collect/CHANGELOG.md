@@ -10,8 +10,7 @@ First release.
 - Sends the raw data the CLI compares: the metadata of every file, and the XXH3-128 content hash and the content of the files the CLI asks for.
 - Tells the CLI during long work that it is still working.
 - Read-only: Parity writes no files on the target; ssh, sudo and su leave their usual records there, such as login records, sudo's timestamp and their logs. Access times stay unchanged, symlinks are never followed and pseudo file systems never read.
-- Sensitive paths such as `/etc/shadow` and SSH host keys are sent with type, mode, owner and group only; their content and hash are never sent.
-- Excludes and sensitive paths are gitignore patterns that start with `/`, checked again in collect mode: the last pattern that matches decides, a `!` never lifts a built-in sensitive path, and an excluded directory is never opened.
+- Excludes are gitignore patterns that start with `/`, checked again in collect mode: the last pattern that matches decides, and an excluded directory is never opened.
 - Refuses to run as root if its binary or a directory above it does not belong to root, is writable by others (except a sticky directory) or has a POSIX ACL entry that lets a named user or group write, whatever the mask allows, or if the binary is writable by its group. It also refuses if it cannot read or parse the POSIX ACL of one of them.
 - A static binary for x86_64 Linux, built against musl. Supported and tested on Debian 10, 11, 12 and 13 (Linux 4.19 to 6.12).
 - A Debian package installs it as `/usr/bin/parity-collect`.

@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Write};
 use std::time::Duration;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use parity_proto::{Hello, SensitivePolicy};
+use parity_proto::Hello;
 
 mod client;
 mod color;
@@ -147,12 +147,6 @@ struct CompareArgs {
     /// Path to leave out, with everything below it, as a gitignore pattern that starts with '/' ('!/…' lifts an earlier one), may be repeated
     #[arg(long = "exclude", value_name = "PATTERN")]
     excludes: Vec<String>,
-    /// Further sensitive path, as a gitignore pattern that starts with '/', may be repeated
-    #[arg(long = "sensitive", value_name = "PATTERN")]
-    sensitive: Vec<String>,
-    /// Also report size, modification time and link target of sensitive paths (never their hash or content)
-    #[arg(long)]
-    reveal_sensitive_metadata: bool,
     /// Files larger than this are compared by metadata only (suffixes K, M, G)
     #[arg(long, value_name = "SIZE", default_value = "64M", value_parser = parse_size)]
     max_hash_size: u64,
@@ -360,18 +354,9 @@ fn file_options(a: &CompareArgs) -> Result<Option<FileOptions>> {
         .chain(a.diff_paths.iter().map(String::as_str))
         .map(files::check_pattern)
         .collect::<Result<_>>()?;
-    let extra = a
-        .sensitive
-        .iter()
-        .map(|r| files::check_pattern(r))
-        .collect::<Result<_>>()?;
     Ok(Some(FileOptions {
         excludes,
         max_hash_size: a.max_hash_size,
-        sensitive: SensitivePolicy {
-            extra,
-            metadata: a.reveal_sensitive_metadata,
-        },
         compare_mtime: a.with_mtime,
         diff_paths: DiffPaths::new(if a.no_diff { vec![] } else { diff_paths })?,
         max_content_size: a.max_diff_size,
@@ -667,9 +652,6 @@ mod tests {
                 .contains("invalid pattern 'srv'")
         );
 
-        let o = options(&["--sensitive", "/b", "--sensitive", "!/a"]).unwrap();
-        assert_eq!(o.sensitive.extra, [b"/b".to_vec(), b"!/a".to_vec()]);
-
         assert!(options(&["--check", "packages"]).is_none());
     }
 
@@ -803,8 +785,8 @@ mod tests {
         }
         // --become, --ssh-config and --ssh-option on three commands,
         // --parity-collect-path, --max-time, --format and --color on two and
-        // 9 options of compare targets only, for each of the three shells.
-        assert_eq!(checked, 3 * (3 * 3 + 4 * 2 + 9));
+        // 7 options of compare targets only, for each of the three shells.
+        assert_eq!(checked, 3 * (3 * 3 + 4 * 2 + 7));
     }
 
     #[test]

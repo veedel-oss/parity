@@ -14,25 +14,10 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
     ("text", Access::ReadsScenario, text),
     ("json", Access::ReadsScenario, json),
     ("reverse", Access::ReadsScenario, reverse),
-    (
-        "sensitive_metadata",
-        Access::ReadsScenario,
-        sensitive_metadata,
-    ),
     ("mtime", Access::ReadsScenario, mtime),
     ("max_hash_size", Access::ReadsScenario, max_hash_size),
     ("patterns", Access::ReadsScenario, patterns),
     ("diff_paths", Access::ReadsScenario, diff_paths),
-    (
-        "builtin_sensitive_paths",
-        Access::ReadsScenario,
-        builtin_sensitive_paths,
-    ),
-    (
-        "builtin_sensitive_metadata",
-        Access::ReadsScenario,
-        builtin_sensitive_metadata,
-    ),
     (
         "packages_as_dpkg_query_lists_them",
         Access::ReadsScenario,
@@ -45,9 +30,9 @@ pub(crate) const TESTS: &[(&str, Access, Test)] = &[
 pub(crate) const OUTSIDE: &str = "--exclude /bin --exclude /etc --exclude /home --exclude /lib* \
     --exclude /opt --exclude /root --exclude /sbin --exclude /srv --exclude /usr --exclude /var";
 
-/// /scenario/main, with one sensitive file.
+/// /scenario/main only.
 const MAIN: &str = "--exclude /scenario/hash --exclude /scenario/mtime \
-    --exclude /scenario/patterns --sensitive /scenario/main/secret.key --max-diff-size 1024";
+    --exclude /scenario/patterns --max-diff-size 1024";
 
 /// `compare targets` with ARGS, as root without escalation, so without a terminal,
 /// everything outside of /scenario excluded and diffs in /scenario.
@@ -80,16 +65,6 @@ fn reverse(vms: &Vms) -> Result<(), Failed> {
     Ok(())
 }
 
-fn sensitive_metadata(vms: &Vms) -> Result<(), Failed> {
-    report(
-        vms,
-        &format!("{MAIN} --reveal-sensitive-metadata root@vm1 root@vm2"),
-    )?
-    .exit(1)?
-    .is(file!["../expected/report-sensitive-metadata.txt": Text])?;
-    Ok(())
-}
-
 fn mtime(vms: &Vms) -> Result<(), Failed> {
     report(
         vms,
@@ -116,7 +91,7 @@ fn max_hash_size(vms: &Vms) -> Result<(), Failed> {
 }
 
 /// Everything in /scenario/patterns differs, so only what the patterns leave
-/// out or hide is missing.
+/// out is missing.
 fn patterns(vms: &Vms) -> Result<(), Failed> {
     report(
         vms,
@@ -125,7 +100,6 @@ fn patterns(vms: &Vms) -> Result<(), Failed> {
             --exclude /scenario/patterns/*.tmp --exclude !/scenario/patterns/a.tmp \
             --exclude /scenario/patterns/**/cache \
             --exclude /scenario/patterns/log-20[0-9][0-9]-old \
-            --sensitive /scenario/patterns/secrets --sensitive /scenario/patterns/*.pem \
             root@vm1 root@vm2",
     )?
     .exit(1)?
@@ -145,32 +119,6 @@ fn diff_paths(vms: &Vms) -> Result<(), Failed> {
     .piped()?
     .exit(1)?
     .is(file!["../expected/report-diff-paths.txt": Text])?;
-    Ok(())
-}
-
-/// The sensitive files the scenario adds to /etc and /root, which the reports
-/// above exclude.
-fn builtin_sensitive(vms: &Vms, args: &str) -> Result<Outcome, Failed> {
-    vms.parity(&format!(
-        "compare targets --check filesystem --exclude /scenario {args} vm1 vm2"
-    ))
-    .password("testerpw")
-    .run()
-}
-
-fn builtin_sensitive_paths(vms: &Vms) -> Result<(), Failed> {
-    builtin_sensitive(vms, "")?
-        .exit(1)?
-        .line_starting("  /etc/ssh/ssh_host_scenario_key: sensitive path")?
-        .line_starting("  /root/.ssh/id_scenario: sensitive path")?
-        .line("+ /etc/ssl/private/scenario.key (file)")?;
-    Ok(())
-}
-
-fn builtin_sensitive_metadata(vms: &Vms) -> Result<(), Failed> {
-    builtin_sensitive(vms, "--reveal-sensitive-metadata")?
-        .exit(1)?
-        .line("~ /etc/ssh/ssh_host_scenario_key (file)")?;
     Ok(())
 }
 

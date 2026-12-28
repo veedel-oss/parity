@@ -358,14 +358,13 @@ pub(crate) mod fake {
             mode: 0o644,
             uid: 0,
             gid: 0,
-            size: Some(1),
-            mtime: Some((1, 0)),
-            ctime: Some((1, 0)),
-            ino: Some(1),
+            size: 1,
+            mtime: (1, 0),
+            ctime: (1, 0),
+            ino: 1,
             link_target: None,
             rdev: None,
             hash: HashState::None,
-            sensitive: false,
         }
     }
 
@@ -446,7 +445,7 @@ pub(crate) mod fake {
 mod tests {
     use std::time::Duration;
 
-    use parity_proto::{FileKind, MAX_READ, SensitivePolicy};
+    use parity_proto::{FileKind, MAX_READ};
 
     use super::fake::{FakeConnection, entry};
     use super::*;
@@ -455,7 +454,6 @@ mod tests {
         ReadFileRequest {
             path: b"/f".to_vec(),
             max_size,
-            sensitive: SensitivePolicy::default(),
         }
     }
 
@@ -494,7 +492,7 @@ mod tests {
 
     // Three answers in two batches.
     fn hashes() -> [HashResult; 3] {
-        let state = entry(b"/f", FileKind::Regular).state().unwrap();
+        let state = entry(b"/f", FileKind::Regular).state();
         let gone = (ErrorKind::NotFound, "gone".to_string());
         [Ok(([1; 16], state)), Err(gone), Ok(([2; 16], state))]
     }
@@ -545,7 +543,6 @@ mod tests {
             let req = HashFilesRequest {
                 paths: vec![b"/f".to_vec()],
                 max_size: 4,
-                sensitive: SensitivePolicy::default(),
             };
             c.hash_files(req, |_| {})
         };
@@ -824,7 +821,6 @@ mod tests {
         let req = |files| HashFilesRequest {
             paths: vec![b"/f".to_vec(); files],
             max_size: 4,
-            sensitive: SensitivePolicy::default(),
         };
         let hashed = |files, answers: Vec<Response>| {
             let mut c = FakeConnection::new("a", move |_| answers.clone());

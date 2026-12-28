@@ -2,12 +2,11 @@
 #
 # Usage: scenario.sh a|b|remove
 #
-# Builds /scenario on a VM and adds sensitive files to /etc and /root/.ssh,
-# run as root: the same on both sides, apart from one of each kind of
-# difference a report shows. src/reports.rs compares the reports of
-# /scenario/main, /scenario/mtime, /scenario/hash and /scenario/patterns with
-# the files in expected/. Sensitive files hold SECRET, which no output of
-# parity may show. remove takes the scenario away again.
+# Builds /scenario on a VM, run as root: the same on both sides, apart from
+# one of each kind of difference a report shows. src/reports.rs compares the
+# reports of /scenario/main, /scenario/mtime, /scenario/hash and
+# /scenario/patterns with the files in expected/. remove takes the scenario
+# away again.
 
 set -euo pipefail
 
@@ -16,8 +15,7 @@ top=/scenario
 dir=${top}/main
 
 if [[ ${side} == remove ]]; then
-    rm -rf "${top}" /etc/ssh/ssh_host_scenario_key /root/.ssh/id_scenario \
-        /etc/ssl/private/scenario.key
+    rm -rf "${top}"
     dpkg --purge parity-scenario parity-scenario-app parity-scenario-conf \
         parity-scenario-rc parity-scenario-hold parity-scenario-half >/dev/null 2>&1
     # dpkg keeps its database from before the purge, with the scenario's
@@ -71,14 +69,6 @@ if [[ ${side} == b ]]; then
     seq 2 601 >big.log
 else
     seq 1 600 >big.log
-fi
-
-# Sensitive in src/reports.rs: only its type, mode, owner and group are
-# compared.
-printf 'SECRET-%s\n' "${side}" >secret.key
-chmod 0600 secret.key
-if [[ ${side} == b ]]; then
-    chmod 0640 secret.key
 fi
 
 if [[ ${side} == b ]]; then
@@ -167,22 +157,6 @@ else
     install_package parity-scenario-half 1.0 "${dir}/pkg-half/file" 'half'
 fi
 
-# Sensitive by the built-in list, with a different content and size on each
-# side. The hard link in ${dir} is sensitive too, though src/reports.rs
-# excludes /etc in the reports of ${dir}.
-if [[ ${side} == b ]]; then
-    printf 'SECRET-b-longer\n' >/etc/ssh/ssh_host_scenario_key
-else
-    printf 'SECRET-a\n' >/etc/ssh/ssh_host_scenario_key
-fi
-chmod 0600 /etc/ssh/ssh_host_scenario_key
-ln /etc/ssh/ssh_host_scenario_key hardlink.key
-printf 'SECRET-%s\n' "${side}" >/root/.ssh/id_scenario
-mkdir -p /etc/ssl/private
-if [[ ${side} == b ]]; then
-    printf 'SECRET-%s\n' "${side}" >/etc/ssl/private/scenario.key
-fi
-
 # Contents that are hard to diff: no newline at the end, CRLF against LF,
 # empty against not, Latin-1 against UTF-8, and a NUL far into a text.
 mkdir text
@@ -201,12 +175,10 @@ else
 fi
 
 # Special files, none of which may be opened or followed: opening a FIFO
-# blocks, following link-to-root would walk the whole file system, and
-# link-to-shadow points to a secret.
+# blocks, and following link-to-root would walk the whole file system.
 mkdir special
 mkfifo special/fifo
 ln -s / special/link-to-root
-ln -s /etc/shadow special/link-to-shadow
 ln -s loop special/loop
 if [[ ${side} == b ]]; then
     printf 'file\n' >special/fifo-or-file
@@ -260,18 +232,12 @@ else
     head -c 200 /dev/zero | tr '\0' x >hash/other-size
 fi
 
-# Compared with --exclude and --sensitive patterns in src/reports.rs:
-# everything differs, so only what the patterns leave out or hide is missing.
-mkdir -p patterns/one/cache patterns/one/two/cache patterns/secrets/sub
+# Compared with --exclude patterns in src/reports.rs: everything differs, so
+# only what the patterns leave out is missing.
+mkdir -p patterns/one/cache patterns/one/two/cache
 for f in a.tmp keep one/cache/state one/two/cache/state log-2020-old log-2020-new; do
     printf '%s\n' "${side}" >"patterns/${f}"
 done
-for f in secrets/key secrets/sub/key cert.pem; do
-    printf 'SECRET-%s\n' "${side}" >"patterns/${f}"
-done
-if [[ ${side} == b ]]; then
-    chmod 0600 patterns/secrets/sub/key patterns/cert.pem
-fi
 
 # The directories above mtime, as the walk starts at /.
 touch -d '2020-01-01 00:00:00 UTC' mtime "${top}" /

@@ -71,31 +71,19 @@ pub enum Request {
 pub struct WalkRequest {
     // Absolute path of the directory to walk.
     pub path: Vec<u8>,
-    // Patterns in gitignore syntax, in order: docs/collect-mode.md, Patterns and sensitive paths.
+    // Patterns in gitignore syntax, in order: docs/collect-mode.md, Patterns.
     pub excludes: Vec<Vec<u8>>,
     // Hash regular files up to `max_hash_size` bytes.
     pub hash: bool,
     pub max_hash_size: u64,
-    pub sensitive: SensitivePolicy,
     // Number of entries per [`Response::Entries`] message.
     pub batch_size: u32,
-}
-
-// How collect mode treats sensitive paths. The built-in list always applies.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SensitivePolicy {
-    // Further patterns treated as sensitive, in order: docs/collect-mode.md, Patterns and sensitive paths.
-    pub extra: Vec<Vec<u8>>,
-    // Report size, modification time and link target for sensitive paths
-    // too. Hash and content are never sent, whatever this says.
-    pub metadata: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadFileRequest {
     pub path: Vec<u8>,
     pub max_size: u64,
-    pub sensitive: SensitivePolicy,
 }
 
 impl ReadFileRequest {
@@ -110,7 +98,6 @@ pub struct HashFilesRequest {
     pub paths: Vec<Vec<u8>>,
     // Larger files are not hashed.
     pub max_size: u64,
-    pub sensitive: SensitivePolicy,
 }
 
 // Answers from collect mode.
@@ -148,14 +135,12 @@ pub enum ErrorKind {
     // The request could not be decoded or makes no sense.
     InvalidRequest = 1,
     NotFound = 2,
-    // The path is sensitive, its content is never sent.
-    Sensitive = 3,
-    TooLarge = 4,
+    TooLarge = 3,
     // The path is not a regular file, or a path component is a symlink.
-    NotRegular = 5,
-    Io = 6,
+    NotRegular = 4,
+    Io = 5,
     // On a pseudo file system such as proc or sysfs, never read.
-    PseudoFs = 7,
+    PseudoFs = 6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,15 +165,12 @@ pub enum HashState {
     // prints it). Not a cryptographic hash (see docs/architecture.md).
     Xxh3([u8; 16]),
     TooLarge,
-    // Sensitive path, hash withheld.
-    Withheld,
     Error(String),
     // On a pseudo file system such as proc or sysfs, never read.
     PseudoFs,
 }
 
-// Metadata of one path. Fields that are withheld for sensitive paths are
-// `None`.
+// Metadata of one path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub path: Vec<u8>,
@@ -197,28 +179,25 @@ pub struct Entry {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
-    pub size: Option<u64>,
+    pub size: u64,
     // Seconds and nanoseconds since the epoch.
-    pub mtime: Option<(i64, u32)>,
-    // Never for a sensitive path, whatever [`SensitivePolicy::metadata`] says, as `ino`.
-    pub ctime: Option<(i64, u32)>,
-    pub ino: Option<u64>,
+    pub mtime: (i64, u32),
+    pub ctime: (i64, u32),
+    pub ino: u64,
     pub link_target: Option<Vec<u8>>,
     // Device number for character and block devices.
     pub rdev: Option<u64>,
     pub hash: HashState,
-    pub sensitive: bool,
 }
 
 impl Entry {
-    // `None` for a sensitive path.
-    pub fn state(&self) -> Option<FileState> {
-        Some(FileState {
-            size: self.size?,
-            mtime: self.mtime?,
-            ctime: self.ctime?,
-            ino: self.ino?,
-        })
+    pub fn state(&self) -> FileState {
+        FileState {
+            size: self.size,
+            mtime: self.mtime,
+            ctime: self.ctime,
+            ino: self.ino,
+        }
     }
 }
 
@@ -237,20 +216,17 @@ impl Request {
                 e.list(&w.excludes, |e, p| e.bytes(p));
                 e.bool(w.hash);
                 e.u64(w.max_hash_size);
-                encode_policy(&mut e, &w.sensitive);
                 e.u32(w.batch_size);
             }
             Request::ReadFile(r) => {
                 e.u8(5);
                 e.bytes(&r.path);
                 e.u64(r.max_size);
-                encode_policy(&mut e, &r.sensitive);
             }
             Request::HashFiles(r) => {
                 e.u8(6);
                 e.list(&r.paths, |e, p| e.bytes(p));
                 e.u64(r.max_size);
-                encode_policy(&mut e, &r.sensitive);
             }
         }
         e.finish()
@@ -266,18 +242,15 @@ impl Request {
                 excludes: d.list(Decoder::bytes)?,
                 hash: d.bool()?,
                 max_hash_size: d.u64()?,
-                sensitive: decode_policy(&mut d)?,
                 batch_size: d.u32()?,
             }),
             5 => Request::ReadFile(ReadFileRequest {
                 path: d.bytes()?,
                 max_size: d.u64()?,
-                sensitive: decode_policy(&mut d)?,
             }),
             6 => Request::HashFiles(HashFilesRequest {
                 paths: d.list(Decoder::bytes)?,
                 max_size: d.u64()?,
-                sensitive: decode_policy(&mut d)?,
             }),
             tag => {
                 return Err(Error::UnknownTag {
@@ -289,18 +262,6 @@ impl Request {
         d.finish()?;
         Ok(r)
     }
-}
-
-fn encode_policy(e: &mut Encoder, p: &SensitivePolicy) {
-    e.list(&p.extra, |e, x| e.bytes(x));
-    e.bool(p.metadata);
-}
-
-fn decode_policy(d: &mut Decoder<'_>) -> Result<SensitivePolicy, Error> {
-    Ok(SensitivePolicy {
-        extra: d.list(Decoder::bytes)?,
-        metadata: d.bool()?,
-    })
 }
 
 impl Response {
@@ -381,11 +342,10 @@ fn error_kind_from_tag(tag: u8) -> Result<ErrorKind, Error> {
     Ok(match tag {
         1 => ErrorKind::InvalidRequest,
         2 => ErrorKind::NotFound,
-        3 => ErrorKind::Sensitive,
-        4 => ErrorKind::TooLarge,
-        5 => ErrorKind::NotRegular,
-        6 => ErrorKind::Io,
-        7 => ErrorKind::PseudoFs,
+        3 => ErrorKind::TooLarge,
+        4 => ErrorKind::NotRegular,
+        5 => ErrorKind::Io,
+        6 => ErrorKind::PseudoFs,
         tag => {
             return Err(Error::UnknownTag {
                 what: "error kind",
@@ -470,10 +430,10 @@ fn encode_entry(e: &mut Encoder, x: &Entry) {
     e.u32(x.mode);
     e.u32(x.uid);
     e.u32(x.gid);
-    e.opt(&x.size, |e, v| e.u64(*v));
-    e.opt(&x.mtime, encode_time);
-    e.opt(&x.ctime, encode_time);
-    e.opt(&x.ino, |e, v| e.u64(*v));
+    e.u64(x.size);
+    encode_time(e, &x.mtime);
+    encode_time(e, &x.ctime);
+    e.u64(x.ino);
     e.opt(&x.link_target, |e, v| e.bytes(v));
     e.opt(&x.rdev, |e, v| e.u64(*v));
     match &x.hash {
@@ -483,14 +443,12 @@ fn encode_entry(e: &mut Encoder, x: &Entry) {
             e.raw(h);
         }
         HashState::TooLarge => e.u8(2),
-        HashState::Withheld => e.u8(3),
         HashState::Error(m) => {
-            e.u8(4);
+            e.u8(3);
             e.str(m);
         }
-        HashState::PseudoFs => e.u8(5),
+        HashState::PseudoFs => e.u8(4),
     }
-    e.bool(x.sensitive);
 }
 
 fn decode_entry(d: &mut Decoder<'_>) -> Result<Entry, Error> {
@@ -500,35 +458,26 @@ fn decode_entry(d: &mut Decoder<'_>) -> Result<Entry, Error> {
         mode: d.u32()?,
         uid: d.u32()?,
         gid: d.u32()?,
-        size: d.opt(Decoder::u64)?,
-        mtime: d.opt(decode_time)?,
-        ctime: d.opt(decode_time)?,
-        ino: d.opt(Decoder::u64)?,
+        size: d.u64()?,
+        mtime: decode_time(d)?,
+        ctime: decode_time(d)?,
+        ino: d.u64()?,
         link_target: d.opt(|d| d.bytes_up_to("link target", MAX_PATH))?,
         rdev: d.opt(Decoder::u64)?,
         hash: match d.u8()? {
             0 => HashState::None,
             1 => HashState::Xxh3(d.array()?),
             2 => HashState::TooLarge,
-            3 => HashState::Withheld,
-            4 => HashState::Error(d.str()?),
-            5 => HashState::PseudoFs,
+            3 => HashState::Error(d.str()?),
+            4 => HashState::PseudoFs,
             tag => return Err(Error::UnknownTag { what: "hash", tag }),
         },
-        sensitive: d.bool()?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn policy() -> SensitivePolicy {
-        SensitivePolicy {
-            extra: vec![b"/srv/secret".to_vec()],
-            metadata: true,
-        }
-    }
 
     fn entry() -> Entry {
         Entry {
@@ -537,14 +486,13 @@ mod tests {
             mode: 0o4755,
             uid: 0,
             gid: 42,
-            size: Some(1234),
-            mtime: Some((-1, 999_999_999)),
-            ctime: Some((5, 6)),
-            ino: Some(8),
+            size: 1234,
+            mtime: (-1, 999_999_999),
+            ctime: (5, 6),
+            ino: 8,
             link_target: None,
             rdev: Some(7),
             hash: HashState::Xxh3([9; 16]),
-            sensitive: false,
         }
     }
 
@@ -584,18 +532,15 @@ mod tests {
                 excludes: vec![b"/etc/x".to_vec(), b"/proc".to_vec()],
                 hash: true,
                 max_hash_size: 1 << 30,
-                sensitive: policy(),
                 batch_size: 512,
             }),
             Request::ReadFile(ReadFileRequest {
                 path: b"/etc/hosts".to_vec(),
                 max_size: 100,
-                sensitive: SensitivePolicy::default(),
             }),
             Request::HashFiles(HashFilesRequest {
                 paths: vec![b"/etc/hosts".to_vec(), b"/etc/\xff".to_vec()],
                 max_size: 1 << 40,
-                sensitive: policy(),
             }),
         ];
         for r in all {
@@ -607,21 +552,11 @@ mod tests {
     fn responses_round_trip() {
         let mut other = entry();
         other.kind = FileKind::Symlink;
-        other.size = None;
-        other.mtime = None;
-        other.ctime = None;
-        other.ino = None;
         other.link_target = Some(b"../target".to_vec());
         other.rdev = None;
         other.hash = HashState::Error("denied".into());
-        other.sensitive = true;
         let mut hashes = vec![entry(), other];
-        for h in [
-            HashState::None,
-            HashState::TooLarge,
-            HashState::Withheld,
-            HashState::PseudoFs,
-        ] {
+        for h in [HashState::None, HashState::TooLarge, HashState::PseudoFs] {
             let mut x = entry();
             x.hash = h;
             hashes.push(x);
@@ -639,7 +574,7 @@ mod tests {
             },
             Response::WalkEnd,
             Response::Error {
-                kind: ErrorKind::Sensitive,
+                kind: ErrorKind::TooLarge,
                 message: "no".into(),
             },
             Response::Hashes(vec![
@@ -677,7 +612,6 @@ mod tests {
             ReadFileRequest {
                 path: Vec::new(),
                 max_size,
-                sensitive: policy(),
             }
             .limit()
         };
@@ -702,7 +636,6 @@ mod tests {
         for k in [
             ErrorKind::InvalidRequest,
             ErrorKind::NotFound,
-            ErrorKind::Sensitive,
             ErrorKind::TooLarge,
             ErrorKind::NotRegular,
             ErrorKind::Io,
@@ -713,25 +646,14 @@ mod tests {
     }
 
     #[test]
-    fn state_only_with_every_part() {
+    fn state_of_an_entry() {
         let state = FileState {
             size: 1234,
             mtime: (-1, 999_999_999),
             ctime: (5, 6),
             ino: 8,
         };
-        assert_eq!(entry().state(), Some(state));
-        let without: [fn(&mut Entry); 4] = [
-            |e| e.size = None,
-            |e| e.mtime = None,
-            |e| e.ctime = None,
-            |e| e.ino = None,
-        ];
-        for remove in without {
-            let mut e = entry();
-            remove(&mut e);
-            assert_eq!(e.state(), None);
-        }
+        assert_eq!(entry().state(), state);
     }
 
     #[test]

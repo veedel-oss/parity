@@ -33,10 +33,6 @@ static OWN_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("valid")
 });
 
-/// What the sensitive files of the scenario hold (`scenario.sh`): sensitive
-/// by the built-in list, or by the options of the tests that keep it.
-const SECRET: &str = "SECRET";
-
 impl Vms {
     /// Parity with the arguments of a command line, split at whitespace: no
     /// argument of the tests has a space. `--ssh-config` follows the command
@@ -139,7 +135,7 @@ impl<'a> Run<'a> {
         let timeout = self.timeout;
         let terminal = self.run_until_timeout()?;
         let apart = String::from_utf8_lossy(&fs::read(file.path())?).into_owned();
-        no_secret(&apart)?;
+        no_password(&apart)?;
         match terminal {
             Ok(terminal) => Ok((terminal, apart)),
             // A prompt that went into the file is never answered.
@@ -231,7 +227,7 @@ impl<'a> Run<'a> {
             let bytes = output.recv_timeout(left).map_err(|_| timed_out())??;
             Ok::<_, Failed>(String::from_utf8_lossy(&bytes).into_owned())
         };
-        no_secret(&read(&stderr)?)?;
+        no_password(&read(&stderr)?)?;
         Outcome::new(status.code().unwrap_or(-1), read(&stdout)?, self.vms)
     }
 }
@@ -262,20 +258,17 @@ fn read_to_end(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<
     receive
 }
 
-/// No report may show the content of a sensitive file, and no terminal a password of the VMs.
-fn no_secret(text: &str) -> Result<(), Failed> {
-    if [SECRET, "testerpw", "rootpw"]
-        .iter()
-        .any(|s| text.contains(s))
-    {
-        return Err(format!("sensitive content in the output:\n{text}").into());
+/// No output may show a password of the VMs.
+fn no_password(text: &str) -> Result<(), Failed> {
+    if ["testerpw", "rootpw"].iter().any(|s| text.contains(s)) {
+        return Err(format!("a password in the output:\n{text}").into());
     }
     Ok(())
 }
 
 impl Outcome {
     fn new(code: i32, text: String, vms: &Vms) -> Result<Self, Failed> {
-        no_secret(&text)?;
+        no_password(&text)?;
         Ok(Self {
             code,
             text,
